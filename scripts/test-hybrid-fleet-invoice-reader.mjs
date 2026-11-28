@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createInvoiceReader, extractInvoicePdfText } from '../cloudflare-worker/hybrid-fleet/invoice-reader.js';
 import { createRequire } from 'node:module';
+import { portalFixture,portalText,portalHtml } from './fixtures/impact-structured-invoice.mjs';
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
 const {PDFDocument,StandardFonts}=require('pdf-lib');
 const pdfjs=await import('../cloudflare-worker/node_modules/pdfjs-dist/legacy/build/pdf.mjs');
@@ -40,6 +41,11 @@ console.log('OK invoice reader contract: real synthetic PDF text extraction, exa
 
 
 // Browser fallback is limited to provider HTML and explicitly enabled.
+const portalPdf=await PDFDocument.create();
+const portalFont=await portalPdf.embedFont(StandardFonts.Helvetica);
+const portalPage=portalPdf.addPage([600,800]);
+for(const [i,line] of portalText.split('\n').entries())portalPage.drawText(line,{x:40,y:740-i*20,font:portalFont,size:12});
+const portalBytes=await portalPdf.save({useObjectStreams:false});
 let renders=0;
 const browser={quickAction:async(action,options)=>{
   renders++;
@@ -52,9 +58,9 @@ const browser={quickAction:async(action,options)=>{
   assert.ok(!allowed.test('https://einvoice.impact.gr.evil.example/'));
   assert.ok(!allowed.test('https://evil.example/'));
   assert.ok(!allowed.test('https://einvoice.impact.gr@evil.example/'));
-  return new Response(bytes,{headers:{'content-type':'application/pdf'}});
+  return new Response(portalBytes,{headers:{'content-type':'application/pdf'}});
 }};
-const portal=createInvoiceReader({pdfjs,fetcher:async()=>new Response('<html>fixture</html>',{headers:{'content-type':'text/html'}})});
+const portal=createInvoiceReader({pdfjs,fetcher:async()=>new Response(portalHtml(),{headers:{'content-type':'text/html'}}),readPortal:async html=>{assert.equal(html,portalHtml());return portalFixture();}});
 const enabled={FLEET_BROWSER_RENDER_ENABLED:'1',FLEET_BROWSER:browser};
 assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),{FLEET_BROWSER:browser})).status,422);
 assert.equal(renders,0);
@@ -62,8 +68,9 @@ const rendered=await portal.fetch(req({qrUrl:host,sourceSha256:''}),enabled);
 assert.equal(rendered.status,200);
 const renderedReport=await rendered.json();
 assert.equal(renderedReport.documentOrigin,'provider-portal-render');
-assert.equal(renderedReport.rawText,text);
-assert.deepEqual(Uint8Array.from(atob(renderedReport.pdfBase64),c=>c.charCodeAt(0)),bytes);
+assert.match(renderedReport.rawText,/MARK: 123456789012345/);
+assert.ok(Array.isArray(renderedReport.portalTables));
+assert.deepEqual(Uint8Array.from(atob(renderedReport.pdfBase64),c=>c.charCodeAt(0)),portalBytes);
 assert.equal(renders,1);
 assert.equal((await portal.fetch(req({qrUrl:'https://evil.example/',sourceSha256:''}),enabled)).status,422);
 assert.equal(renders,1);
@@ -80,3 +87,9 @@ assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),corrupt)).sta
 const oversized={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response(bytes,{headers:{'content-type':'application/pdf','content-length':'8388609'}})}};
 assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),oversized)).status,422);
 console.log('OK gated portal fallback: exact provider, no JS, constrained resources, real synthetic PDF text, provenance, retry and PDF limits.');
+
+const different={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response(bytes,{headers:{'content-type':'application/pdf'}})}};
+assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),different)).status,422);
+const malformed=createInvoiceReader({pdfjs,fetcher:async()=>new Response('<html>fixture</html>',{headers:{'content-type':'text/html'}}),readPortal:async()=>[]});
+assert.equal((await malformed.fetch(req({qrUrl:host,sourceSha256:''}),enabled)).status,422);
+assert.equal(renders,1);
