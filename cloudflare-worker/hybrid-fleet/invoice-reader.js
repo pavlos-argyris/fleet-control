@@ -1,5 +1,6 @@
 import { INVOICE_PDF_LIMIT, fetchImpactPdf, renderImpactPortalPdf, validateInvoicePdf } from './impact-reader.js';
 import { MAX_INVOICE_TEXT } from '../src/invoice-extraction.js';
+import { readImpactTables, parseImpactTables, impactPdfProof } from './impact-layout.js';
 
 const MAX_PAGES=20;
 const MAX_REQUEST=8192;
@@ -13,8 +14,8 @@ const reply=(body,status=200)=>Response.json(body,{status,headers:{
 }});
 const hash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
 
-// Parser input is always the exact validated PDF bytes, never portal HTML
-// or text supplied by an invoice provider. Text-only PDFs are supported;
+// PDF text is always extracted from the exact validated PDF bytes. Portal
+// structural evidence is handled separately and corroborated against this text.
 // scanned PDFs, missing glyphs and incomplete fiscal evidence remain review items.
 export async function extractInvoicePdfText(pdfjs,bytes) {
   validateInvoicePdf(bytes);
@@ -88,7 +89,7 @@ async function requestJson(request) {
 
 // For a private, service-binding-only Worker. Deployment must disable
 // workers.dev, preview URLs and public routes. No public reader endpoint.
-export function createInvoiceReader({pdfjs,fetcher=fetch}) {
+export function createInvoiceReader({pdfjs,fetcher=fetch,readPortal=readImpactTables}) {
   return {async fetch(request,env) {
     const url=new URL(request.url);
     if(request.method!=='POST'||url.origin!=='https://fleet-invoice-reader.invalid'||url.pathname!=='/read'||url.search)
@@ -99,15 +100,21 @@ export function createInvoiceReader({pdfjs,fetcher=fetch}) {
         Object.keys(body).some(k=>k!=='qrUrl'&&k!=='sourceSha256')||
         (body.sourceSha256&&!shaPattern.test(body.sourceSha256))||(!body.qrUrl&&!body.sourceSha256))
         throw new ReaderProblem('invalid_invoice_reader_request',400);
-      let bytes,documentOrigin;
+      let bytes,documentOrigin,portalTables;
       if(body.qrUrl) {
-        try {
-          bytes=await fetchImpactPdf(body.qrUrl,{fetcher,signal:AbortSignal.any([request.signal,AbortSignal.timeout(12000)])});
-          documentOrigin='provider-pdf';
-        } catch(error) {
-          if(error?.code!=='invoice_provider_portal_requires_adapter'||env.FLEET_BROWSER_RENDER_ENABLED!=='1')throw error;
+        const source=await fetchImpactPdf(body.qrUrl,{
+          fetcher,signal:AbortSignal.any([request.signal,AbortSignal.timeout(12000)]),
+          captureHtml:env.FLEET_BROWSER_RENDER_ENABLED==='1'
+        });
+        if(source instanceof Uint8Array){
+          bytes=source;documentOrigin='provider-pdf';
+        }else{
           if(request.signal.aborted)throw new ReaderProblem('invoice_browser_unavailable',503);
-          bytes=await renderImpactPortalPdf(env.FLEET_BROWSER,body.qrUrl);
+          try{portalTables=await readPortal(source.html);}catch{throw new ReaderProblem('invoice_portal_layout_review');}
+          if(!parseImpactTables(portalTables).ok)throw new ReaderProblem('invoice_portal_layout_review');
+          if(new TextEncoder().encode(JSON.stringify(portalTables)).length>512*1024)
+            throw new ReaderProblem('invoice_portal_size');
+          bytes=await renderImpactPortalPdf(env.FLEET_BROWSER,source.url);
           documentOrigin='provider-portal-render';
         }
       } else {
@@ -115,7 +122,9 @@ export function createInvoiceReader({pdfjs,fetcher=fetch}) {
         documentOrigin='stored-pdf';
       }
       const rawText=await extractInvoicePdfText(pdfjs,bytes);
-      return reply({pdfBase64:base64(bytes),rawText,documentOrigin});
+      if(portalTables&&!impactPdfProof(portalTables,rawText).ok)
+        throw new ReaderProblem('invoice_portal_pdf_disagreement');
+      return reply({pdfBase64:base64(bytes),rawText,documentOrigin,...(portalTables?{portalTables}:{})});
     } catch(error) {
       const known=typeof error?.code==='string'&&/^invoice_[a-z_]+$|^invalid_invoice_reader_request$/.test(error.code);
       return reply({error:known?error.code:'invoice_reader_temporarily_unavailable'},
