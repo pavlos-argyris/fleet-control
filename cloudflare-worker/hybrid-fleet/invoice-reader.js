@@ -1,4 +1,4 @@
-import { INVOICE_PDF_LIMIT, fetchImpactPdf, validateInvoicePdf } from './impact-reader.js';
+import { INVOICE_PDF_LIMIT, fetchImpactPdf, renderImpactPortalPdf, validateInvoicePdf } from './impact-reader.js';
 import { MAX_INVOICE_TEXT } from '../src/invoice-extraction.js';
 
 const MAX_PAGES=20;
@@ -99,10 +99,23 @@ export function createInvoiceReader({pdfjs,fetcher=fetch}) {
         Object.keys(body).some(k=>k!=='qrUrl'&&k!=='sourceSha256')||
         (body.sourceSha256&&!shaPattern.test(body.sourceSha256))||(!body.qrUrl&&!body.sourceSha256))
         throw new ReaderProblem('invalid_invoice_reader_request',400);
-      const bytes=body.qrUrl?await fetchImpactPdf(body.qrUrl,{fetcher,signal:AbortSignal.any([request.signal,AbortSignal.timeout(12000)])}):
-        await sourcePdf(env,body.sourceSha256);
+      let bytes,documentOrigin;
+      if(body.qrUrl) {
+        try {
+          bytes=await fetchImpactPdf(body.qrUrl,{fetcher,signal:AbortSignal.any([request.signal,AbortSignal.timeout(12000)])});
+          documentOrigin='provider-pdf';
+        } catch(error) {
+          if(error?.code!=='invoice_provider_portal_requires_adapter'||env.FLEET_BROWSER_RENDER_ENABLED!=='1')throw error;
+          if(request.signal.aborted)throw new ReaderProblem('invoice_browser_unavailable',503);
+          bytes=await renderImpactPortalPdf(env.FLEET_BROWSER,body.qrUrl);
+          documentOrigin='provider-portal-render';
+        }
+      } else {
+        bytes=await sourcePdf(env,body.sourceSha256);
+        documentOrigin='stored-pdf';
+      }
       const rawText=await extractInvoicePdfText(pdfjs,bytes);
-      return reply({pdfBase64:base64(bytes),rawText});
+      return reply({pdfBase64:base64(bytes),rawText,documentOrigin});
     } catch(error) {
       const known=typeof error?.code==='string'&&/^invoice_[a-z_]+$|^invalid_invoice_reader_request$/.test(error.code);
       return reply({error:known?error.code:'invoice_reader_temporarily_unavailable'},
