@@ -6,12 +6,13 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
+import { portalHtml,portalText } from './fixtures/impact-structured-invoice.mjs';
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
 const {build}=require('esbuild');
 const {Miniflare,convertV4MiniflareOptions}=require('miniflare');
 const {PDFDocument,StandardFonts}=require('pdf-lib');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fleet-reader-runtime-'));
-let runtime;
+let runtime,layoutRuntime;
 try {
   const bundle=path.join(dir,'reader.mjs');
   await build({
@@ -52,6 +53,23 @@ try {
   assert.equal(invalid.status,422);
   const route=await runtime.dispatchFetch('https://public.example/read',{method:'POST',body:'{}'});
   assert.equal(route.status,404);
+  // Run the same HTMLRewriter/structural proof in actual Workerd, not a
+  // Node-only DOM substitute. A malformed provider table must remain review.
+  const layoutBundle=await build({stdin:{contents:`
+    import {readImpactTables,compactImpactEvidence,impactPdfProof} from './cloudflare-worker/hybrid-fleet/impact-layout.js';
+    export default {async fetch(request){
+      const {html,text}=await request.json();
+      const tables=compactImpactEvidence(await readImpactTables(html));
+      return Response.json(tables?impactPdfProof(tables,text):{ok:false});
+    }};`,resolveDir:process.cwd(),loader:'js'},bundle:true,format:'esm',platform:'neutral',write:false});
+  layoutRuntime=new Miniflare(convertV4MiniflareOptions({modules:true,script:layoutBundle.outputFiles[0].text,compatibilityDate:'2026-09-05'}));
+  const testLayout=async (html,text)=>await (await layoutRuntime.dispatchFetch('https://fixture.invalid/',{
+    method:'POST',body:JSON.stringify({html,text}),headers:{'content-type':'application/json'}
+  })).json();
+  assert.equal((await testLayout(portalHtml(),portalText)).ok,true);
+  assert.equal((await testLayout(portalHtml(),portalText.replace('123456789012345','123456789012346'))).ok,false);
+  assert.equal((await testLayout(portalHtml().replace('Σύνολο Φ.Π.Α','Μη έγκυρη στήλη'),portalText)).ok,false);
+  console.log('PASS actual Workerd HTMLRewriter and PDF corroboration');
   // Preserve exactly the bytes exercised above; never rebuild after validation.
   if(process.env.FLEET_READER_EXPORT==='1') {
     const out=path.resolve('verification/invoice-reader-bundle');
@@ -64,11 +82,12 @@ try {
     fs.writeFileSync(path.join(out,'manifest.json'),JSON.stringify({
       format:'fleet-invoice-reader-bundle-v1',commit,sha256:digest,
       bytes:artifact.length,gzipBytes:compressed,compatibilityDate:'2026-09-05',
-      privateOnly:true,test:'Workerd PDF extraction + R2 source hash + route guard'
+      privateOnly:true,test:'Workerd PDF extraction + R2 source hash + route guard + HTML structural corroboration'
     },null,2)+'\n');
   }
   console.log('PASS private Workerd reader: pinned PDF.js real multi-page PDF, R2 hash, route guard, gzip bundle bytes='+compressed);
 } finally {
+  if(layoutRuntime)await layoutRuntime.dispose();
   if(runtime)await runtime.dispose();
   fs.rmSync(dir,{recursive:true,force:true});
 }

@@ -8,6 +8,8 @@ import { Script } from 'node:vm';
 import { invoiceStageProof, nextInvoiceBrowserDay } from '../cloudflare-worker/hybrid-fleet/invoice-jobs.js';
 import { sha256 } from '../cloudflare-worker/hybrid-fleet/ledger.js';
 import { invoiceText } from './fixtures/invoice-layout.mjs';
+import { portalFixture,portalText } from './fixtures/impact-structured-invoice.mjs';
+import { compactImpactEvidence } from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
 import { stageNativeInvoicePlan } from './hybrid-fleet-invoice-stage.mjs';
 
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
@@ -36,6 +38,12 @@ try {
         assert(!qrUrl.endsWith('/CONFIRMED'));
         if (qrUrl.endsWith('/TEMP') && temporaryReads++===0) return new Response(null,{status:503});
         if (qrUrl.endsWith('/QUOTA')&&quotaLimited) return Response.json({error:'invoice_browser_quota_deferred'},{status:429});
+        if(qrUrl.includes('/PORTAL-')){
+          const portalTables=compactImpactEvidence(portalFixture());
+          const rawText=qrUrl.endsWith('/PORTAL-BAD')?portalText.replace('123456789012345','123456789012346'):portalText;
+          const pdfBase64=Buffer.from('%PDF-1.4\nSynthetic portal '+qrUrl.split('/').at(-1)+'\n%%EOF').toString('base64');
+          return Response.json({rawText,pdfBase64,documentOrigin:'provider-portal-render',...(qrUrl.endsWith('/PORTAL-MISSING')?{}:{portalTables})});
+        }
         const number=qrUrl.endsWith('/NEW')?'ΤΔΑ0000222':'ΤΔΑ0000111';
         const raw=invoiceText({number,plate:'ΗΤΡ 527',km:'12456',date:'25/11/2026'});
         const rawText=number.endsWith('222')?raw.replace('999999999999999','999999999999998'):raw;
@@ -206,6 +214,27 @@ try {
   await process();
   assert.equal(reads,beforeQuotaReads+2);
   assert.equal((await db.prepare('SELECT attempts FROM fleet_invoice_jobs WHERE operation_id=?').bind(quotaScan.operationId).first()).attempts,1);
+  // Independently validate the portal evidence at queue entry. A chosen
+  // service does not need printed vehicle fields, but a wrong MARK or
+  // missing structural evidence must never create an invoice.
+  await db.prepare("UPDATE fleet_invoice_jobs SET available_at=? WHERE status='queued'").bind(Date.now()+86400000).run();
+  const portalScans=['PORTAL-OK','PORTAL-BAD','PORTAL-MISSING'].map(tag=>job(tag,{source:'targeted-scan',explicitId:'synthetic-invoice-'+tag}));
+  expect(await stage(portalScans),200);
+  for(const scan of portalScans){
+    await db.prepare('UPDATE fleet_invoice_jobs SET available_at=0 WHERE operation_id=?').bind(scan.operationId).run();
+    await process();
+  }
+  const portalStates=await Promise.all(portalScans.map(scan=>db.prepare('SELECT status,reason FROM fleet_invoice_jobs WHERE operation_id=?').bind(scan.operationId).first()));
+  assert.deepEqual(portalStates.map(x=>x.status),['completed','review','review']);
+  assert.equal(portalStates[1].reason,'invoice_portal_pdf_disagreement');
+  assert.equal(portalStates[2].reason,'invoice_portal_evidence_missing');
+  const portalSaved=await db.prepare("SELECT data FROM fleet_records WHERE kind='invoice' AND json_extract(data,'$.mark')='123456789012345'").first();
+  const parsedPortal=JSON.parse(portalSaved.data);
+  assert.equal(parsedPortal.invoiceNumber,'TEST-1234');
+  assert.equal(parsedPortal.documentOrigin,'provider-portal-render');
+  assert.ok(Array.isArray(parsedPortal.portalTables));
+  assert.equal(parsedPortal.plate,undefined);
+  assert.equal(parsedPortal.odometerKm,undefined);
   await login('0384');
   const rotate=await approval(devices[1],devices[0].id);
   expect(rotate,201);

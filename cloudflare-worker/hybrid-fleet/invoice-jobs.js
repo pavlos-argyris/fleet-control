@@ -5,6 +5,7 @@ import { currentEpoch, fleetError, sha256, validFleetRecordId, validOperationId 
 import { baselineReadyForQueue } from './baseline.js';
 import { findVerifiedBaselineService, verifiedBaselineDocument } from './baseline-projection.js';
 import { baselineInvoiceLinks, fiscalIdentities, invoiceNumberParts } from './invoice-identity.js';
+import { impactPdfProof } from './impact-layout.js';
 
 const proofId = /^[a-f0-9]{64}$/;
 const sourceKinds = ['legacy-operation','legacy-draft','service-history','client-outbox','targeted-scan'];
@@ -203,7 +204,7 @@ async function readDocument(env,job) {
   }
   if (!result.ok) throw result.status===408||result.status>=500
     ? fleetError(503,'invoice_reader_temporarily_unavailable') : fleetError(422,'invoice_reader_needs_review');
-  const {pdfBase64,rawText,documentOrigin}=await boundedReport(result)||{};
+  const {pdfBase64,rawText,documentOrigin,portalTables}=await boundedReport(result)||{};
   if (documentOrigin!==undefined&&!['provider-pdf','provider-portal-render','stored-pdf'].includes(documentOrigin))
     throw fleetError(422,'invalid_invoice_read');
   if (typeof rawText!=='string'||rawText.length>MAX_INVOICE_TEXT||typeof pdfBase64!=='string'||pdfBase64.length>Math.ceil(PDF_CAP/3)*4) {
@@ -215,7 +216,12 @@ async function readDocument(env,job) {
   const decoder=new TextDecoder();
   if (pdf.length>PDF_CAP || !decoder.decode(pdf.subarray(0,8)).startsWith('%PDF-') ||
       !/%%EOF\s*$/.test(decoder.decode(pdf.subarray(Math.max(0,pdf.length-1024))))) throw fleetError(422,'invalid_invoice_pdf');
-  return {qrUrl,pdf,rawText,documentOrigin};
+  if(documentOrigin==='provider-portal-render') {
+    if(!qrUrl||new URL(qrUrl).origin!=='https://einvoice.impact.gr'||!Array.isArray(portalTables)||
+       new TextEncoder().encode(JSON.stringify(portalTables)).length>48*1024)
+      throw fleetError(422,'invoice_portal_evidence_missing');
+  } else if(portalTables!==undefined) throw fleetError(422,'invalid_invoice_read');
+  return {qrUrl,pdf,rawText,documentOrigin,portalTables};
 }
 
 async function settle(db,row,status,reason,availableAt=0) {
@@ -223,11 +229,27 @@ async function settle(db,row,status,reason,availableAt=0) {
     WHERE operation_id=? AND status='running' AND lease_token=?`).bind(status,reason,availableAt,row.operation_id,row.lease_token).run();
 }
 
+// A historic pending QR already attached to one exact, verified service is
+// an existing association, not a newly inferred vehicle or a fabricated
+// targeted operation ID. Other legacy jobs retain the normal strict rules.
+async function preservedLegacyLink(env,job,qrUrl) {
+  if(env.FLEET_BASELINE_TRANSFER!=='1'||job.source!=='legacy-operation'||job.explicitId||!qrUrl)return false;
+  const {results}=await env.FLEET_DB.prepare(`SELECT machine_id,record_id,json_extract(details,'$.invoiceQr') AS qr
+    FROM fleet_baseline_rows WHERE kind='history' AND json_extract(details,'$.invoiceJobId')=? LIMIT 2`).bind(job.sourceId).all();
+  return results.length===1&&results[0].machine_id===job.machineId&&results[0].record_id===job.serviceId&&results[0].qr===qrUrl&&
+    Boolean(await findVerifiedBaselineService(env.FLEET_DB,await currentEpoch(env.FLEET_DB),job.machineId,job.serviceId));
+}
+
 async function applyInvoice(env,row,job,target,read) {
-  const {qrUrl,pdf,rawText,documentOrigin}=read;
-  const proof=parseInvoiceText(rawText),now=new Date().toISOString(),invoice={...proof.data,rawText,qrUrl};
+  const {qrUrl,pdf,rawText,documentOrigin,portalTables}=read;
+  const proof=documentOrigin==='provider-portal-render'?impactPdfProof(portalTables,rawText):parseInvoiceText(rawText);
+  if(proof.ok===false)throw fleetError(422,'invoice_portal_pdf_disagreement');
+  const now=new Date().toISOString(),invoice={...proof.data,rawText,qrUrl};
+  if(portalTables)invoice.portalTables=portalTables;
   const service=JSON.parse(target.service),bike=JSON.parse(target.machine);
-  if (job.explicitId) {
+  const preserved=await preservedLegacyLink(env,job,qrUrl);
+  if(preserved)invoice.linkAuthority='verified-original-qr-link';
+  if (job.explicitId||preserved) {
     const issues=checkTargetedInvoiceRead(invoice,{bike,entry:service,proof});
     if (issues.length) throw fleetError(422,'invoice_read_incomplete');
   } else {
@@ -259,6 +281,7 @@ async function applyInvoice(env,row,job,target,read) {
   const data=stableReviewJson({...invoice,qrValue:job.qrValue,name:number+'.pdf',contentType:'application/pdf',
     size:pdf.length,sha256:sha,...(documentOrigin?{documentOrigin}:{}),sourcePhotoKey:job.sourceKey,sourceSha256:job.sourceSha256,reviewedAt:now,
     targetedOperationId:job.explicitId,legacyOperationId:job.sourceId,legacySource:job.source});
+  if(portalTables&&new TextEncoder().encode(data).length>192*1024)throw fleetError(422,'invoice_evidence_size');
   const identities=JSON.stringify(identity),time=Date.now();
   const [saved]=await db.batch([
     db.prepare(`INSERT INTO fleet_mutations(operation_id,fingerprint,kind,machine_id,record_id,service_id,revision,deleted,data,committed_at)

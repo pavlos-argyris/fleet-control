@@ -68,7 +68,7 @@ const records=[snapshot,machine,{kind:'machine',machineId:otherId,data:{id:42,na
   {kind:'machine-archive',machineId:otherId,data:{machine:{id:42,name:'Μηχανή Β'},active:true}},
   {kind:'archived-history',machineId:otherId,recordId:serviceId,data:{...service.data,invoiceData:null,
     attachments:[confirmed(archivedKey),{id:'foreign-original',key:foreignKey}]}},
-  legacy('legacy-job',{documentKey:fileKey,qrUrl:invoiceOrigin+'123',targetedOperationId:'manual-legacy-operation-stored'}),
+  legacy('legacy-job',{documentKey:fileKey,qrUrl:invoiceOrigin+'123'}),
   legacy('archived-job',{bikeId:otherId,qrUrl:invoiceOrigin+'archive-unconfirmed'}),
   legacy('unverified-file',{documentKey:'service-documents/unverified.jpg',qrUrl:invoiceOrigin+'not-fetched'}),
   legacy('foreign-file',{documentKey:foreignKey,qrUrl:invoiceOrigin+'foreign-source'}),
@@ -434,7 +434,7 @@ try {
   assert.deepEqual(Buffer.from(await file.arrayBuffer()),fileBytes);
   const target=servicePath(machineId,serviceId);
   const job={operationId:'fixture-legacy-invoice',machineId,serviceId,qrValue:'https://invoice.fixture.invalid/123',
-    sourceKey:fileKey,sourceSha256:fileSha,source:'legacy-operation',sourceId:'legacy-job',explicitId:'manual-legacy-operation-stored'};
+    sourceKey:fileKey,sourceSha256:fileSha,source:'legacy-operation',sourceId:'legacy-job',explicitId:''};
   expect(await request(target,{token:''}),401);
   expect(await request(target,{sendEpoch:'superseded',token:ro}),409);
   assert.equal(expect(await request(target,{token:ro}),409).error,'baseline_projection_unverified');
@@ -528,6 +528,10 @@ try {
     assert.equal(invoice.serviceId,invoice.data.qrUrl===job.qrValue?serviceId:secondServiceId);
     assert.equal(invoice.data.legacySource,invoice.data.qrUrl===manual.qrValue?'targeted-scan':
       invoice.data.qrUrl===job.qrValue?'legacy-operation':'service-history');
+    if(invoice.data.qrUrl===job.qrValue){
+      assert.equal(invoice.data.targetedOperationId,'');
+      assert.equal(invoice.data.linkAuthority,'verified-original-qr-link');
+    }else assert.equal(invoice.data.linkAuthority,undefined);
     assert.equal(invoice.data.plate,'HTP-527');
     assert.equal(invoice.data.invoiceDate,'2026-11-25');
     assert.equal(invoice.data.odometerKm,'12456');
