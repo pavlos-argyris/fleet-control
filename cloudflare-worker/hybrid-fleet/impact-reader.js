@@ -1,6 +1,6 @@
 // Isolated transport for the verified QR provider. No credentials, logging,
-// automatic off-origin redirects, HTML rendering, or third-party requests.
-// HTML portals are deliberately reported as needing a provider-specific adapter.
+// automatic off-origin redirects, or third-party requests.
+// HTML portals are rendered only through the opt-in private Browser Run binding.
 const HOST='einvoice.impact.gr';
 export const INVOICE_PDF_LIMIT=8*1024*1024;
 const MAX_REDIRECTS=3;
@@ -86,4 +86,42 @@ export async function fetchImpactPdf(qrUrl,{fetcher=fetch,signal=AbortSignal.tim
     return validateInvoicePdf(await boundedBytes(response));
   }
   throw new ReaderProblem('invoice_redirect_not_allowed');
+}
+
+
+// The real provider portal contains the invoice in server-rendered HTML.
+// Keep JavaScript disabled and allow only HTTPS resources on the same origin.
+// A print rendition is not an issuer-signed original PDF; retain its provenance.
+export async function renderImpactPortalPdf(browser,qrUrl) {
+  const url=impactUrl(qrUrl);
+  if (!url) throw new ReaderProblem('invoice_provider_not_allowed');
+  if (typeof browser?.quickAction!=='function')
+    throw new ReaderProblem('invoice_browser_unavailable',503);
+  let response;
+  try {
+    response=await browser.quickAction('pdf',{
+      url:url.href,setJavaScriptEnabled:false,
+      allowRequestPattern:['^https://einvoice\\.impact\\.gr/'],
+      allowResourceTypes:['document','stylesheet','image','font'],
+      gotoOptions:{waitUntil:'load',timeout:12000},
+      actionTimeout:10000,
+      pdfOptions:{format:'a4',printBackground:true,preferCSSPageSize:true,
+        displayHeaderFooter:false,timeout:10000}
+    });
+  } catch {
+    throw new ReaderProblem('invoice_browser_unavailable',503);
+  }
+  if (!response?.ok) {
+    await discard(response||{});
+    const status=response?.status;
+    if (!status||status===408||status===429||status>=500)
+      throw new ReaderProblem('invoice_browser_unavailable',503);
+    throw new ReaderProblem('invoice_browser_rejected');
+  }
+  const mime=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+  if (mime!=='application/pdf'&&mime!=='application/octet-stream') {
+    await discard(response);
+    throw new ReaderProblem('invoice_browser_invalid_response');
+  }
+  return validateInvoicePdf(await boundedBytes(response));
 }
