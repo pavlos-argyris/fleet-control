@@ -172,3 +172,23 @@ export function impactPdfProof(tables,rawText){
   }
   return {...structured,version:'impact-html-pdf-v1',problems:[],fields:{},pdfCorroborated:true};
 }
+
+// Retain only the exact invoice evidence, not customer address, portal HTML,
+// URLs, scripts, or unrelated tables. Revalidate it on both ledger and Android.
+export function compactImpactEvidence(tables){
+  if(!parseImpactTables(tables).ok)return null;
+  const labels=new Set(['Σύνολο Καθαρού Ποσού','Σύνολο Καθαρής Αξίας','Σύνολο Φ.Π.Α','Σύνολο ΦΠΑ','Συνολική Αξία','Σειρά Παραστατικού','ΑΑ Παραστατικού','Ημερομηνία Έκδοσης','Μοναδικός Αριθμός Καταχώρησης Παραστατικού','Σχόλια','Παρατηρήσεις'].map(fold));
+  const evidence=[];
+  for(const t of tables){
+    const header=t.rows.findIndex(r=>validRow(r)&&same(cells(r).map(fold),HEADERS));
+    if(header>=0)evidence.push({rows:t.rows.slice(header).map(r=>({cells:cells(r)}))});
+    const rows=t.rows.filter(r=>validRow(r)&&r.cells.length===2&&
+      (labels.has(fold(val(r.cells[0])))||(t.section==='issuer'&&fold(val(r.cells[0]))===fold('Επωνυμία'))))
+      .map(r=>({cells:cells(r)}));
+    if(rows.length)evidence.push({section:t.section==='issuer'?'issuer':'',rows});
+  }
+  if(new TextEncoder().encode(JSON.stringify(evidence)).length>48*1024)return null;
+  const compact=parseImpactTables(evidence),original=parseImpactTables(tables);
+  if(!compact.ok||JSON.stringify(compact.data)!==JSON.stringify(original.data))return null;
+  return evidence;
+}
