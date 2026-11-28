@@ -99,7 +99,7 @@ export function createInvoiceReader({pdfjs,fetcher=fetch}) {
         Object.keys(body).some(k=>k!=='qrUrl'&&k!=='sourceSha256')||
         (body.sourceSha256&&!shaPattern.test(body.sourceSha256))||(!body.qrUrl&&!body.sourceSha256))
         throw new ReaderProblem('invalid_invoice_reader_request',400);
-      const bytes=body.qrUrl?await fetchImpactPdf(body.qrUrl,{fetcher,signal:request.signal}):
+      const bytes=body.qrUrl?await fetchImpactPdf(body.qrUrl,{fetcher,signal:AbortSignal.any([request.signal,AbortSignal.timeout(12000)])}):
         await sourcePdf(env,body.sourceSha256);
       const rawText=await extractInvoicePdfText(pdfjs,bytes);
       return reply({pdfBase64:base64(bytes),rawText});
