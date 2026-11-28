@@ -72,7 +72,9 @@ assert.equal((await directReject.fetch(req({qrUrl:host,sourceSha256:''}),enabled
 assert.equal(renders,1);
 assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),{FLEET_BROWSER_RENDER_ENABLED:'1'})).status,503);
 const rateLimited={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response(null,{status:429})}};
-assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),rateLimited)).status,503);
+const limited=await portal.fetch(req({qrUrl:host,sourceSha256:''}),rateLimited);
+assert.equal(limited.status,429);
+assert.deepEqual(await limited.json(),{error:'invoice_browser_quota_deferred'});
 const corrupt={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response('invalid',{headers:{'content-type':'application/pdf'}})}};
 assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),corrupt)).status,422);
 const oversized={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response(bytes,{headers:{'content-type':'application/pdf','content-length':'8388609'}})}};
