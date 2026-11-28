@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
 const {build}=require('esbuild');
@@ -51,6 +52,21 @@ try {
   assert.equal(invalid.status,422);
   const route=await runtime.dispatchFetch('https://public.example/read',{method:'POST',body:'{}'});
   assert.equal(route.status,404);
+  // Preserve exactly the bytes exercised above; never rebuild after validation.
+  if(process.env.FLEET_READER_EXPORT==='1') {
+    const out=path.resolve('verification/invoice-reader-bundle');
+    fs.mkdirSync(out,{recursive:true});
+    const artifact=Buffer.from(source,'utf8');
+    const digest=createHash('sha256').update(artifact).digest('hex');
+    const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+    assert.match(commit,/^[a-f0-9]{40}$/);
+    fs.writeFileSync(path.join(out,'reader.mjs'),artifact);
+    fs.writeFileSync(path.join(out,'manifest.json'),JSON.stringify({
+      format:'fleet-invoice-reader-bundle-v1',commit,sha256:digest,
+      bytes:artifact.length,gzipBytes:compressed,compatibilityDate:'2026-09-05',
+      privateOnly:true,test:'Workerd PDF extraction + R2 source hash + route guard'
+    },null,2)+'\n');
+  }
   console.log('PASS private Workerd reader: pinned PDF.js real multi-page PDF, R2 hash, route guard, gzip bundle bytes='+compressed);
 } finally {
   if(runtime)await runtime.dispose();
