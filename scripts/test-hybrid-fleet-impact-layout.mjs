@@ -1,15 +1,6 @@
 import assert from 'node:assert/strict';
-import {parseImpactTables} from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
-const header=['Κωδικός CPV','Κωδικός','Περιγραφή','Ποσότητα','M.M.','Ποσότητα 2','M.M (2)','Μονάδα μέτρησης EN','Τιμή Μονάδας','Εκπτ. 1 %','Έκπτ. 1','Εκπτ. 2 %','Έκπτ. 2','Εκπτ. 3 %','Έκπτ. 3','Καθαρή Αξία','Σύνολο Εκπτώσεων','Κατηγορία Φ.Π.Α','Σύνολο Φ.Π.Α','Τελικό'];
-const row=(desc,n,v,g)=>['','CODE-X',desc,'1,00','Τεμάχια','0,00','','H87',n,'0,00','0,00','0,00','0,00','0,00','0,00',n,'0,00','24',v,g];
-const rows=(...values)=>values.map(cells=>({cells}));
-const fixture=()=>[
-  {className:'table InvoiceLineTable',rows:rows(header,row('ΔΟΚΙΜΑΣΤΙΚΟ ΦΙΛΤΡΟ','10,00','2,40','12,40'),row('ΔΟΚΙΜΑΣΤΙΚΗ ΕΡΓΑΣΙΑ','5,00','1,20','6,20'))},
-  {className:'table',rows:rows(['Σύνολο Καθαρού Ποσού','15,00'],['Σύνολο Φ.Π.Α','3,60'],['Συνολική Αξία','18,60'])},
-  {className:'table',rows:rows(['Σειρά Παραστατικού','TEST'],['ΑΑ Παραστατικού','1234'],['Ημερομηνία Έκδοσης','28/11/2026'],['Μοναδικός Αριθμός Καταχώρησης Παραστατικού','123456789012345'])},
-  {className:'table Party',section:'issuer',rows:rows(['Επωνυμία','ΣΥΝΘΕΤΙΚΟΣ ΕΚΔΟΤΗΣ'])},
-  {className:'table Party',section:'customer',rows:rows(['Επωνυμία','ΣΥΝΘΕΤΙΚΟΣ ΛΗΠΤΗΣ'])}
-];
+import {parseImpactTables,compactImpactEvidence,impactPdfProof} from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
+import {fixture,portalFixture,portalText} from './fixtures/impact-structured-invoice.mjs';
 const ok=parseImpactTables(fixture());
 assert.equal(ok.ok,true,JSON.stringify(ok));
 assert.equal(ok.data.invoiceNumber,'TEST-1234');
@@ -34,3 +25,16 @@ for(const [mutate,reason] of [
   assert.deepEqual(parseImpactTables(t),{ok:false,reason});
 }
 console.log('PASS Impact structured layout: exact 20 columns, fiscal identity, issuer scope, line sums, conflict and malformed-table guards');
+
+const evidence=compactImpactEvidence(portalFixture());
+assert.ok(evidence);
+assert.ok(!JSON.stringify(evidence).includes('ΣΥΝΘΕΤΙΚΟΣ ΛΗΠΤΗΣ'));
+assert.equal(impactPdfProof(evidence,portalText).ok,true);
+assert.equal(impactPdfProof(evidence,portalText.replace('123456789012345','123456789012346')).reason,'pdf_mark_mismatch');
+assert.equal(impactPdfProof(evidence,portalText.replace('18.60','19.60')).reason,'pdf_fiscal_mismatch');
+assert.equal(impactPdfProof(evidence,portalText.replace('Synthetic workshop labor','Other work')).reason,'pdf_description_mismatch');
+const repeated=portalFixture();
+repeated[0].rows[2].cells[2]=repeated[0].rows[1].cells[2];
+assert.equal(impactPdfProof(compactImpactEvidence(repeated),portalText).reason,'pdf_description_mismatch');
+assert.equal(parseImpactTables([{rows:[{cells:[null]}]}]).ok,false);
+console.log('PASS compact portal evidence and PDF identity/date/amount/description corroboration');
