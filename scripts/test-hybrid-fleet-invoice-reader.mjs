@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { createInvoiceReader, extractInvoicePdfText } from '../cloudflare-worker/hybrid-fleet/invoice-reader.js';
+import { createRequire } from 'node:module';
+const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
+const {PDFDocument,StandardFonts}=require('pdf-lib');
+const pdfjs=await import('../cloudflare-worker/node_modules/pdfjs-dist/legacy/build/pdf.mjs');
+const pdf=await PDFDocument.create();
+const font=await pdf.embedFont(StandardFonts.Helvetica);
+const page=pdf.addPage([600,800]);
+page.drawText('Invoice number: INV-123',{x:40,y:740,font,size:12});
+page.drawText('Total: 59.00',{x:40,y:720,font,size:12});
+const bytes=await pdf.save({useObjectStreams:false});
+const text=await extractInvoicePdfText(pdfjs,bytes);
+assert.match(text,/Invoice number: INV-123\nTotal: 59\.00/);
+const host='https://einvoice.impact.gr/p/synthetic-only';
+const reader=createInvoiceReader({pdfjs,fetcher:async url=>{
+  assert.equal(url,host);return new Response(bytes,{headers:{'content-type':'application/pdf'}});
+}});
+const req=(body,url='https://fleet-invoice-reader.invalid/read')=>new Request(url,{method:'POST',body:JSON.stringify(body)});
+const response=await reader.fetch(req({qrUrl:host,sourceSha256:''}),{});
+assert.equal(response.status,200);
+const report=await response.json();
+assert.deepEqual(Uint8Array.from(atob(report.pdfBase64),c=>c.charCodeAt(0)),bytes);
+assert.equal(report.rawText,text);
+const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+const stored={FLEET_DOCUMENTS:{get:async key=>{
+  assert.equal(key,'sha256/'+sha);
+  return {size:bytes.length,arrayBuffer:async()=>bytes.slice().buffer};
+}}};
+assert.equal((await reader.fetch(req({qrUrl:'',sourceSha256:sha}),stored)).status,200);
+const mismatch={FLEET_DOCUMENTS:{get:async()=>({size:bytes.length,arrayBuffer:async()=>new Uint8Array(bytes.length).buffer})}};
+assert.equal((await reader.fetch(req({qrUrl:'',sourceSha256:sha}),mismatch)).status,422);
+assert.equal((await reader.fetch(req({qrUrl:host,sourceSha256:''},'https://public.example/read'),{})).status,404);
+assert.equal((await reader.fetch(req({qrUrl:'https://evil.example/',sourceSha256:''}),{})).status,422);
+assert.equal((await reader.fetch(req({qrUrl:host,sourceSha256:'',extra:'bad'}),{})).status,400);
+const blank=await PDFDocument.create();blank.addPage();
+await assert.rejects(extractInvoicePdfText(pdfjs,await blank.save({useObjectStreams:false})),{code:'invoice_pdf_needs_ocr_or_review'});
+console.log('OK invoice reader contract: real synthetic PDF text extraction, exact bytes, R2 hash, route confinement and review for unreadable PDFs.');
