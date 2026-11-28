@@ -109,6 +109,7 @@ node scripts/test-hybrid-fleet-ledger.mjs
 node scripts/test-hybrid-fleet-preflight.mjs
 node scripts/test-hybrid-fleet-invoice-recovery.mjs
 node scripts/test-hybrid-fleet-impact-reader.mjs
+node scripts/test-hybrid-fleet-impact-layout.mjs
 node scripts/test-hybrid-fleet-invoice-reader.mjs
 node scripts/test-hybrid-fleet-reader-runtime.mjs
 node scripts/test-hybrid-fleet-baseline.mjs
