@@ -76,7 +76,7 @@ export function parseImpactTables(tables){
     if(!Array.isArray(tables)||tables.length>MAX_TABLES)fail('invalid_tables');
     const candidates=[];
     for(const t of tables){
-      if(!String(t.className||'').split(/\s+/).includes('InvoiceLineTable'))continue;
+      // Desktop and responsive tables use different CSS classes. Require the exact unique header, not a cosmetic class.
       for(let i=0;i<t.rows.length;i++){
         const r=t.rows[i];
         if(validRow(r)&&same(cells(r).map(fold),HEADERS))candidates.push({table:t,index:i});
