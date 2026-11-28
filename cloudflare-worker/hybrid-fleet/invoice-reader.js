@@ -1,6 +1,6 @@
 import { INVOICE_PDF_LIMIT, fetchImpactPdf, renderImpactPortalPdf, validateInvoicePdf } from './impact-reader.js';
 import { MAX_INVOICE_TEXT } from '../src/invoice-extraction.js';
-import { readImpactTables, parseImpactTables, impactPdfProof } from './impact-layout.js';
+import { readImpactTables, compactImpactEvidence, impactPdfProof } from './impact-layout.js';
 
 const MAX_PAGES=20;
 const MAX_REQUEST=8192;
@@ -110,10 +110,8 @@ export function createInvoiceReader({pdfjs,fetcher=fetch,readPortal=readImpactTa
           bytes=source;documentOrigin='provider-pdf';
         }else{
           if(request.signal.aborted)throw new ReaderProblem('invoice_browser_unavailable',503);
-          try{portalTables=await readPortal(source.html);}catch{throw new ReaderProblem('invoice_portal_layout_review');}
-          if(!parseImpactTables(portalTables).ok)throw new ReaderProblem('invoice_portal_layout_review');
-          if(new TextEncoder().encode(JSON.stringify(portalTables)).length>512*1024)
-            throw new ReaderProblem('invoice_portal_size');
+          try{portalTables=compactImpactEvidence(await readPortal(source.html));}catch{throw new ReaderProblem('invoice_portal_layout_review');}
+          if(!portalTables)throw new ReaderProblem('invoice_portal_layout_review');
           bytes=await renderImpactPortalPdf(env.FLEET_BROWSER,source.url);
           documentOrigin='provider-portal-render';
         }
