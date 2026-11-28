@@ -119,7 +119,7 @@ export function createInvoiceReader({pdfjs,fetcher=fetch}) {
     } catch(error) {
       const known=typeof error?.code==='string'&&/^invoice_[a-z_]+$|^invalid_invoice_reader_request$/.test(error.code);
       return reply({error:known?error.code:'invoice_reader_temporarily_unavailable'},
-        known&&[400,422,503].includes(error.status)?error.status:503);
+        known&&[400,422,429,503].includes(error.status)?error.status:503);
     }
   }};
 }
