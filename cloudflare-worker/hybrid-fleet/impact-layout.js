@@ -1,0 +1,128 @@
+// Read the actual server-rendered Impact invoice table, not a flattened PDF
+// row or an AI-inferred field. The transport must already have verified the
+// exact HTTPS provider origin. This module never executes portal JavaScript.
+import {invoiceCents,parseInvoiceText,MAX_INVOICE_ITEMS} from '../src/invoice-extraction.js';
+const MAX_HTML=1024*1024,MAX_TABLES=128,MAX_ROWS=4096,MAX_CELL=8192;
+const clean=v=>String(v??'').replace(/[\u00a0\s]+/g,' ').trim();
+const fold=v=>clean(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/:$/,'').trim();
+const HEADERS=['Κωδικός CPV','Κωδικός','Περιγραφή','Ποσότητα','M.M.','Ποσότητα 2','M.M (2)','Μονάδα μέτρησης EN','Τιμή Μονάδας','Εκπτ. 1 %','Έκπτ. 1','Εκπτ. 2 %','Εκπτ. 2','Εκπτ. 3 %','Εκπτ. 3','Καθαρή Αξία','Σύνολο Εκπτώσεων','Κατηγορία Φ.Π.Α','Σύνολο Φ.Π.Α','Τελικό'].map(fold);
+class LayoutProblem extends Error {}
+const fail=code=>{throw new LayoutProblem(code);};
+const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+const issueDate=v=>{
+  const m=clean(v).match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  const s=m?m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0'):clean(v);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(s))return '';
+  const d=new Date(s+'T12:00:00Z');
+  return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s?s:'';
+};
+const money=v=>{
+  if(!/^-?\d+(?:[.,]\d{3})*[.,]\d{2}$/.test(clean(v)))fail('invalid_money');
+  const n=invoiceCents(v);if(n===null||n<0)fail('invalid_money');return n;
+};
+const canonicalMoney=n=>(n/100).toFixed(2);
+const val=c=>clean(typeof c==='string'?c:c?.text);
+const cells=r=>r.cells.map(val);
+const validRow=r=>!r.nested&&!r.unsafe&&r.cells.every(c=>typeof c==='string'||(c.colspan===1&&c.rowspan===1));
+const uniqueValue=(values,normalize,code,required=true)=>{
+  const candidates=values.filter(v=>clean(v)!=='').map(normalize);
+  if(candidates.some(v=>v===''||v===null||v===undefined))fail(code);
+  const keys=[...new Set(candidates)];
+  if(keys.length>1||(!keys.length&&required))fail(code);
+  return keys[0];
+};
+
+// HTMLRewriter handles entity decoding and HTML tree boundaries. Nested tables,
+// colspan/rowspan, script/style in a cell and ambiguous headers cannot become
+// item evidence. Bounded input and output avoid unbounded provider documents.
+export async function readImpactTables(html,Rewriter=globalThis.HTMLRewriter){
+  if(typeof html!=='string'||new TextEncoder().encode(html).length>MAX_HTML||typeof Rewriter!=='function')fail('html_unavailable_or_too_large');
+  const tables=[],stack=[];let totalRows=0,section='',heading=null,broken=false;
+  const rw=new Rewriter();
+  for(const tag of ['h1','h2','h3','h4','h5','h6','caption']){
+    rw.on(tag,{element(e){const h={text:''};heading=h;e.onEndTag(()=>{const v=fold(h.text);if(v==='στοιχεια εκδοτη')section='issuer';else if(v==='στοιχεια πελατη'||v==='στοιχεια ληπτη')section='customer';else if(v.startsWith('στοιχεια '))section='';if(heading===h)heading=null;});},text(t){if(heading){heading.text+=t.text;if(heading.text.length>MAX_CELL)fail('html_cell_limit');}}});
+  }
+  rw.on('table',{element(e){
+    const parent=stack.at(-1);if(parent?.row)parent.row.nested=true;
+    const table={className:e.getAttribute('class')||'',section,rows:[],row:null,cell:null};
+    if(tables.length>=MAX_TABLES)fail('html_table_limit');
+    tables.push(table);stack.push(table);
+    e.onEndTag(()=>{if(stack.at(-1)!==table||table.row||table.cell)broken=true;else stack.pop();});
+  }});
+  rw.on('tr',{element(e){
+    const t=stack.at(-1);if(!t)return;
+    if(t.row||++totalRows>MAX_ROWS)fail('html_row_limit');
+    const r={cells:[],nested:false,unsafe:false};t.row=r;
+    e.onEndTag(()=>{if(t.row!==r||t.cell)broken=true;else{t.rows.push(r);t.row=null;}});
+  }});
+  const cellHandler={
+    element(e){const t=stack.at(-1),r=t?.row;if(!r)return;
+      if(t.cell||r.cells.length>=64)fail('html_cell_limit');
+      const c={text:'',colspan:Number(e.getAttribute('colspan')||1),rowspan:Number(e.getAttribute('rowspan')||1)};
+      t.cell=c;e.onEndTag(()=>{if(t.cell!==c)broken=true;else{r.cells.push(c);t.cell=null;}});
+    },
+    text(v){const c=stack.at(-1)?.cell;if(c){c.text+=v.text;if(c.text.length>MAX_CELL)fail('html_cell_limit');}}
+  };
+  rw.on('td',cellHandler).on('th',cellHandler);
+  rw.on('br',{element(){const c=stack.at(-1)?.cell;if(c)c.text+=' ';}});
+  for(const tag of ['script','style','template','input','iframe'])rw.on(tag,{element(){const r=stack.at(-1)?.row;if(r)r.unsafe=true;}});
+  await rw.transform(new Response(html,{headers:{'content-type':'text/html; charset=utf-8'}})).arrayBuffer();
+  if(broken||stack.length)fail('html_unbalanced_tables');
+  return tables;
+}
+
+export function parseImpactTables(tables){
+  try{
+    if(!Array.isArray(tables)||tables.length>MAX_TABLES)fail('invalid_tables');
+    const candidates=[];
+    for(const t of tables){
+      if(!String(t.className||'').split(/\s+/).includes('InvoiceLineTable'))continue;
+      for(let i=0;i<t.rows.length;i++){
+        const r=t.rows[i];
+        if(validRow(r)&&same(cells(r).map(fold),HEADERS))candidates.push({table:t,index:i});
+      }
+    }
+    if(candidates.length!==1)fail('ambiguous_item_table');
+    const {table,index}=candidates[0];
+    const records=table.rows.slice(index+1);
+    if(!records.length||records.length>MAX_INVOICE_ITEMS)fail('item_count');
+    const lineItems=[];let lineNet=0,lineVat=0,lineGross=0;
+    for(const r of records){
+      const c=cells(r);
+      if(!validRow(r)||c.length!==HEADERS.length)fail('incomplete_item_row');
+      const description=c[2];
+      if(!description||description.length>500||!/[\p{L}]/u.test(description)||/[\u0000-\u001f|]/.test(description))fail('invalid_item_description');
+      const net=money(c[15]),vat=money(c[18]),gross=money(c[19]);
+      if(Math.abs(net+vat-gross)>1)fail('item_amount_mismatch');
+      lineNet+=net;lineVat+=vat;lineGross+=gross;
+      if(![lineNet,lineVat,lineGross].every(Number.isSafeInteger))fail('amount_overflow');
+      lineItems.push(description);
+    }
+    const pairs=tables.flatMap(t=>t.rows.filter(r=>validRow(r)&&r.cells.length===2).map(r=>({section:t.section,label:fold(val(r.cells[0])),value:val(r.cells[1])})));
+    const all=(...labels)=>pairs.filter(p=>labels.map(fold).includes(p.label)).map(p=>p.value);
+    const net=uniqueValue(all('Σύνολο Καθαρού Ποσού','Σύνολο Καθαρής Αξίας'),money,'net_missing_or_conflicting');
+    const vat=uniqueValue(all('Σύνολο Φ.Π.Α','Σύνολο ΦΠΑ'),money,'vat_missing_or_conflicting');
+    const gross=uniqueValue(all('Συνολική Αξία'),money,'gross_missing_or_conflicting');
+    if(gross<=0||Math.abs(net+vat-gross)>1||Math.abs(lineNet-net)>1||Math.abs(lineVat-vat)>1||Math.abs(lineGross-gross)>1)fail('summary_amount_mismatch');
+    const series=uniqueValue(all('Σειρά Παραστατικού'),v=>/^[\p{L}\d-]{1,24}$/u.test(clean(v))?clean(v).toUpperCase():'','series_missing_or_conflicting');
+    const number=uniqueValue(all('ΑΑ Παραστατικού'),v=>/^\d{1,40}$/.test(clean(v))?clean(v):'','number_missing_or_conflicting');
+    const date=uniqueValue(all('Ημερομηνία Έκδοσης'),issueDate,'date_missing_or_conflicting');
+    const mark=uniqueValue(all('Μοναδικός Αριθμός Καταχώρησης Παραστατικού'),v=>/^\d{6,24}$/.test(clean(v))?clean(v):'','mark_missing_or_conflicting');
+    const issuer=uniqueValue(pairs.filter(p=>p.section==='issuer'&&p.label===fold('Επωνυμία')).map(p=>p.value),v=>clean(v).length>2&&clean(v).length<=240?clean(v):'','issuer_conflict',false);
+    const comments=uniqueValue(all('Σχόλια','Παρατηρήσεις'),clean,'comments_conflict',false);
+    const data={invoiceNumber:series+'-'+number,invoiceDate:date,netAmount:canonicalMoney(net),vatAmount:canonicalMoney(vat),totalAmount:canonicalMoney(gross),mark,lineItems,workPerformed:lineItems.join('\n')};
+    if(issuer)data.supplier=issuer;
+    if(comments&&comments.length<=2000){
+      const parsed=parseInvoiceText('Σχόλια: '+comments);
+      if(parsed.problems.some(p=>['plate','odometerKm'].includes(p.field)))fail('ambiguous_vehicle_comments');
+      if(parsed.data.plate)data.plate=parsed.data.plate;
+      if(parsed.data.odometerKm)data.odometerKm=parsed.data.odometerKm;
+      data.comments=comments;
+    }
+    return {ok:true,layout:'impact-20-column-v1',data,rowCount:records.length,completeTable:true};
+  }catch(e){if(e instanceof LayoutProblem)return {ok:false,reason:e.message};throw e;}
+}
+export async function parseImpactHtml(html,Rewriter){
+  try{return parseImpactTables(await readImpactTables(html,Rewriter));}
+  catch(e){if(e instanceof LayoutProblem)return {ok:false,reason:e.message};return {ok:false,reason:'html_parse_failed'};}
+}
