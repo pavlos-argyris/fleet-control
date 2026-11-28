@@ -21,10 +21,10 @@ export function impactUrl(value,base) {
 async function discard(response) {
   try { await response.body?.cancel(); } catch {}
 }
-async function boundedBytes(response) {
+async function boundedBytes(response,limit=INVOICE_PDF_LIMIT,sizeCode='invoice_pdf_size') {
   const size=response.headers.get('content-length');
-  if (size!==null&&(!/^\d+$/.test(size)||Number(size)>INVOICE_PDF_LIMIT)) {
-    await discard(response); throw new ReaderProblem('invoice_pdf_size');
+  if (size!==null&&(!/^\d+$/.test(size)||Number(size)>limit)) {
+    await discard(response); throw new ReaderProblem(sizeCode);
   }
   const reader=response.body?.getReader();
   if (!reader) throw new ReaderProblem('invoice_pdf_empty');
@@ -34,7 +34,7 @@ async function boundedBytes(response) {
       const {done,value}=await reader.read();
       if (done) break;
       total+=value.byteLength;
-      if (total>INVOICE_PDF_LIMIT) throw new ReaderProblem('invoice_pdf_size');
+      if (total>limit) throw new ReaderProblem(sizeCode);
       chunks.push(value);
     }
     const result=new Uint8Array(total); let offset=0;
@@ -52,7 +52,7 @@ export function validateInvoicePdf(bytes) {
     throw new ReaderProblem('invoice_invalid_pdf');
   return bytes;
 }
-export async function fetchImpactPdf(qrUrl,{fetcher=fetch,signal=AbortSignal.timeout(TIMEOUT)}={}) {
+export async function fetchImpactPdf(qrUrl,{fetcher=fetch,signal=AbortSignal.timeout(TIMEOUT),captureHtml=false}={}) {
   let url=impactUrl(qrUrl);
   if (!url) throw new ReaderProblem('invoice_provider_not_allowed');
   const seen=new Set();
@@ -79,6 +79,11 @@ export async function fetchImpactPdf(qrUrl,{fetcher=fetch,signal=AbortSignal.tim
       throw new ReaderProblem('invoice_provider_rejected');
     }
     const mime=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+    if (mime==='text/html'&&captureHtml) {
+      const htmlBytes=await boundedBytes(response,1024*1024,'invoice_portal_size');
+      try {return {html:new TextDecoder('utf-8',{fatal:true}).decode(htmlBytes),url:url.href};}
+      catch {throw new ReaderProblem('invoice_portal_encoding');}
+    }
     if (mime!=='application/pdf'&&mime!=='application/octet-stream') {
       await discard(response);
       throw new ReaderProblem(mime==='text/html'?'invoice_provider_portal_requires_adapter':'invoice_provider_content_type');
