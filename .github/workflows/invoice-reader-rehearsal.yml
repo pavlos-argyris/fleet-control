@@ -1,0 +1,87 @@
+name: Prepare private invoice reader rehearsal
+on:
+  workflow_run:
+    workflows: ['Check saved source']
+    types: [completed]
+    branches: [main]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: fleet-invoice-reader-rehearsal-deploy
+  cancel-in-progress: false
+jobs:
+  deploy-private-reader:
+    # Never deploy from a PR, fork, cancelled run, or untrusted branch.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: cloudflare-worker/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: fleet-invoice-reader-bundle
+          path: .build/reader-deploy
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+      - name: Verify tested bundle and prepare private configuration
+        env:
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED_SHA"
+          python3 - <<'PY'
+          import hashlib, json, pathlib, os
+          p=pathlib.Path('.build/reader-deploy')
+          assert sorted(x.name for x in p.iterdir()) == ['manifest.json','reader.mjs']
+          m=json.loads((p/'manifest.json').read_text())
+          b=(p/'reader.mjs').read_bytes()
+          assert m['format']=='fleet-invoice-reader-bundle-v1'
+          assert m['commit']==os.environ['EXPECTED_SHA']
+          assert m['sha256']==hashlib.sha256(b).hexdigest() and m['bytes']==len(b)
+          assert m['privateOnly'] is True and m['compatibilityDate']=='2026-09-05'
+          assert 0 < m['gzipBytes'] < 3*1024*1024
+          # No production D1/R2 binding, public routes, preview or cron.
+          config={'name':'fleet-control-invoice-reader-rehearsal','main':'reader.mjs',
+                  'compatibility_date':'2026-09-05','workers_dev':False,'preview_urls':False,
+                  'observability':{'enabled':False},'vars':{'FLEET_BROWSER_RENDER_ENABLED':'0'},
+                  'browser':{'binding':'FLEET_BROWSER'},'no_bundle':True}
+          (p/'wrangler.json').write_text(json.dumps(config))
+          print('Verified exact tested reader SHA-256:', m['sha256'])
+          PY
+      - run: npm ci
+        working-directory: cloudflare-worker
+      - name: Validate deployment bundle without publishing
+        working-directory: cloudflare-worker
+        run: npx --no-install wrangler deploy --dry-run --no-bundle --config ../.build/reader-deploy/wrangler.json --outdir ../.build/reader-dry-run
+      - name: Create private rehearsal worker once, without changing existing workers
+        working-directory: cloudflare-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED_SHA"
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/fleet-control-invoice-reader-rehearsal"
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/settings")
+          if [ "$status" = 200 ]; then
+            echo 'Private rehearsal worker already exists; no change.'
+            exit 0
+          fi
+          test "$status" = 404
+          npx --no-install wrangler deploy --no-bundle --config ../.build/reader-deploy/wrangler.json
+          curl --silent --show-error --fail --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/subdomain" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["success"] and v["result"]["enabled"] is False and v["result"].get("previews_enabled",False) is False; print("Verified public subdomain disabled")'
