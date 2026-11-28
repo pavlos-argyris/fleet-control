@@ -22,6 +22,7 @@ assert.equal(response.status,200);
 const report=await response.json();
 assert.deepEqual(Uint8Array.from(atob(report.pdfBase64),c=>c.charCodeAt(0)),bytes);
 assert.equal(report.rawText,text);
+assert.equal(report.documentOrigin,'provider-pdf');
 const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
 const stored={FLEET_DOCUMENTS:{get:async key=>{
   assert.equal(key,'sha256/'+sha);
@@ -36,3 +37,44 @@ assert.equal((await reader.fetch(req({qrUrl:host,sourceSha256:'',extra:'bad'}),{
 const blank=await PDFDocument.create();blank.addPage();
 await assert.rejects(extractInvoicePdfText(pdfjs,await blank.save({useObjectStreams:false})),{code:'invoice_pdf_needs_ocr_or_review'});
 console.log('OK invoice reader contract: real synthetic PDF text extraction, exact bytes, R2 hash, route confinement and review for unreadable PDFs.');
+
+
+// Browser fallback is limited to provider HTML and explicitly enabled.
+let renders=0;
+const browser={quickAction:async(action,options)=>{
+  renders++;
+  assert.equal(action,'pdf');
+  assert.equal(options.url,host);
+  assert.equal(options.setJavaScriptEnabled,false);
+  assert.deepEqual(options.allowResourceTypes,['document','stylesheet','image','font']);
+  const allowed=new RegExp(options.allowRequestPattern[0]);
+  assert.ok(allowed.test(host));
+  assert.ok(!allowed.test('https://einvoice.impact.gr.evil.example/'));
+  assert.ok(!allowed.test('https://evil.example/'));
+  assert.ok(!allowed.test('https://einvoice.impact.gr@evil.example/'));
+  return new Response(bytes,{headers:{'content-type':'application/pdf'}});
+}};
+const portal=createInvoiceReader({pdfjs,fetcher:async()=>new Response('<html>fixture</html>',{headers:{'content-type':'text/html'}})});
+const enabled={FLEET_BROWSER_RENDER_ENABLED:'1',FLEET_BROWSER:browser};
+assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),{FLEET_BROWSER:browser})).status,422);
+assert.equal(renders,0);
+const rendered=await portal.fetch(req({qrUrl:host,sourceSha256:''}),enabled);
+assert.equal(rendered.status,200);
+const renderedReport=await rendered.json();
+assert.equal(renderedReport.documentOrigin,'provider-portal-render');
+assert.equal(renderedReport.rawText,text);
+assert.deepEqual(Uint8Array.from(atob(renderedReport.pdfBase64),c=>c.charCodeAt(0)),bytes);
+assert.equal(renders,1);
+assert.equal((await portal.fetch(req({qrUrl:'https://evil.example/',sourceSha256:''}),enabled)).status,422);
+assert.equal(renders,1);
+const directReject=createInvoiceReader({pdfjs,fetcher:async()=>new Response(null,{status:403})});
+assert.equal((await directReject.fetch(req({qrUrl:host,sourceSha256:''}),enabled)).status,422);
+assert.equal(renders,1);
+assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),{FLEET_BROWSER_RENDER_ENABLED:'1'})).status,503);
+const rateLimited={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response(null,{status:429})}};
+assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),rateLimited)).status,503);
+const corrupt={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response('invalid',{headers:{'content-type':'application/pdf'}})}};
+assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),corrupt)).status,422);
+const oversized={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response(bytes,{headers:{'content-type':'application/pdf','content-length':'8388609'}})}};
+assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),oversized)).status,422);
+console.log('OK gated portal fallback: exact provider, no JS, constrained resources, real synthetic PDF text, provenance, retry and PDF limits.');
