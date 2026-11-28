@@ -114,7 +114,8 @@ export async function renderImpactPortalPdf(browser,qrUrl) {
   if (!response?.ok) {
     await discard(response||{});
     const status=response?.status;
-    if (!status||status===408||status===429||status>=500)
+    if (status===429) throw new ReaderProblem('invoice_browser_quota_deferred',429);
+    if (!status||status===408||status>=500)
       throw new ReaderProblem('invoice_browser_unavailable',503);
     throw new ReaderProblem('invoice_browser_rejected');
   }
