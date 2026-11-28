@@ -195,7 +195,13 @@ async function readDocument(env,job) {
     method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({qrUrl,sourceSha256:job.sourceSha256}),signal:AbortSignal.timeout(20000)
   });
-  if (!result.ok) throw result.status===408||result.status===429||result.status>=500
+  // A 429 from the private reader is reserved for Browser Run quota/rate limits.
+  if (result.status===429) {
+    const report=await boundedReport(result);
+    if (report?.error==='invoice_browser_quota_deferred') throw fleetError(429,'invoice_browser_quota_deferred');
+    throw fleetError(503,'invoice_reader_temporarily_unavailable');
+  }
+  if (!result.ok) throw result.status===408||result.status>=500
     ? fleetError(503,'invoice_reader_temporarily_unavailable') : fleetError(422,'invoice_reader_needs_review');
   const {pdfBase64,rawText,documentOrigin}=await boundedReport(result)||{};
   if (documentOrigin!==undefined&&!['provider-pdf','provider-portal-render','stored-pdf'].includes(documentOrigin))
@@ -278,6 +284,12 @@ async function applyInvoice(env,row,job,target,read) {
   if (!saved.meta.changes) throw fleetError(409,'invoice_target_changed_or_duplicate');
 }
 
+// Conservative free-plan policy: any browser limit pauses this queue until
+// the next UTC day. A quota deferral is not a failed invoice attempt.
+export function nextInvoiceBrowserDay(now) {
+  return (Math.floor(now/86400000)+1)*86400000+60000;
+}
+
 export async function runInvoiceQueue(env) {
   if (env.FLEET_INVOICE_PROCESSING!=='1' || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) return;
   const db=env.FLEET_DB,now=Date.now();
@@ -285,7 +297,9 @@ export async function runInvoiceQueue(env) {
     WHERE operation_id=(SELECT operation_id FROM fleet_invoice_jobs WHERE (status='queued' AND available_at<=?)
     OR (status='running' AND lease_until<=?) ORDER BY available_at,operation_id LIMIT 1)
     AND EXISTS (SELECT 1 FROM fleet_invoice_stage WHERE id=1)
-    RETURNING operation_id,fingerprint,input,attempts,lease_token,qr_hash`).bind(crypto.randomUUID(),now+90000,now,now).first();
+    AND NOT EXISTS (SELECT 1 FROM fleet_invoice_jobs WHERE status='queued'
+      AND reason='invoice_browser_quota_deferred' AND available_at>?)
+    RETURNING operation_id,fingerprint,input,attempts,lease_token,qr_hash`).bind(crypto.randomUUID(),now+90000,now,now,now).first();
   if (!row) return;
   try {
     const job=JSON.parse(row.input);
@@ -303,6 +317,13 @@ export async function runInvoiceQueue(env) {
     }
     await applyInvoice(env,row,job,target,await readDocument(env,job));
   } catch (error) {
+    if (error.status===429&&error.code==='invoice_browser_quota_deferred') {
+      await db.prepare(`UPDATE fleet_invoice_jobs SET status='queued',reason=?,available_at=?,
+        attempts=MAX(0,attempts-1),lease_token=NULL,lease_until=NULL
+        WHERE operation_id=? AND status='running' AND lease_token=?`)
+        .bind(error.code,nextInvoiceBrowserDay(Date.now()),row.operation_id,row.lease_token).run();
+      return;
+    }
     const temporary=!error.status||error.status>=500;
     if (temporary && row.attempts<MAX_ATTEMPTS) {
       const retry=Date.now()+Math.min(3600000,30000*2**row.attempts)+Math.floor(Math.random()*15000);
