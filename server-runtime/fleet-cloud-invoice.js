@@ -73,8 +73,11 @@ async function originalJob(env, location, invoice, sourceMatches) {
   const resolved = resolveLegacyInvoiceTarget({source:invoice.legacySource,payload,machineId,serviceId,targetExists,links});
   const sameDocument = [payload.qrValue,payload.qrUrl].some(value => sameQr(value,invoice.qrUrl)) ||
     (sourceMatches && [payload.sourcePhotoKey,payload.documentKey].includes(invoice.sourcePhotoKey));
-  return !resolved.conflict && resolved.machineId === location.bike.id && sameDocument &&
-    (payload.targetedOperationId || '') === invoice.targetedOperationId ? row : false;
+  if(resolved.conflict||resolved.machineId!==location.bike.id||!sameDocument||
+    (payload.targetedOperationId||'')!==invoice.targetedOperationId)return false;
+  const preservedLink=!payload.targetedOperationId&&sameBike&&links.length===1&&links[0].machineId===location.bike.id&&
+    links[0].serviceId===String(location.entry.id)&&links[0].qr===invoice.qrUrl&&Boolean(invoice.qrUrl);
+  return {...row,preservedLink};
 }
 
 /** Native-only application of one verified invoice journal entry. The signed
@@ -127,7 +130,9 @@ export async function restoreFleetCloudInvoice(env, serialized, pdf) {
     proof=parseInvoiceText(invoice.rawText);
   }
   if (invoice.qrUrl && qrUrl !== invoice.qrUrl) return review('invoice_read_unverified');
-  if (invoice.targetedOperationId) {
+  const preserved=invoice.linkAuthority==='verified-original-qr-link'&&invoice.legacySource==='legacy-operation'&&!invoice.targetedOperationId;
+  if(invoice.linkAuthority!==undefined&&!preserved)return review('invoice_original_job_needs_review');
+  if (invoice.targetedOperationId||preserved) {
     if (checkTargetedInvoiceRead(invoice,{bike,entry,proof}).length) return review('invoice_read_unverified');
   } else if (!evaluateInvoiceConfirmation(invoice,{bike,entry,proof,bikes:await fleetNames(env)}).eligible) {
     return review('invoice_read_unverified');
@@ -160,7 +165,7 @@ export async function restoreFleetCloudInvoice(env, serialized, pdf) {
     return review('invoice_original_job_needs_review');
   }
   const job = await originalJob(env,location,invoice,Boolean(sources.length));
-  if (job === false) return review('invoice_original_job_needs_review');
+  if (job === false||(preserved&&!job?.preservedLink)) return review('invoice_original_job_needs_review');
   if (await possibleDuplicate(env.DB,location,sourceKey,invoice,fiscal)) return review('invoice_possible_duplicate');
   if (files.length - sources.length >= 10) return review('invoice_attachment_limit');
 
@@ -176,7 +181,7 @@ export async function restoreFleetCloudInvoice(env, serialized, pdf) {
     confirmationMethod:invoice.targetedOperationId ? 'targeted-qr' : 'fleet-cloud-recovery',
     confirmationReason:'Επαληθευμένη καταχώριση Cloudflare στο καταγεγραμμένο σέρβις.',
     targetedOperationId:invoice.targetedOperationId,
-    ...(invoice.targetedOperationId?keepTargetedInvoiceService(bike,entry,proof.data):{})
+    ...(invoice.targetedOperationId||preserved?keepTargetedInvoiceService(bike,entry,proof.data):{})
   });
   const file = {
     ...(keepPdf?sources[0]:{id:key.split('/').at(-1),name:docName,originalName:docName,uploadedAt:now}), key,
