@@ -197,7 +197,9 @@ async function readDocument(env,job) {
   });
   if (!result.ok) throw result.status===408||result.status===429||result.status>=500
     ? fleetError(503,'invoice_reader_temporarily_unavailable') : fleetError(422,'invoice_reader_needs_review');
-  const {pdfBase64,rawText}=await boundedReport(result)||{};
+  const {pdfBase64,rawText,documentOrigin}=await boundedReport(result)||{};
+  if (documentOrigin!==undefined&&!['provider-pdf','provider-portal-render','stored-pdf'].includes(documentOrigin))
+    throw fleetError(422,'invalid_invoice_read');
   if (typeof rawText!=='string'||rawText.length>MAX_INVOICE_TEXT||typeof pdfBase64!=='string'||pdfBase64.length>Math.ceil(PDF_CAP/3)*4) {
     throw fleetError(422,'invalid_invoice_read');
   }
@@ -207,7 +209,7 @@ async function readDocument(env,job) {
   const decoder=new TextDecoder();
   if (pdf.length>PDF_CAP || !decoder.decode(pdf.subarray(0,8)).startsWith('%PDF-') ||
       !/%%EOF\s*$/.test(decoder.decode(pdf.subarray(Math.max(0,pdf.length-1024))))) throw fleetError(422,'invalid_invoice_pdf');
-  return {qrUrl,pdf,rawText};
+  return {qrUrl,pdf,rawText,documentOrigin};
 }
 
 async function settle(db,row,status,reason,availableAt=0) {
@@ -216,7 +218,7 @@ async function settle(db,row,status,reason,availableAt=0) {
 }
 
 async function applyInvoice(env,row,job,target,read) {
-  const {qrUrl,pdf,rawText}=read;
+  const {qrUrl,pdf,rawText,documentOrigin}=read;
   const proof=parseInvoiceText(rawText),now=new Date().toISOString(),invoice={...proof.data,rawText,qrUrl};
   const service=JSON.parse(target.service),bike=JSON.parse(target.machine);
   if (job.explicitId) {
@@ -249,7 +251,7 @@ async function applyInvoice(env,row,job,target,read) {
   // Appending the mutation, projecting it, claiming the fiscal identities,
   // and completing the lease all happen in a single transaction.
   const data=stableReviewJson({...invoice,qrValue:job.qrValue,name:number+'.pdf',contentType:'application/pdf',
-    size:pdf.length,sha256:sha,sourcePhotoKey:job.sourceKey,sourceSha256:job.sourceSha256,reviewedAt:now,
+    size:pdf.length,sha256:sha,...(documentOrigin?{documentOrigin}:{}),sourcePhotoKey:job.sourceKey,sourceSha256:job.sourceSha256,reviewedAt:now,
     targetedOperationId:job.explicitId,legacyOperationId:job.sourceId,legacySource:job.source});
   const identities=JSON.stringify(identity),time=Date.now();
   const [saved]=await db.batch([
