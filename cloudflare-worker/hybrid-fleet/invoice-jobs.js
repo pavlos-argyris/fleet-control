@@ -229,6 +229,17 @@ async function settle(db,row,status,reason,availableAt=0) {
     WHERE operation_id=? AND status='running' AND lease_token=?`).bind(status,reason,availableAt,row.operation_id,row.lease_token).run();
 }
 
+// A historic pending QR already attached to one exact, verified service is
+// an existing association, not a newly inferred vehicle or a fabricated
+// targeted operation ID. Other legacy jobs retain the normal strict rules.
+async function preservedLegacyLink(env,job,qrUrl) {
+  if(env.FLEET_BASELINE_TRANSFER!=='1'||job.source!=='legacy-operation'||job.explicitId||!qrUrl)return false;
+  const {results}=await env.FLEET_DB.prepare(`SELECT machine_id,record_id,json_extract(details,'$.invoiceQr') AS qr
+    FROM fleet_baseline_rows WHERE kind='history' AND json_extract(details,'$.invoiceJobId')=? LIMIT 2`).bind(job.sourceId).all();
+  return results.length===1&&results[0].machine_id===job.machineId&&results[0].record_id===job.serviceId&&results[0].qr===qrUrl&&
+    Boolean(await findVerifiedBaselineService(env.FLEET_DB,await currentEpoch(env.FLEET_DB),job.machineId,job.serviceId));
+}
+
 async function applyInvoice(env,row,job,target,read) {
   const {qrUrl,pdf,rawText,documentOrigin,portalTables}=read;
   const proof=documentOrigin==='provider-portal-render'?impactPdfProof(portalTables,rawText):parseInvoiceText(rawText);
@@ -236,7 +247,9 @@ async function applyInvoice(env,row,job,target,read) {
   const now=new Date().toISOString(),invoice={...proof.data,rawText,qrUrl};
   if(portalTables)invoice.portalTables=portalTables;
   const service=JSON.parse(target.service),bike=JSON.parse(target.machine);
-  if (job.explicitId) {
+  const preserved=await preservedLegacyLink(env,job,qrUrl);
+  if(preserved)invoice.linkAuthority='verified-original-qr-link';
+  if (job.explicitId||preserved) {
     const issues=checkTargetedInvoiceRead(invoice,{bike,entry:service,proof});
     if (issues.length) throw fleetError(422,'invoice_read_incomplete');
   } else {
