@@ -74,6 +74,13 @@ export async function readImpactTables(html,Rewriter=globalThis.HTMLRewriter){
 export function parseImpactTables(tables){
   try{
     if(!Array.isArray(tables)||tables.length>MAX_TABLES)fail('invalid_tables');
+    let totalRows=0;
+    for(const t of tables){
+      if(!t||!Array.isArray(t.rows)||(totalRows+=t.rows.length)>MAX_ROWS)fail('invalid_tables');
+      for(const r of t.rows){
+        if(!r||!Array.isArray(r.cells)||r.cells.length>64||r.cells.some(c=>typeof c==='string'?c.length>MAX_CELL:!c||typeof c.text!=='string'||c.text.length>MAX_CELL))fail('invalid_tables');
+      }
+    }
     const candidates=[];
     for(const t of tables){
       // Desktop and responsive tables use different CSS classes. Require the exact unique header, not a cosmetic class.
@@ -125,4 +132,43 @@ export function parseImpactTables(tables){
 export async function parseImpactHtml(html,Rewriter){
   try{return parseImpactTables(await readImpactTables(html,Rewriter));}
   catch(e){if(e instanceof LayoutProblem)return {ok:false,reason:e.message};return {ok:false,reason:'html_parse_failed'};}
+}
+
+// Recompute the structural proof against text extracted from the exact PDF
+// bytes. The MARK is an exact numeric identity, not a guessed invoice number.
+// Do not turn the DOM into fabricated PDF text or relax ordinary PDF rules.
+export function impactPdfProof(tables,rawText){
+  const structured=parseImpactTables(tables);
+  if(!structured.ok)return structured;
+  if(typeof rawText!=='string'||!rawText.trim()||rawText.length>128000)return {ok:false,reason:'invalid_pdf_text'};
+  const data=structured.data, pdf=parseInvoiceText(rawText);
+  const compact=v=>String(v||'').normalize('NFKD').replace(/\p{M}/gu,'').toUpperCase().replace(/[^\p{L}\d]/gu,'');
+  const flat=compact(rawText);
+  const markPattern=new RegExp('(?<!\\d)'+data.mark.split('').join('\\s*')+'(?!\\d)');
+  if(!markPattern.test(rawText))return {ok:false,reason:'pdf_mark_mismatch'};
+  if(pdf.problems.some(p=>p.code==='conflicting-values'&&['invoiceNumber','invoiceDate','netAmount','vatAmount','totalAmount'].includes(p.field)))return {ok:false,reason:'pdf_fiscal_conflict'};
+  if(pdf.data.invoiceDate!==data.invoiceDate||
+      invoiceCents(pdf.data.netAmount)!==invoiceCents(data.netAmount)||
+      invoiceCents(pdf.data.totalAmount)!==invoiceCents(data.totalAmount)||
+      (pdf.data.vatAmount&&invoiceCents(pdf.data.vatAmount)!==invoiceCents(data.vatAmount))||
+      (pdf.data.invoiceNumber&&compact(pdf.data.invoiceNumber)!==compact(data.invoiceNumber)))return {ok:false,reason:'pdf_fiscal_mismatch'};
+  // Match repeated descriptions separately; one printed occurrence cannot
+  // prove two items. Reject short/ambiguous descriptions instead of guessing.
+  const ranges=[];
+  for(const item of data.lineItems){
+    const value=compact(item);
+    if(value.length<3)return {ok:false,reason:'pdf_description_ambiguous'};
+    let start=0,matched=false;
+    while(start<=flat.length-value.length){
+      const at=flat.indexOf(value,start);if(at<0)break;
+      const end=at+value.length;
+      if(!ranges.some(r=>at<r[1]&&end>r[0])){ranges.push([at,end]);matched=true;break;}
+      start=at+1;
+    }
+    if(!matched)return {ok:false,reason:'pdf_description_mismatch'};
+  }
+  for(const field of ['plate','odometerKm']){
+    if(data[field]&&pdf.data[field]&&data[field]!==pdf.data[field])return {ok:false,reason:'pdf_vehicle_conflict'};
+  }
+  return {...structured,version:'impact-html-pdf-v1',problems:[],fields:{},pdfCorroborated:true};
 }
