@@ -1,7 +1,8 @@
 // Fallback for this authorized update when the interactive build environment is unavailable.
 // It prepares an artifact only. Publishing still needs the separate request-only commit.
 import fs from 'node:fs';import {execFileSync} from 'node:child_process';
-const config=JSON.parse(fs.readFileSync('release-config.json','utf8'));if(config.releaseVersion!=='5.62.1')throw new Error('This one-time request belongs to Fleet 5.62.1');
+const config=JSON.parse(fs.readFileSync('release-config.json','utf8'));if(config.releaseVersion!=='5.67.7')throw new Error('This one-time request belongs to Fleet 5.67.7');
+if(config.server.version!=='2.16.6'||config.server.versionCode!==92||config.backendMode!=='direct')throw new Error('Unexpected server compatibility release');
 const sha=process.env.GITHUB_SHA,repo=process.env.GITHUB_REPOSITORY,token=process.env.GH_TOKEN;if(!/^[a-f0-9]{40}$/.test(sha||'')||!/^pavlos-argyris\/fleet-control$/.test(repo||'')||!token)throw new Error('Unexpected request context');
 execFileSync('git',['checkout','-B','main',sha],{stdio:'inherit'});
 let passed=false;const until=Date.now()+25*60*1000;
@@ -13,7 +14,7 @@ while(Date.now()<until){
  await new Promise(r=>setTimeout(r,15000));
 }
 if(!passed)throw new Error('Source CI is still pending; no publication request created');
-execFileSync(process.execPath,['scripts/request-publish.mjs','--publish','--reason','Εντολή χρήστη: μείωσε όσο γίνεται τις εγγραφές Durable Objects και συνέχισε την ήδη εγκεκριμένη δημοσίευση. Fleet5.62.1: συνεπή ιδιωτικά R2 backup, στοχευμένο index Ταμείου, υγεία χωρίς αμετάβλητες εγγραφές και διαθέσιμη διανομή διόρθωσης. Μετά πλήρες exact-main CI, με πλήρη πηγή και αρχικές υπογραφές, χωρίς παραγωγικό restore/delete, νέα έξοδα ή D1 business fallback.'],{stdio:'inherit'});
+execFileSync(process.execPath,['scripts/request-publish.mjs','--publish','--reason','Εγκεκριμένη κανονική ενημέρωση Server 2.16.6 για #128: επαληθευμένη ανάγνωση και συμβατή παραλαβή τιμολογίων Impact. Direct παραμένει ενεργό, χωρίς cutover ή ενεργοποίηση παραγωγικής ουράς.'],{stdio:'inherit'});
 const file='.github/fleet-publish-request.json',content=fs.readFileSync(file,'utf8'),request=JSON.parse(content);
 if(request.sourceCommit!==sha||request.releaseVersion!==config.releaseVersion)throw new Error('Prepared request source mismatch');
 console.log('FLEET_PREPARED_REQUEST='+JSON.stringify(request));
