@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "mode": "publish",
-  "requestId": "fleet-78e3795f-ed27-4e53-888b-a6b060267a4b",
-  "sourceCommit": "2267f8dbd48eeeba93b5c1c8063a8765c4ba00da",
-  "releaseVersion": "5.67.6",
-  "requestedAt": "2026-11-28T12:14:38.196Z",
-  "reason": "Ο ιδιοκτήτης ζήτησε την κανονική ενημέρωση Server 2.16.5 για το επαληθευμένο τοπικό αντίγραφο και την εφάπαξ έγκριση της αρχικής αντιγραφής του #128."
+  "requestId": "fleet-afcb561f-3be2-4f8c-b71b-0451c8342eda",
+  "sourceCommit": "06598845c1c093d6a8c52743aad9612e6c7bae54",
+  "releaseVersion": "5.67.7",
+  "requestedAt": "2026-11-29T09:32:09.356Z",
+  "reason": "Εγκεκριμένη κανονική ενημέρωση Server 2.16.6 για #128: επαληθευμένη ανάγνωση και συμβατή παραλαβή τιμολογίων Impact. Direct παραμένει ενεργό, χωρίς cutover ή ενεργοποίηση παραγωγικής ουράς."
 }
