@@ -9,6 +9,7 @@ import { advanceBaselineLedger } from './baseline-ledger.js';
 import { advanceBaselineInvoiceImport, baselineInvoiceImportReady } from './baseline-invoice-import.js';
 import { routeSourceDelta, SOURCE_DELTA_ROUTE, sourceDeltaEnabled } from './source-delta.js';
 import { advanceSourceProjection, sourceProjectionStatus } from './source-projection.js';
+import { advanceSourceLedger } from './source-ledger.js';
 import { INITIAL_TRANSFER_HOST, initialEnrollmentConfigured, transferMode } from './initial-transfer.js';
 
 const routes = new Map([
@@ -35,7 +36,8 @@ export default {
       const db=env.FLEET_DB;
       if (mode==='initial-transfer') {
         if (!await advanceBaselineProjection(db)&&!await advanceBaselineLedger(db)&&await baselineReadyForQueue(env)) {
-          await advanceSourceProjection(db);
+          const indexing=await advanceSourceProjection(db);
+          if (!indexing&&env.FLEET_SOURCE_LEDGER_APPLY==='1') await advanceSourceLedger(db);
         }
         return;
       }
