@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "mode": "publish",
-  "requestId": "fleet-afcb561f-3be2-4f8c-b71b-0451c8342eda",
-  "sourceCommit": "06598845c1c093d6a8c52743aad9612e6c7bae54",
-  "releaseVersion": "5.67.7",
-  "requestedAt": "2026-11-29T09:32:09.356Z",
-  "reason": "Εγκεκριμένη κανονική ενημέρωση Server 2.16.6 για #128: επαληθευμένη ανάγνωση και συμβατή παραλαβή τιμολογίων Impact. Direct παραμένει ενεργό, χωρίς cutover ή ενεργοποίηση παραγωγικής ουράς."
+  "requestId": "fleet-1cee2c47-dfa1-47fb-9ab4-478328ace986",
+  "sourceCommit": "442f29615cf9e4f36f2c7e6cfa69660a9e3268f2",
+  "releaseVersion": "5.67.8",
+  "requestedAt": "2026-12-01T16:21:21.813Z",
+  "reason": "Εγκεκριμένη ενημέρωση Server 2.16.7 για την παράδοση της επαληθευμένης ουράς #128 με διατήρηση των αρχικών συνδέσεων και εφαρμογή στην ενεργή SQLite."
 }
