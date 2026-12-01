@@ -13,6 +13,8 @@ import { advanceSourceLedger, sourceLedgerCaughtUp } from './source-ledger.js';
 import { INITIAL_TRANSFER_HOST, initialEnrollmentConfigured, transferMode } from './initial-transfer.js';
 import { acceptInvoiceHandoff, INVOICE_HANDOFF_PATH, invoiceHandoffHeld, invoiceHandoffState,
   permittedInvoiceHandoff } from './invoice-handoff.js';
+import { routeFleetWebRead } from './fleet-web-read.js';
+import { routeFleetWorkspace } from './fleet-workspace.js';
 
 const routes = new Map([
   ['/api/fleet-sync/v1/state','GET'],
@@ -63,8 +65,12 @@ export default {
     try {
       const setup=routeFleetSetup(request,mode,initial&&initialEnrollmentConfigured(env));
       if (setup) return setup;
+      const workspace=routeFleetWorkspace(request,env);
+      if (workspace) return workspace;
       const pin=await routePin(request,env,response);
       if (pin) return pin;
+      const fleet=await routeFleetWebRead(request,env,response);
+      if (fleet) return fleet;
       const method=routes.get(url.pathname);
       const baseline=url.pathname==='/api/fleet-sync/v1/baseline'||url.pathname.startsWith('/api/fleet-sync/v1/baseline/');
       const sourceDelta=url.pathname.startsWith(SOURCE_DELTA_ROUTE);
