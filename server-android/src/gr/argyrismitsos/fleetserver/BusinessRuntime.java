@@ -27,6 +27,10 @@ public final class BusinessRuntime implements java.io.Closeable {
         default void beforeCommit(JSONObject response,boolean internal)throws Exception{}
         default void afterRequest()throws Exception{}
     }
+    interface TransactionHooks {
+        void begin() throws Exception;
+        void beforeCommit() throws Exception;
+    }
     private final Host host;
     private ScriptableObject scope;
     private volatile long deadline;
@@ -89,7 +93,10 @@ public final class BusinessRuntime implements java.io.Closeable {
             Function init=(Function)scope.get("__fleetInit",scope);init.call(c,scope,scope,new Object[]{configuration.toString()});c.processMicrotasks();
         }finally{Context.exit();}
     }
-    public synchronized JSONObject request(JSONObject request,boolean internal,long budgetMillis)throws Exception {
+    public JSONObject request(JSONObject request,boolean internal,long budgetMillis)throws Exception {
+        return request(request,internal,budgetMillis,null);
+    }
+    synchronized JSONObject request(JSONObject request,boolean internal,long budgetMillis,TransactionHooks hooks)throws Exception {
         if(scope==null)throw new IOException("Η τοπική υπηρεσία δεν είναι διαθέσιμη.");
         String serialized=new JSONObject(request.toString()).put("internal",internal).toString();
         if(serialized.getBytes("UTF-8").length>(internal?64:2)*1024*1024)throw new IOException("Το αίτημα υπερβαίνει το επιτρεπόμενο μέγεθος.");
@@ -99,11 +106,12 @@ public final class BusinessRuntime implements java.io.Closeable {
             cacheStarted=readCacheHook(c,"__fleetReadBegin",false);
             host.beforeRequest(request,internal);
             host.call("sql.request.begin","{}");transaction=true;
+            if(hooks!=null)hooks.begin();
             Function dispatch=(Function)scope.get("__fleetRequest",scope);dispatch.call(c,scope,scope,new Object[]{serialized});c.processMicrotasks();
             Object result=scope.get("__fleetResult",scope);
             if(result==null||result==Undefined.instance||result==Scriptable.NOT_FOUND)throw new IOException("Η τοπική εργασία δεν ολοκληρώθηκε.");
             JSONObject response=new JSONObject(Context.toString(result));
-            if(response.optInt("status",500)<500)host.beforeCommit(response,internal);
+            if(response.optInt("status",500)<500){host.beforeCommit(response,internal);if(hooks!=null)hooks.beforeCommit();}
             try{host.call("sql.request.end",new JSONObject().put("commit",response.optInt("status",500)<500).toString());}finally{transaction=false;}
             committed=response.optInt("status",500)<500;
             readCacheHook(c,"__fleetReadFinish",cacheStarted&&committed);

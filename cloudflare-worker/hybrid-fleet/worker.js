@@ -11,6 +11,8 @@ import { routeSourceDelta, SOURCE_DELTA_ROUTE, sourceDeltaEnabled } from './sour
 import { advanceSourceProjection, sourceProjectionStatus } from './source-projection.js';
 import { advanceSourceLedger, sourceLedgerCaughtUp } from './source-ledger.js';
 import { INITIAL_TRANSFER_HOST, initialEnrollmentConfigured, transferMode } from './initial-transfer.js';
+import { acceptInvoiceHandoff, INVOICE_HANDOFF_PATH, invoiceHandoffHeld, invoiceHandoffState,
+  permittedInvoiceHandoff } from './invoice-handoff.js';
 
 const routes = new Map([
   ['/api/fleet-sync/v1/state','GET'],
@@ -20,6 +22,7 @@ const routes = new Map([
   ['/api/fleet-sync/v1/invoice-stage','POST'],
   ['/api/fleet-sync/v1/invoice-file','PUT'],
   ['/api/fleet-sync/v1/invoice-document','GET'],
+  [INVOICE_HANDOFF_PATH,'POST'],
   ['/api/fleet-sync/v1/invoice-status','GET']
 ]);
 const response = (value, status=200) => Response.json(value,{
@@ -37,11 +40,10 @@ export default {
       if (mode==='initial-transfer') {
         if (!await advanceBaselineProjection(db)&&!await advanceBaselineLedger(db)&&await baselineReadyForQueue(env)) {
           const indexing=await advanceSourceProjection(db);
-          if (indexing||env.FLEET_SOURCE_LEDGER_APPLY!=='1'||await advanceSourceLedger(db)) return;
+          if (indexing||env.FLEET_SOURCE_LEDGER_APPLY!=='1'||await advanceSourceLedger(db,env.FLEET_INVOICE_HANDOFF_SCHEMA==='1')) return;
           if (env.FLEET_INITIAL_INVOICE_STAGE==='1'&&env.FLEET_INVOICE_HOSTS?.trim()&&await sourceLedgerCaughtUp(db)) {
-            // Staging is recoverable metadata only. Initial transfer never
-            // calls the reader, even if an invoice processing flag is set.
-            await advanceBaselineInvoiceImport(env);
+            if (await advanceBaselineInvoiceImport(env)) return;
+            if (await permittedInvoiceHandoff(env,await currentEpoch(db))) await runInvoiceQueue(env,true);
           }
         }
         return;
@@ -71,10 +73,19 @@ export default {
       const db=env.FLEET_DB;
       const credential=await authorizeSync(request,db);
       const epoch=await currentEpoch(db);
-      if (url.pathname==='/api/fleet-sync/v1/state') return response({epoch,schemaVersion:1,mode,
+      if (url.pathname==='/api/fleet-sync/v1/state') {
+        const invoiceHandoff=initial?await invoiceHandoffState(env,credential,epoch):null;
+        return response({epoch,schemaVersion:1,mode,...(invoiceHandoff?{invoiceHandoff}:{}),
         ...(sourceDeltaEnabled(env)?{sourceDeltaVersion:1,sourceProgress:await sourceProjectionStatus(db,epoch)}:{}),
         ...(baselineEnabled(env)?{baselineVersion:1,baselineProgress:await baselineOverview(db,epoch)}:{})});
+      }
       if (request.headers.get('X-Fleet-Epoch')!==epoch) throw fleetError(409,'epoch_changed');
+      if (url.pathname===INVOICE_HANDOFF_PATH) {
+        if (!initial) throw fleetError(404,'invoice_handoff_unavailable');
+        return response(await acceptInvoiceHandoff(env,credential,epoch,await readBody(request)));
+      }
+      if (initial&&request.method!=='GET'&&(baseline||sourceDelta||url.pathname.endsWith('/invoice-file'))&&
+          await invoiceHandoffHeld(env,epoch)) throw fleetError(409,'invoice_handoff_held');
       if (initial&&['/api/fleet-sync/v1/mutations','/api/fleet-sync/v1/invoice-jobs','/api/fleet-sync/v1/invoice-stage'].includes(url.pathname)) {
         throw fleetError(409,'initial_transfer_only');
       }

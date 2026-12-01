@@ -29,6 +29,7 @@ final class FleetCloudSetup {
     private static final String MODE = "initial-transfer";
     private static final String SETUP = "/fleet-cloud/setup";
     private static final String STATE = "/api/fleet-sync/v1/state";
+    private static final String INVOICE_HANDOFF = "/api/fleet-sync/v1/invoice-handoff";
     private static final String DELTA = "/api/fleet-sync/v1/delta?cursor=";
     private static final String DOCUMENT = "/api/fleet-sync/v1/invoice-document?sha256=";
     private static final int DEFAULT_MINUTES = 15;
@@ -67,6 +68,9 @@ final class FleetCloudSetup {
             JSONObject active = state.optJSONObject("active");
             JSONObject candidate = state.optJSONObject("candidate");
             if ("rotate".equals(action) && active == null) throw new IOException("Εκκρεμεί η πρώτη έγκριση του Server.");
+            if ("rotate".equals(action)&&isStaged(state)&&IndependentRuntime.get(context).fleetInvoiceFenceActive()) {
+                throw new IOException("Η έγκριση του Server αλλάζει μετά την παράδοση της ουράς τιμολογίων Fleet.");
+            }
             if ("approve".equals(action) && active != null && candidate == null) throw new IOException("Ο Server είναι ήδη εγκεκριμένος.");
             if (candidate == null) {
                 candidate = new JSONObject().put("id", token(24)).put("secret", token(32));
@@ -269,6 +273,12 @@ final class FleetCloudSetup {
             if (replica==null) return;
             String epoch=replica.getString("epoch");
             JSONObject credential=replica.getJSONObject("credential");
+            String generation=replica.getString("sourceGeneration");
+            String journalId=replica.getString("journalId");
+            long sourceCursor=replica.getLong("sourceCursor");
+            String source=replica.getString("source");
+            IndependentRuntime direct=IndependentRuntime.get(context);
+            JSONObject handoff=advanceInvoiceHandoff(direct,replica,credential,epoch,journalId,source,generation,sourceCursor);
             JSONObject progress=FleetCloudReplica.sync(context,epoch,cursor->{
                 if (DirectHost.paused(context)) throw new java.io.InterruptedIOException();
                 return request(DELTA+cursor,credential,epoch,"GET",null,0,null);
@@ -276,14 +286,25 @@ final class FleetCloudSetup {
                 if (DirectHost.paused(context)) throw new java.io.InterruptedIOException();
                 downloadDocument(credential,epoch,sha,size,output);
             });
-            long sourceCursor=replica.getLong("sourceCursor");
-            String generation=replica.getString("sourceGeneration");
-            String journalId=replica.getString("journalId");
             JSONObject sourceProof=new JSONObject().put("verified",false);
-            if (sourceCursor>=0) try {
-                IndependentRuntime direct=IndependentRuntime.get(context);
+            if (direct.fleetInvoiceFenceActive()) {
+                if (handoff!=null&&("processing".equals(handoff.optString("phase"))||"delivering".equals(handoff.optString("phase")))) {
+                    JSONObject owner=handoff;
+                    JSONObject delivery=FleetCloudReplica.deliver(context,epoch,(mutation,pdf)->
+                            direct.applyFleetInvoice(epoch,generation,owner,mutation,pdf));
+                    progress.put("replicaPendingInvoices",delivery.optInt("pending"));
+                    handoff.put("applied",delivery.optInt("applied")).put("review",delivery.optInt("review"));
+                    if ("delivering".equals(handoff.optString("phase"))&&delivery.optInt("review")==0&&
+                            delivery.optInt("pending")==0&&delivery.getLong("cursor")>=handoff.getLong("cursor")&&
+                            delivery.optInt("applied")==handoff.getInt("completed")) {
+                        JSONObject ack=invoiceHandoff(credential,epoch,handoff,"finish",delivery);
+                        direct.releaseFleetInvoices(epoch,journalId,source,generation,sourceCursor,ack);
+                        handoff=ack;
+                    }
+                }
+                progress.put("invoiceHandoff",handoff).put("invoiceHandoffHeld",direct.fleetInvoiceFenceActive());
+            } else if (sourceCursor>=0) try {
                 if (replica.getBoolean("sourceDeltas")) {
-                    String source=replica.getString("source");
                     direct.captureFleetCloudChanges(epoch,journalId,source,generation,sourceCursor);
                     JSONObject receipt=FleetCloudCatchUp.send(context.getNoBackupFilesDir(),epoch,source,sourceCursor,
                             transport(context,credential,epoch,generation));
@@ -295,12 +316,40 @@ final class FleetCloudSetup {
                 sourceProof.put("retry",true);
                 if (unavailable instanceof CapacityExceeded) sourceProof.put("capacity",true);
             }
-            progress.put("sourceJournal",sourceProof);
+            progress.put("sourceJournal",sourceProof).put("invoiceHandoff",handoff);
             completeReplay(context,epoch,progress);
         } catch (Exception failure) {
             if (replica!=null) try { completeReplay(context,replica.getString("epoch"),null); }
             catch (Exception unavailable) { }
         }
+    }
+
+    private static JSONObject advanceInvoiceHandoff(IndependentRuntime direct,JSONObject replica,JSONObject credential,
+            String epoch,String journalId,String source,String generation,long initial) throws Exception {
+        if (!direct.fleetInvoiceFenceActive()&&!replica.has("invoiceHandoff")) return null;
+        JSONObject remote=request(STATE,credential);
+        if (!epoch.equals(remote.optString("epoch"))||!MODE.equals(remote.optString("mode"))) throw new IOException("Άλλαξε η απογραφή τιμολογίων Fleet.");
+        JSONObject handoff=remote.optJSONObject("invoiceHandoff");
+        if (handoff==null||handoff.optInt("version")!=1) return null;
+        String phase=handoff.optString("phase");
+        if ("finished".equals(phase)) {
+            direct.releaseFleetInvoices(epoch,journalId,source,generation,initial,handoff);
+            return handoff;
+        }
+        if ("offer".equals(phase)&&replica.getBoolean("sourceDeltas")&&
+                direct.holdFleetInvoices(epoch,journalId,source,generation,initial,handoff)) {
+            return invoiceHandoff(credential,epoch,handoff,"hold",null);
+        }
+        return handoff;
+    }
+
+    private static JSONObject invoiceHandoff(JSONObject credential,String epoch,JSONObject handoff,String action,
+            JSONObject delivery) throws Exception {
+        JSONObject body=new JSONObject().put("version",1).put("action",action)
+                .put("manifestHash",handoff.getString("manifestHash")).put("sourceCursor",handoff.getLong("sourceCursor"));
+        if (delivery!=null) body.put("cursor",delivery.getLong("cursor")).put("applied",delivery.optInt("applied"));
+        byte[] bytes=body.toString().getBytes(StandardCharsets.UTF_8);
+        return request(INVOICE_HANDOFF,credential,epoch,"POST","application/json",bytes.length,new ByteArrayInputStream(bytes));
     }
 
     private static synchronized JSONObject reserveReplay(Context context) throws Exception {
@@ -314,6 +363,7 @@ final class FleetCloudSetup {
                 .put("sourceCursor",state.optLong("sourceCursor",-1)).put("sourceGeneration",state.optString("sourceGeneration"))
                 .put("journalId",state.getString("journalId"))
                 .put("source",state.optString("backupSha256"))
+                .put("invoiceHandoff",state.optJSONObject("invoiceHandoff"))
                 .put("sourceDeltas",state.optInt("sourceDeltaVersion")==1&&state.optBoolean("sourceDeltaPrepared"));
     }
 
@@ -329,10 +379,13 @@ final class FleetCloudSetup {
                 source.put("lastAcknowledgedAt",previous.optLong("lastAcknowledgedAt",0));
             }
             state.put("replicaCursor",progress.getLong("cursor")).put("lastReplicaAt",now)
-                    .put("replicaPendingInvoices",progress.getInt("pendingInvoices"))
+                    .put("replicaPendingInvoices",progress.optInt("replicaPendingInvoices",progress.getInt("pendingInvoices")))
+                    .put("invoiceHandoffDelivery",progress.optJSONObject("invoiceHandoff"))
+                    .put("invoiceHandoffHeld",progress.optBoolean("invoiceHandoffHeld"))
                     .put("sourceJournal",source);
             if (source.optBoolean("capacity")) state.put("nextReplayAt",now+3600000L);
-            else if (!progress.optBoolean("hasMore")&&!source.optBoolean("retry")&&source.optLong("pending",0)==0) {
+            else if (!progress.optBoolean("invoiceHandoffHeld")&&!progress.optBoolean("hasMore")&&
+                    !source.optBoolean("retry")&&source.optLong("pending",0)==0) {
                 state.put("nextReplayAt",now+state.optInt("minutes",DEFAULT_MINUTES)*60000L);
             }
         }
@@ -371,6 +424,7 @@ final class FleetCloudSetup {
                 state.put("epoch", epoch).put("connection", "approved").put("lastContactAt", started)
                         .put("baselineVersion",remote.optInt("baselineVersion",0))
                         .put("sourceDeltaVersion",remote.optInt("sourceDeltaVersion",0))
+                        .put("invoiceHandoff",remote.optJSONObject("invoiceHandoff"))
                         .put("sourceProgress",remote.optJSONObject("sourceProgress"))
                         .put("baselineProgress",remote.optJSONObject("baselineProgress"));
             }
@@ -386,7 +440,8 @@ final class FleetCloudSetup {
         JSONObject candidate = state.optJSONObject("candidate");
         String connection = state.optString("connection", state.has("active") ? "approved" :
                 candidate == null ? "waiting_for_setup" : "awaiting_approval");
-        return new JSONObject().put("connection", connection).put("approved", state.has("active"))
+        JSONObject delivery=state.optJSONObject("invoiceHandoffDelivery");
+        JSONObject result=new JSONObject().put("connection", connection).put("approved", state.has("active"))
                 .put("pendingApproval", candidate != null).put("lastContactAt", state.optLong("lastContactAt"))
                 .put("minutes", state.optInt("minutes",DEFAULT_MINUTES)).put("migration", state.optString("migration","pending_reconciliation"))
                 .put("backupVerifiedAt",state.optLong("backupVerifiedAt")).put("baselineStagedAt",state.optLong("baselineStagedAt"))
@@ -396,6 +451,10 @@ final class FleetCloudSetup {
                 .put("sourceJournal",state.optJSONObject("sourceJournal"))
                 .put("sourceProgress",state.optJSONObject("sourceProgress"))
                 .put("baselineProgress",state.optJSONObject("baselineProgress"));
+        if (delivery!=null) result.put("invoiceHandoff",new JSONObject().put("phase",delivery.optString("phase"))
+                .put("remaining",delivery.optInt("remaining")).put("applied",delivery.optInt("applied"))
+                .put("review",delivery.optInt("review")).put("held",state.optBoolean("invoiceHandoffHeld")));
+        return result;
     }
 
     private static JSONObject deploymentInfo() throws Exception {

@@ -32,6 +32,8 @@ async function begin(env,credential,epoch,cursor,input) {
   const previous=input.afterCursor;
   if (!validCursor(previous)||previous>=cursor||cursor!==input.sourceCursor) throw fleetError(400,'invalid_source_cursor');
   const manifest=stableReviewJson(input);
+  const handoffGuard=initial&&env.FLEET_INVOICE_HANDOFF_SCHEMA==='1'?
+    'AND NOT EXISTS(SELECT 1 FROM fleet_invoice_handoff h WHERE h.id=1 AND h.epoch=b.epoch AND h.completed_at IS NULL)':'';
   await db.prepare(`INSERT INTO fleet_source_deltas(cursor,epoch,previous,manifest)
     SELECT ?,?,?,? WHERE ${transferGrant} AND EXISTS (
       SELECT 1 FROM fleet_baseline b WHERE b.id=1 AND b.epoch=? AND b.verified_at IS NOT NULL
@@ -40,6 +42,7 @@ async function begin(env,credential,epoch,cursor,input) {
         json_extract(b.manifest,'$.sourceCursor'))=?
       AND NOT EXISTS(SELECT 1 FROM fleet_source_deltas WHERE epoch=? AND verified_at IS NULL)
       AND NOT EXISTS(SELECT 1 FROM fleet_source_projection WHERE state='blocked')
+      ${handoffGuard}
       AND (?=0 OR (?<=? AND json_extract(b.manifest,'$.dataBytes')+?+COALESCE((SELECT sum(json_extract(manifest,'$.dataBytes'))
         FROM fleet_source_deltas WHERE epoch=?),0)<=?)))
     ON CONFLICT DO NOTHING`).bind(cursor,epoch,previous,manifest,...transferGrantArgs(credential,epoch),

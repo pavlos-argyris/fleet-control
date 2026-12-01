@@ -132,6 +132,21 @@ final class FleetCloudReplica {
         return pending.length();
     }
 
+    static JSONObject deliver(Context context,String epoch,InvoiceWriter writer) throws Exception {
+        if (!ScopedContext.owns(context)||!epoch.matches("[a-f0-9]{32}")) throw invalidDelta();
+        File location=new File(context.getNoBackupFilesDir(),"fleet-cloud-replica-"+epoch+".sqlite");
+        File directory=new File(context.getNoBackupFilesDir(),"fleet-cloud-documents");
+        try (SQLiteDatabase database=SQLiteDatabase.openDatabase(location.getPath(),null,0)) {
+            long cursor=readCursor(database,epoch);
+            deliverInvoices(database,epoch,directory,writer);
+            JSONObject result=new JSONObject().put("cursor",cursor);
+            try (Cursor counts=database.rawQuery("SELECT status,count(*) FROM fleet_cloud_invoice_delivery GROUP BY status",null)) {
+                while (counts.moveToNext()) result.put(counts.getString(0),counts.getInt(1));
+            }
+            return result;
+        }
+    }
+
     private static void copyInvoiceFiles(JSONArray changes,File directory,DocumentPull documents) throws Exception {
         for (int i=0;i<changes.length();i++) {
             JSONObject change=changes.getJSONObject(i);

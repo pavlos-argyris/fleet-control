@@ -171,6 +171,8 @@ for name,p in sources.items():
         if '.put("server","independent-1")' in value:value=change(value,'.put("server","independent-1")','.put("server",ServerConfig.SERVER_VERSION)')
         elif value.count('.put("server",ServerConfig.SERVER_VERSION)')!=1:raise RuntimeError('Missing actual Direct Server version')
         value=change(value,'    JSONObject localLogin(', '    void barrier()throws Exception{serialized(()->null);}\n    JSONObject localLogin(')
+        value=change(value,'internal("/api/status","GET",null);new StoreBillingStore(store);',
+            'FleetInvoiceHandoff.initialize(db);internal("/api/status","GET",null);new StoreBillingStore(store);')
         value=change(value,'        URI uri=new URI(address);if(!address.startsWith(','''        final long uploadRevision=input==null?-1:BackendMode.read(context).getLong("revision");
         if(input!=null&&(!BackendMode.direct(context)||!BackendMode.approved(context)||DirectHost.paused(context)))throw new IOException("Η λειτουργία άλλαξε ή ο Server δεν είναι έτοιμος. Το αρχείο δεν αποθηκεύτηκε.");
         URI uri=new URI(address);if(!address.startsWith(''')
@@ -180,6 +182,8 @@ for name,p in sources.items():
             // reading a potentially slow source stream on another thread.
             try(BackendMode.Guard ignored=BackendMode.guard(context)){
                 if(!BackendMode.direct(context)||!BackendMode.approved(context)||DirectHost.paused(context)||uploadRevision!=BackendMode.read(context).getLong("revision"))throw new IOException("Η λειτουργία άλλαξε. Το αρχείο δεν αποθηκεύτηκε.");
+                if(FleetInvoiceHandoff.held(db)&&FleetInvoiceHandoff.blockedPath(uri.getPath(),method))
+                    throw new IOException("Η ουρά τιμολογίων Fleet παραδίδεται στο Cloudflare.");
                 return checked(engine.requestWithFile(request,uploaded,fileField,"invoice.pdf",contentType));
             }''')
         value=change(value,'if(!IndependentConfig.read(context).optBoolean("testOrdexa"))return;','if(!BackendMode.direct(context))return;')
@@ -217,6 +221,51 @@ for name,p in sources.items():
             return null;
         },2);
     }
+    boolean fleetInvoiceFenceActive()throws Exception{
+        return serialized(()->FleetInvoiceHandoff.held(db),2);
+    }
+    boolean holdFleetInvoices(String epoch,String journalId,String source,String generation,long initial,JSONObject offer)throws Exception{
+        synchronized(FleetInvoiceHandoff.INVOICE_LANE){
+            JSONArray running=ServerWorkTracker.get();
+            for(int i=0;i<running.length();i++)if(running.getJSONObject(i).optString("lane").startsWith("independent-invoice-"))return false;
+            return serialized(()->{
+                try(BackendMode.Guard ignored=BackendMode.guard(context)){
+                    checkFleetInvoiceAuthority(generation);
+                    if(!FleetInvoiceHandoff.held(db)&&!FleetCloudCatchUp.acknowledged(context.getNoBackupFilesDir(),epoch,source,
+                            initial,offer.getLong("sourceCursor")))return false;
+                    return FleetInvoiceHandoff.hold(db,epoch,journalId,generation,offer);
+                }
+            },2);
+        }
+    }
+    JSONObject applyFleetInvoice(String epoch,String generation,JSONObject handoff,JSONObject mutation,File pdf)throws Exception{
+        return serialized(()->{
+            try(BackendMode.Guard ignored=BackendMode.guard(context)){
+                checkFleetInvoiceAuthority(generation);
+                JSONObject result=engine.applyFleetCloudInvoice(realm(),mutation,pdf,FleetInvoiceHandoff.replay(db,epoch,handoff));
+                publishCommittedSignals();
+                return result;
+            }
+        },2);
+    }
+    void releaseFleetInvoices(String epoch,String journalId,String source,String generation,long initial,JSONObject receipt)throws Exception{
+        serialized(()->{
+            try(BackendMode.Guard ignored=BackendMode.guard(context)){
+                checkFleetInvoiceAuthority(generation);
+                if(FleetInvoiceHandoff.matches(db,epoch,receipt)){
+                    FleetCloudCatchUp.capture(context.getNoBackupFilesDir(),db,new File(context.getFilesDir(),"service-documents"),
+                            epoch,journalId,source,generation,initial);
+                }
+                FleetInvoiceHandoff.release(db,epoch,receipt);
+            }
+            return null;
+        },2);
+    }
+    private void checkFleetInvoiceAuthority(String generation)throws Exception{
+        checkAuthority();
+        if(!config.getString("generation").equals(generation)||!BackendMode.direct(context)||!BackendMode.approved(context)||DirectHost.paused(context))
+            throw new IOException("Η ενεργή βάση Android χρειάζεται επανέλεγχο πριν καταχωρίσει τιμολόγια Fleet.");
+    }
     JSONObject switchReadiness()throws Exception{return serialized(()->{
         JSONArray rows=query("SELECT created_at,actor_id FROM independent_readiness WHERE id=1");
         long now=System.currentTimeMillis();boolean ready=rows.length()==1&&rows.getJSONObject(0).optString("actor_id").equals(config.getString("ownerId"))&&now>=rows.getJSONObject(0).optLong("created_at")&&now-rows.getJSONObject(0).optLong("created_at")<600000;
@@ -232,6 +281,8 @@ for name,p in sources.items():
             String epoch=request.getJSONObject("headers").optString("x-fleet-backend-revision",request.getJSONObject("headers").optString("X-Fleet-Backend-Revision"));
             if(!internal&&!preflight&&!epoch.equals(String.valueOf(BackendMode.read(context).getLong("revision"))))return IndependentHttps.error(409,"Η λειτουργία άλλαξε. Ανανέωσε πριν αποθηκεύσεις.");
             if(path.equals("/api/independent/activate"))return IndependentHttps.error(403,"Ολοκλήρωσε τον εξωτερικό έλεγχο HTTPS για την προεπιλεγμένη σύνδεση μέσω Server.");
+            if(FleetInvoiceHandoff.blockedPath(path,request.optString("method"))&&FleetInvoiceHandoff.held(db))
+                return IndependentHttps.error(409,"Η ουρά τιμολογίων Fleet παραδίδεται στο Cloudflare. Δοκίμασε ξανά μετά την ολοκλήρωση.");
             return null;
     }
     private JSONObject dispatch(''')
@@ -241,6 +292,15 @@ for name,p in sources.items():
             result=engine.request(request,internal,30000);
         }
         }''')
+        value=change(value,'''        // Signals leave the writer only after the native request transaction committed.
+        JSONArray pending=engine.pendingSignals();if(pending.length()>0){if(readModels!=null)readModels.refreshDirty();for(int i=0;i<pending.length();i++)engine.acknowledgeSignal(pending.getJSONObject(i).getString("id"));synchronized(changes){revision++;changes.notifyAll();}}
+        return result;
+    }''','''        publishCommittedSignals();
+        return result;
+    }
+    private void publishCommittedSignals()throws Exception{
+        JSONArray pending=engine.pendingSignals();if(pending.length()>0){if(readModels!=null)readModels.refreshDirty();for(int i=0;i<pending.length();i++)engine.acknowledgeSignal(pending.getJSONObject(i).getString("id"));synchronized(changes){revision++;changes.notifyAll();}}
+    }''')
         value=change(value,'private JSONObject readSnapshot(JSONObject request)throws Exception{checkAuthority();return readModels==null?null:readModels.get(request);}','''private JSONObject readSnapshot(JSONObject request)throws Exception{
         try(BackendMode.Guard ignored=BackendMode.guard(context)){
             JSONObject gate=directReadGate(request,false);if(gate!=null)return gate;
@@ -273,9 +333,21 @@ for name,p in sources.items():
         }, 0, 30, TimeUnit.SECONDS);''')
         value=change(value,'''        if (!ready()) return;
         try {
-            if (invoiceWorker == null)''','''        if (!ready() || !BackendMode.direct(this) || !BackendMode.approved(this) || DirectHost.paused(this)) return;
-        try {
-            if (invoiceWorker == null)''')
+            if (invoiceWorker == null) invoiceWorker = new IndependentInvoices(this, IndependentRuntime.get(this));
+            invoiceWorker.tick();
+        } catch (Exception error) {
+            message("invoice", "Η τοπική ουρά χρειάζεται επανάληψη.");
+        }''','''        if (!ready() || !BackendMode.direct(this) || !BackendMode.approved(this) || DirectHost.paused(this)) return;
+        synchronized(FleetInvoiceHandoff.INVOICE_LANE){
+            try {
+                IndependentRuntime direct=IndependentRuntime.get(this);
+                if(direct.fleetInvoiceFenceActive()) return;
+                if(invoiceWorker==null) invoiceWorker=new IndependentInvoices(this,direct);
+                invoiceWorker.tick();
+            } catch (Exception error) {
+                message("invoice", "Η τοπική ουρά χρειάζεται επανάληψη.");
+            }
+        }''')
         value=change(value,'new Intent(this, IndependentActivity.class)','new Intent(this, gr.argyrismitsos.fleetserver.MainActivity.class)')
         value=change(value,'Δοκιμαστική βάση · HTTPS και συγχρονισμοί στη συσκευή','Direct · HTTPS και επεξεργασία στη συσκευή')
         value=change(value,'            public InputStream asset(String path) throws Exception { return getAssets().open("independent-www/" + path); }','''            public JSONObject routing() throws Exception { return BackendMode.read(IndependentService.this); }

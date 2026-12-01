@@ -44,6 +44,12 @@
     if (ledger?.state!=='ready') return ' Επαληθεύονται οι μεταφερμένες εγγραφές.';
     return ' Η επεξεργασία των τιμολογίων περιμένει την ολοκλήρωση της μετάβασης.';
   }
+  function invoiceProgress(handoff) {
+    if (handoff?.phase==='finished') return ` Καταχωρίστηκαν ${handoff.applied} τιμολόγια στον Android Server.`;
+    if (!handoff?.held) return '';
+    if (handoff.review) return ` Χρειάζονται έλεγχο ${handoff.review} καταχωρίσεις τιμολογίων.`;
+    return ` Η ουρά τιμολογίων παραδίδεται στο Cloudflare. Αναμένουν ανάγνωση ${handoff.remaining}. Καταχωρίστηκαν ${handoff.applied}.`;
+  }
   let pending=false,backupTimer;
   const request=(action,value=0)=>{
     if (pending) return;
@@ -81,7 +87,7 @@
       sourceProgress==='indexed'?' Επαληθεύτηκαν οι αλλαγές στο αντίγραφο.':
       sourceProgress?' Ελέγχονται οι αλλαγές στο αντίγραφο.':'';
     migration.textContent=(migrationMessages[payload.migration]||'Μετάβαση δεδομένων σε αναμονή επαλήθευσης.')+
-      cloudProgress(payload.baselineProgress)+backupAt+stagedAt+pendingReplica+sourceChanges+lastSource+sourceCheck;
+      (invoiceProgress(payload.invoiceHandoff)||cloudProgress(payload.baselineProgress))+backupAt+stagedAt+pendingReplica+sourceChanges+lastSource+sourceCheck;
     minutes.value=String(payload.minutes||15);
     approve.hidden=payload.approved&&!payload.pendingApproval;
     approve.textContent=payload.pendingApproval&&!payload.approved?
