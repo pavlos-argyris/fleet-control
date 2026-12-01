@@ -331,13 +331,13 @@ async function testRegularInitialTransfer() {
   assert.equal(JSON.parse((await workingRecord('machine',machineId)).data).currentKm,9050);
   assert.equal(await workingRecord('mileage',check.recordId),null);
   await runtime.dispose();
-  const armed={...bindings,FLEET_SOURCE_LEDGER_APPLY:'1'};
-  await start(true,'regular-initial-transfer',armed);
+  const armed={...bindings,FLEET_SOURCE_LEDGER_APPLY:'1',FLEET_INITIAL_INVOICE_STAGE:'1'};
+  await start(true,'regular-initial-transfer',{...armed,FLEET_INVOICE_HOSTS:''});
   await tick();
   assert.deepEqual(await ledger(previous),{state:'planning',next_row:2,reason:''});
   assert.equal(await workingRecord('mileage',check.recordId),null,'Planning does not change the replica');
   await runtime.dispose();
-  await start(true,'regular-initial-transfer',armed);
+  await start(true,'regular-initial-transfer',{...armed,FLEET_INVOICE_HOSTS:''});
   await Promise.all([tick(),tick()]);
   assert.deepEqual(await ledger(previous),{state:'applied',next_row:2,reason:''});
   const liveMachine=await workingRecord('machine',machineId);
@@ -346,6 +346,15 @@ async function testRegularInitialTransfer() {
   assert.deepEqual(JSON.parse((await workingRecord('mileage',check.recordId)).data),check.data);
   const operations=await db.prepare("SELECT kind FROM fleet_mutations WHERE operation_id LIKE 'source:%' ORDER BY cursor").all();
   assert.deepEqual(operations.results.map(row=>row.kind),['machine','mileage']);
+  await tick();
+  assert.equal((await invoiceImport()).state,'waiting','Never seal a production import without a provider allowlist');
+
+  await runtime.dispose();
+  await start(true,'regular-initial-transfer',armed);
+  for (let page=0;page<6&&(await invoiceImport())?.state!=='ready';page++) await tick();
+  assert.equal((await invoiceImport()).state,'ready');
+  const stagedJobs=await db.prepare('SELECT status,attempts,count(*) AS n FROM fleet_invoice_jobs GROUP BY status,attempts ORDER BY status').all();
+  assert.deepEqual(stagedJobs.results,[{status:'queued',attempts:0,n:1},{status:'review',attempts:0,n:1}]);
 
   const through=13,path='/source-delta/'+through;
   const later={...historyOnly,data:{...historyOnly.data,notes:'Ενημερωμένη σημείωση'}};
@@ -360,7 +369,8 @@ async function testRegularInitialTransfer() {
   assert.deepEqual(expect(await request(shadow,{token:ro}),200).service,later.data);
   assert.deepEqual(expect(await request(servicePath(machineId,secondServiceId),{token:ro}),200).service,historyOnly.data);
   assert.equal(readJobs.length,reads);
-  assert.equal((await db.prepare('SELECT count(*) AS n FROM fleet_invoice_jobs').first()).n,0);
+  assert.deepEqual((await db.prepare('SELECT status,attempts,count(*) AS n FROM fleet_invoice_jobs GROUP BY status,attempts ORDER BY status').all()).results,
+    stagedJobs.results,'Initial-transfer staging leaves both invoice states unchanged even when processing is configured');
 }
 
 const sourceSha=digest('synthetic verified backup');

@@ -9,7 +9,7 @@ import { advanceBaselineLedger } from './baseline-ledger.js';
 import { advanceBaselineInvoiceImport, baselineInvoiceImportReady } from './baseline-invoice-import.js';
 import { routeSourceDelta, SOURCE_DELTA_ROUTE, sourceDeltaEnabled } from './source-delta.js';
 import { advanceSourceProjection, sourceProjectionStatus } from './source-projection.js';
-import { advanceSourceLedger } from './source-ledger.js';
+import { advanceSourceLedger, sourceLedgerCaughtUp } from './source-ledger.js';
 import { INITIAL_TRANSFER_HOST, initialEnrollmentConfigured, transferMode } from './initial-transfer.js';
 
 const routes = new Map([
@@ -37,7 +37,12 @@ export default {
       if (mode==='initial-transfer') {
         if (!await advanceBaselineProjection(db)&&!await advanceBaselineLedger(db)&&await baselineReadyForQueue(env)) {
           const indexing=await advanceSourceProjection(db);
-          if (!indexing&&env.FLEET_SOURCE_LEDGER_APPLY==='1') await advanceSourceLedger(db);
+          if (indexing||env.FLEET_SOURCE_LEDGER_APPLY!=='1'||await advanceSourceLedger(db)) return;
+          if (env.FLEET_INITIAL_INVOICE_STAGE==='1'&&env.FLEET_INVOICE_HOSTS?.trim()&&await sourceLedgerCaughtUp(db)) {
+            // Staging is recoverable metadata only. Initial transfer never
+            // calls the reader, even if an invoice processing flag is set.
+            await advanceBaselineInvoiceImport(env);
+          }
         }
         return;
       }

@@ -13,6 +13,14 @@ const checkpoint=`cursor=? AND state='planning' AND next_row=?
 const position=state=>[state.cursor,state.next_row];
 const blocked=(code='source_ledger_unsupported_change')=>fleetError(409,code);
 
+export async function sourceLedgerCaughtUp(db) {
+  const ready=await db.prepare(`SELECT 1 FROM fleet_baseline b JOIN fleet_rehearsal_state e ON e.id=b.id AND e.epoch=b.epoch
+    WHERE b.id=1 AND b.verified_at IS NOT NULL AND NOT EXISTS(
+      SELECT 1 FROM fleet_source_deltas d LEFT JOIN fleet_source_ledger l ON l.cursor=d.cursor
+      WHERE d.epoch=b.epoch AND (d.verified_at IS NULL OR l.state IS NOT 'applied'))`).first();
+  return Boolean(ready);
+}
+
 async function planRow(db,state,row,read,readBaseline) {
   if (!row.sha256 || !['snapshot','machine-registry','machine','history'].includes(row.kind)) throw blocked();
   // The snapshot and registry are retained in the verified archive. The Fleet
