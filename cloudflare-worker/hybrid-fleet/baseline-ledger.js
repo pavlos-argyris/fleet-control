@@ -15,6 +15,13 @@ const checkpoint=`id=1 AND epoch=? AND state='loading' AND next_row=?
   AND EXISTS(SELECT 1 FROM fleet_rehearsal_state e WHERE e.id=1 AND e.epoch=fleet_baseline_ledger.epoch)`;
 const cursor=state=>[state.epoch,state.next_row];
 
+export const projectMachineData=data=>({...data,plateKey:invoicePlate(data.name)});
+
+export function projectHistoryData(data) {
+  const {attachments,invoiceData,...fields}=data;
+  return {...fields,id:String(data.id)};
+}
+
 async function seedRecord(kind,machineId,recordId,serviceId,data,updatedAt) {
   const payload=stableReviewJson(data);
   if (encoder.encode(payload).length>MAX_RECORD_BYTES) throw fleetError(409,'baseline_working_record_too_large');
@@ -34,8 +41,7 @@ async function seedHistory(db,row,data,updatedAt) {
   const attachments=(data.attachments??[]).filter(confirmedAttachment);
   const mutations=[],identities=[];
   if (row.visible) {
-    const {attachments:files,invoiceData,...fields}=data;
-    mutations.push(await seedRecord(data.type==='service'?'service':'mileage',row.machine_id,row.record_id,'',fields,updatedAt));
+    mutations.push(await seedRecord(data.type==='service'?'service':'mileage',row.machine_id,row.record_id,'',projectHistoryData(data),updatedAt));
   }
   if (!attachments.length) return {mutations,identities};
   const stored=await documents(db,attachments),serviceId=row.kind==='history-trash'?data.id:row.record_id;
@@ -75,7 +81,7 @@ async function prepareSeeds(db,state) {
     if (row.kind==='machine'&&row.visible) {
       const data=await readIndexedBaselineRow(read,row);
       seeds.mutations.push(await seedRecord('machine',row.machine_id,row.machine_id,'',
-        {...data,plateKey:invoicePlate(data.name)},data.updatedAt||data.createdAt||state.started_at));
+        projectMachineData(data),data.updatedAt||data.createdAt||state.started_at));
     } else if (['history','archived-history','history-trash'].includes(row.kind)) {
       const info=JSON.parse(row.details);
       if (row.visible||info.files?.length) {

@@ -40,7 +40,7 @@ async function prepareRow(db,state,line,ordinal,start) {
   return {kind:key[0],machine:key[1],record:key[2],before,digest,ordinal,start,end:line.next};
 }
 
-function sourceReader(db,cursor,size) {
+export function sourceReader(db,cursor,size) {
   return archiveReader(size,ordinal=>db.prepare(`SELECT ordinal,data FROM fleet_source_delta_parts
     WHERE cursor=? AND stream='records' AND ordinal>=? ORDER BY ordinal LIMIT 12`).bind(cursor,ordinal).all());
 }
@@ -129,7 +129,7 @@ export async function sourceProjectionStatus(db,epoch) {
     indexedCursor:last.indexed_cursor,rows:last.next_row||0,reason:last.reason||''};
 }
 
-async function sourceRecord(db,epoch,cursor,kind,machine,record) {
+export async function sourceRecord(db,epoch,cursor,kind,machine,record,readBaseline) {
   const row=await db.prepare(`SELECT q.cursor,q.sha256,q.start_byte,q.end_byte,json_extract(d.manifest,'$.dataBytes') AS size
     FROM fleet_source_projection_rows q JOIN fleet_source_projection p ON p.cursor=q.cursor AND p.state='indexed'
     JOIN fleet_source_deltas d ON d.cursor=q.cursor AND d.epoch=?
@@ -140,7 +140,7 @@ async function sourceRecord(db,epoch,cursor,kind,machine,record) {
       FROM fleet_baseline_rows r JOIN fleet_baseline b ON b.id=1 AND b.epoch=? AND b.verified_at IS NOT NULL
       JOIN fleet_baseline_projection p ON p.id=b.id AND p.epoch=b.epoch AND p.state='verified'
       WHERE r.kind=? AND r.machine_id=? AND r.record_id=?`).bind(epoch,kind,machine,record).first();
-    return baseline?{data:await readIndexedBaselineRow(baselineReader(db,baseline.size),baseline),sha256:baseline.digest}:null;
+    return baseline?{data:await readIndexedBaselineRow(readBaseline??baselineReader(db,baseline.size),baseline),sha256:baseline.digest}:null;
   }
   if (!row.sha256) return null;
   const line=await sourceReader(db,row.cursor,row.size)(row.start_byte);

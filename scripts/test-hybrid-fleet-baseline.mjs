@@ -255,11 +255,12 @@ async function testRegularInitialTransfer() {
   const workerOrigin='https://'+INITIAL_TRANSFER_HOST;
   const android=fs.readFileSync('unified-android/src/gr/argyrismitsos/fleetdirect/FleetCloudSetup.java','utf8');
   assert(android.includes('BASE = "'+workerOrigin+'"'));
-  const fixture=[snapshot,{...machine,data:{id:machineId}},historyOnly,records.find(row=>row.recordId==='legacy-job'),
+  const activeMachine={...machine,data:{id:machineId,name:'ΑΒΤ 001',currentKm:9050}};
+  const fixture=[snapshot,activeMachine,historyOnly,records.find(row=>row.recordId==='legacy-job'),
     records.find(row=>row.recordId===fileKey)];
   const raw=encodeRows(fixture),dataSha=digest(raw);
   const bindings={FLEET_REHEARSAL_ENABLED:'0',FLEET_INITIAL_TRANSFER:'1',
-    FLEET_INITIAL_TRANSFER_RECORD_BYTES:String(raw.length+1024),FLEET_INITIAL_TRANSFER_MEDIA_BYTES:String(fileBytes.length)};
+    FLEET_INITIAL_TRANSFER_RECORD_BYTES:String(raw.length+4096),FLEET_INITIAL_TRANSFER_MEDIA_BYTES:String(fileBytes.length)};
   await runtime.dispose();
   await start(true,'regular-initial-transfer',{...bindings,FLEET_INITIAL_TRANSFER_MEDIA_BYTES:'0'});
   origin=workerOrigin;
@@ -283,7 +284,7 @@ async function testRegularInitialTransfer() {
   const {sourceCursor,...missingCursor}=manifest;
   expect(await post('/baseline/begin',missingCursor),400);
   assert.equal(expect(await post('/baseline/begin',{...manifest,fileBytes:fileBytes.length+1}),409).error,'initial_transfer_capacity');
-  assert.equal(expect(await post('/baseline/begin',{...manifest,dataBytes:raw.length+1025}),409).error,'initial_transfer_capacity');
+  assert.equal(expect(await post('/baseline/begin',{...manifest,dataBytes:raw.length+4097}),409).error,'initial_transfer_capacity');
   assert.equal(expect(await upload(fileSha,fileBytes),409).error,'initial_transfer_media_not_admitted');
   expect(await post('/baseline/begin',manifest),200);
   expect(await upload(fileSha,fileBytes,{token:ro}),403);
@@ -303,19 +304,58 @@ async function testRegularInitialTransfer() {
   assert.equal((await projection()).state,'verified');
   assert.equal((await working()).state,'ready');
   assert.deepEqual(expect(await request(servicePath(machineId,secondServiceId),{token:ro}),200).service,historyOnly.data);
-  const through=9,path='/source-delta/'+through;
-  const later={...historyOnly,data:{...historyOnly.data,notes:'Ενημερωμένη σημείωση'}};
-  const delta=encodeRows([{kind:'source-checkpoint',afterCursor:initialCursor,sourceCursor:through},changed(historyOnly,later)]);
-  const deltaSha=digest(delta);
-  const change={format:'fleet-source-delta-v1',sourceSha256:sourceSha,afterCursor:initialCursor,sourceCursor:through,
-    dataBytes:delta.length,dataChain:hashChain([deltaSha]),files:0,fileBytes:0,fileChain:hashChain([])};
-  assert.equal(expect(await post(path+'/begin',{...change,dataBytes:1025}),409).error,'initial_transfer_capacity');
-  expect(await post(path+'/begin',change),200);
-  expect(await post(path+'/records',{ordinal:0,sha256:deltaSha,data:delta.toString('base64')}),200);
-  expect(await post(path+'/seal',{}),200);
+  async function stageSource(after,through,entries,capacityCheck=false) {
+    const path='/source-delta/'+through;
+    const delta=encodeRows([{kind:'source-checkpoint',afterCursor:after,sourceCursor:through},...entries]);
+    const deltaSha=digest(delta);
+    const change={format:'fleet-source-delta-v1',sourceSha256:sourceSha,afterCursor:after,sourceCursor:through,
+      dataBytes:delta.length,dataChain:hashChain([deltaSha]),files:0,fileBytes:0,fileChain:hashChain([])};
+    if (capacityCheck) {
+      assert.equal(expect(await post(path+'/begin',{...change,dataBytes:4097}),409).error,'initial_transfer_capacity');
+    }
+    expect(await post(path+'/begin',change),200);
+    expect(await post(path+'/records',{ordinal:0,sha256:deltaSha,data:delta.toString('base64')}),200);
+    expect(await post(path+'/seal',{}),200);
+  }
   const source=async()=>expect(await request(api+'/state',{token:ro}),200).sourceProgress;
+  const ledger=cursor=>db.prepare('SELECT state,next_row,reason FROM fleet_source_ledger WHERE cursor=?').bind(cursor).first();
+  const workingRecord=(kind,id)=>db.prepare('SELECT data,revision FROM fleet_records WHERE kind=? AND machine_id=? AND record_id=?')
+    .bind(kind,machineId,id).first();
+  const previous=9;
+  const updatedMachine={...activeMachine,data:{...activeMachine.data,currentKm:9140}};
+  const check={kind:'history',machineId,recordId:'verified-mileage',data:{id:'verified-mileage',type:'check',km:9140}};
+  await stageSource(initialCursor,previous,[changed(activeMachine,updatedMachine),changed(null,check)],true);
   for (let page=0;page<4&&(await source()).state!=='indexed';page++) await tick();
-  assert.deepEqual(await source(),{cursor:through,state:'indexed',indexedCursor:through,rows:1,reason:''});
+  await tick();
+  assert.equal(await ledger(previous),null,'Production apply is explicitly armed');
+  assert.equal(JSON.parse((await workingRecord('machine',machineId)).data).currentKm,9050);
+  assert.equal(await workingRecord('mileage',check.recordId),null);
+  await runtime.dispose();
+  const armed={...bindings,FLEET_SOURCE_LEDGER_APPLY:'1'};
+  await start(true,'regular-initial-transfer',armed);
+  await tick();
+  assert.deepEqual(await ledger(previous),{state:'planning',next_row:2,reason:''});
+  assert.equal(await workingRecord('mileage',check.recordId),null,'Planning does not change the replica');
+  await runtime.dispose();
+  await start(true,'regular-initial-transfer',armed);
+  await Promise.all([tick(),tick()]);
+  assert.deepEqual(await ledger(previous),{state:'applied',next_row:2,reason:''});
+  const liveMachine=await workingRecord('machine',machineId);
+  assert.equal(JSON.parse(liveMachine.data).currentKm,9140);
+  assert.equal(liveMachine.revision,2);
+  assert.deepEqual(JSON.parse((await workingRecord('mileage',check.recordId)).data),check.data);
+  const operations=await db.prepare("SELECT kind FROM fleet_mutations WHERE operation_id LIKE 'source:%' ORDER BY cursor").all();
+  assert.deepEqual(operations.results.map(row=>row.kind),['machine','mileage']);
+
+  const through=13,path='/source-delta/'+through;
+  const later={...historyOnly,data:{...historyOnly.data,notes:'Ενημερωμένη σημείωση'}};
+  await stageSource(previous,through,[changed(updatedMachine,{...updatedMachine,data:{...updatedMachine.data,currentKm:9250}}),
+    changed(historyOnly,later)]);
+  for (let page=0;page<4&&(await source()).state!=='indexed';page++) await tick();
+  assert.deepEqual(await source(),{cursor:through,state:'indexed',indexedCursor:through,rows:2,reason:''});
+  await tick();
+  assert.deepEqual(await ledger(through),{state:'blocked',next_row:0,reason:'source_ledger_unsupported_change'});
+  assert.deepEqual(await workingRecord('machine',machineId),liveMachine);
   const shadow=api+path+'/service?'+new URLSearchParams({machineId,serviceId:secondServiceId});
   assert.deepEqual(expect(await request(shadow,{token:ro}),200).service,later.data);
   assert.deepEqual(expect(await request(servicePath(machineId,secondServiceId),{token:ro}),200).service,historyOnly.data);
