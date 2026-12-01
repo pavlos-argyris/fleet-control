@@ -127,10 +127,12 @@ public class BusinessTest{
  write('BusinessFileChecks.java',fs.readFileSync('scripts/fixtures/BusinessFileChecks.java.txt','utf8'));
  write('FleetCloudInvoiceChecks.java',fs.readFileSync('scripts/fixtures/FleetCloudInvoiceChecks.java.txt','utf8'));
  write('FleetCloudSourceJournalChecks.java',fs.readFileSync('scripts/fixtures/FleetCloudSourceJournalChecks.java.txt','utf8'));
- write('FleetCloudSourceJournal.java',fs.readFileSync('unified-android/src/gr/argyrismitsos/fleetdirect/FleetCloudSourceJournal.java','utf8')
-   .replace('package gr.argyrismitsos.fleetdirect;','package gr.argyrismitsos.fleetserver;')
-   .replace('org.sqlite.database.sqlite.','android.database.sqlite.'));
- files.push(...['FleetCloudInvoiceChecks','FleetCloudSourceJournalChecks','FleetCloudSourceJournal'].map(name=>path.join(dir,name+'.java')));
+ for (const name of ['FleetCloudSourceJournal','FleetInvoiceHandoff']) {
+   write(name+'.java',fs.readFileSync('unified-android/src/gr/argyrismitsos/fleetdirect/'+name+'.java','utf8')
+     .replace('package gr.argyrismitsos.fleetdirect;','package gr.argyrismitsos.fleetserver;')
+     .replace('org.sqlite.database.sqlite.','android.database.sqlite.'));
+ }
+ files.push(...['FleetCloudInvoiceChecks','FleetCloudSourceJournalChecks','FleetCloudSourceJournal','FleetInvoiceHandoff'].map(name=>path.join(dir,name+'.java')));
  write('BusinessPrimaryChecks.java',fs.readFileSync('scripts/fixtures/BusinessPrimaryChecks.java.txt','utf8'));
  write('NativeMigrationFlowTest.java',fs.readFileSync('scripts/fixtures/NativeMigrationFlowTest.java.txt','utf8'));
  write('NativeColdRestoreChecks.java',fs.readFileSync('scripts/fixtures/NativeColdRestoreChecks.java.txt','utf8'));

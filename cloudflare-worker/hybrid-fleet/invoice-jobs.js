@@ -313,16 +313,16 @@ export function nextInvoiceBrowserDay(now) {
   return (Math.floor(now/86400000)+1)*86400000+60000;
 }
 
-export async function runInvoiceQueue(env) {
+export async function runInvoiceQueue(env,initialHandoff=false) {
   if (env.FLEET_INVOICE_PROCESSING!=='1' || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) return;
   const db=env.FLEET_DB,now=Date.now();
   const row=await db.prepare(`UPDATE fleet_invoice_jobs SET status='running',lease_token=?,lease_until=?,attempts=attempts+1
-    WHERE operation_id=(SELECT operation_id FROM fleet_invoice_jobs WHERE (status='queued' AND available_at<=?)
-    OR (status='running' AND lease_until<=?) ORDER BY available_at,operation_id LIMIT 1)
+    WHERE operation_id=(SELECT operation_id FROM fleet_invoice_jobs WHERE (?=0 OR initial_import=1)
+    AND ((status='queued' AND available_at<=?) OR (status='running' AND lease_until<=?)) ORDER BY available_at,operation_id LIMIT 1)
     AND EXISTS (SELECT 1 FROM fleet_invoice_stage WHERE id=1)
     AND NOT EXISTS (SELECT 1 FROM fleet_invoice_jobs WHERE status='queued'
       AND reason='invoice_browser_quota_deferred' AND available_at>?)
-    RETURNING operation_id,fingerprint,input,attempts,lease_token,qr_hash`).bind(crypto.randomUUID(),now+90000,now,now,now).first();
+    RETURNING operation_id,fingerprint,input,attempts,lease_token,qr_hash`).bind(crypto.randomUUID(),now+90000,initialHandoff?1:0,now,now,now).first();
   if (!row) return;
   try {
     const job=JSON.parse(row.input);

@@ -3,6 +3,7 @@ import { projectHistoryData, projectMachineData } from './baseline-ledger.js';
 import { baselineReader } from './baseline-projection.js';
 import { fleetError, sha256 } from './ledger.js';
 import { sourceReader, sourceRecord } from './source-projection.js';
+import { verifiedInvoiceEcho } from './source-invoice-echo.js';
 
 const PAGE_ROWS=6;
 const PAGE_BYTES=192*1024;
@@ -22,19 +23,28 @@ export async function sourceLedgerCaughtUp(db) {
 }
 
 async function planRow(db,state,row,read,readBaseline) {
-  if (!row.sha256 || !['snapshot','machine-registry','machine','history'].includes(row.kind)) throw blocked();
+  if (!['snapshot','machine-registry','machine','history','document','invoice-job'].includes(row.kind)) throw blocked();
   // The snapshot and registry are retained in the verified archive. The Fleet
   // ledger has neither a business snapshot nor live vehicle allocation records.
-  if (row.kind==='snapshot'||row.kind==='machine-registry') return null;
+  if (row.kind==='snapshot'||row.kind==='machine-registry') {
+    if (!row.sha256) throw blocked();
+    return null;
+  }
 
   const change=await read(row.start_byte);
   const {record,beforeSha256}=change.record;
-  if (change.next!==row.end_byte||typeof record!=='string'||await sha256(record)!==row.sha256) {
+  if (change.next!==row.end_byte||(row.sha256?(typeof record!=='string'||await sha256(record)!==row.sha256):record!==null)) {
     throw blocked('source_ledger_archive_mismatch');
   }
-  const data=JSON.parse(record).data;
+  const data=record===null?null:JSON.parse(record).data;
   const prior=await sourceRecord(db,state.epoch,state.previous,row.kind,row.machine_id,row.record_id,readBaseline);
   if ((prior?.sha256??null)!==beforeSha256) throw blocked('source_ledger_archive_mismatch');
+
+  if (row.kind==='document'||row.kind==='invoice-job'||(row.kind==='history'&&data?.type==='service')) {
+    if (state.invoiceEcho&&await verifiedInvoiceEcho(db,row,prior?.data,data)) return null;
+    throw blocked();
+  }
+  if (!data) throw blocked();
 
   const machine=row.kind==='machine';
   const kind=machine?'machine':'mileage';
@@ -120,7 +130,7 @@ async function commitPlan(db,state) {
   ]);
 }
 
-export async function advanceSourceLedger(db) {
+export async function advanceSourceLedger(db,invoiceHandoffSchema=false) {
   await db.prepare(`INSERT INTO fleet_source_ledger(cursor,state)
     SELECT d.cursor,'planning' FROM fleet_source_deltas d
     JOIN fleet_source_projection p ON p.cursor=d.cursor AND p.state='indexed'
@@ -139,6 +149,8 @@ export async function advanceSourceLedger(db) {
     JOIN fleet_rehearsal_state e ON e.id=1 AND e.epoch=d.epoch
     WHERE l.state='planning' ORDER BY l.cursor LIMIT 1`).first();
   if (!state) return false;
+  if (invoiceHandoffSchema) state.invoiceEcho=Boolean(await db.prepare(`SELECT 1 FROM fleet_invoice_handoff
+    WHERE id=1 AND epoch=? AND completed_at IS NOT NULL AND source_cursor<?`).bind(state.epoch,state.cursor).first());
   try {
     if (state.next_row===state.total) await commitPlan(db,state);
     else await planPage(db,state);

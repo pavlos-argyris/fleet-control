@@ -259,8 +259,9 @@ async function testRegularInitialTransfer() {
   const fixture=[snapshot,activeMachine,historyOnly,records.find(row=>row.recordId==='legacy-job'),
     records.find(row=>row.recordId===fileKey)];
   const raw=encodeRows(fixture),dataSha=digest(raw);
+  const deltaCapacity=8192;
   const bindings={FLEET_REHEARSAL_ENABLED:'0',FLEET_INITIAL_TRANSFER:'1',
-    FLEET_INITIAL_TRANSFER_RECORD_BYTES:String(raw.length+4096),FLEET_INITIAL_TRANSFER_MEDIA_BYTES:String(fileBytes.length)};
+    FLEET_INITIAL_TRANSFER_RECORD_BYTES:String(raw.length+deltaCapacity),FLEET_INITIAL_TRANSFER_MEDIA_BYTES:String(fileBytes.length)};
   await runtime.dispose();
   await start(true,'regular-initial-transfer',{...bindings,FLEET_INITIAL_TRANSFER_MEDIA_BYTES:'0'});
   origin=workerOrigin;
@@ -284,7 +285,7 @@ async function testRegularInitialTransfer() {
   const {sourceCursor,...missingCursor}=manifest;
   expect(await post('/baseline/begin',missingCursor),400);
   assert.equal(expect(await post('/baseline/begin',{...manifest,fileBytes:fileBytes.length+1}),409).error,'initial_transfer_capacity');
-  assert.equal(expect(await post('/baseline/begin',{...manifest,dataBytes:raw.length+4097}),409).error,'initial_transfer_capacity');
+  assert.equal(expect(await post('/baseline/begin',{...manifest,dataBytes:raw.length+deltaCapacity+1}),409).error,'initial_transfer_capacity');
   assert.equal(expect(await upload(fileSha,fileBytes),409).error,'initial_transfer_media_not_admitted');
   expect(await post('/baseline/begin',manifest),200);
   expect(await upload(fileSha,fileBytes,{token:ro}),403);
@@ -311,7 +312,7 @@ async function testRegularInitialTransfer() {
     const change={format:'fleet-source-delta-v1',sourceSha256:sourceSha,afterCursor:after,sourceCursor:through,
       dataBytes:delta.length,dataChain:hashChain([deltaSha]),files:0,fileBytes:0,fileChain:hashChain([])};
     if (capacityCheck) {
-      assert.equal(expect(await post(path+'/begin',{...change,dataBytes:4097}),409).error,'initial_transfer_capacity');
+      assert.equal(expect(await post(path+'/begin',{...change,dataBytes:deltaCapacity+1}),409).error,'initial_transfer_capacity');
     }
     expect(await post(path+'/begin',change),200);
     expect(await post(path+'/records',{ordinal:0,sha256:deltaSha,data:delta.toString('base64')}),200);
@@ -355,11 +356,59 @@ async function testRegularInitialTransfer() {
   assert.equal((await invoiceImport()).state,'ready');
   const stagedJobs=await db.prepare('SELECT status,attempts,count(*) AS n FROM fleet_invoice_jobs GROUP BY status,attempts ORDER BY status').all();
   assert.deepEqual(stagedJobs.results,[{status:'queued',attempts:0,n:1},{status:'review',attempts:0,n:1}]);
+  assert.equal(readJobs.length,reads,'Initial-transfer staging leaves both invoice states unchanged even when processing is configured');
+
+  await runtime.dispose();
+  const handoffBindings={...armed,FLEET_INVOICE_HANDOFF_SCHEMA:'1',FLEET_PRODUCTION_INVOICE_HANDOFF:'1'};
+  await start(true,'regular-initial-transfer',handoffBindings);
+  const handoffPath='/invoice-handoff';
+  const {phase,...offer}=expect(await request(api+'/state'),200).invoiceHandoff;
+  assert.equal(phase,'offer');
+  assert.equal(offer.sourceCursor,previous);
+  assert.equal(expect(await request(api+'/state',{token:ro}),200).invoiceHandoff,undefined);
+  await tick();
+  assert.equal(readJobs.length,reads,'Cloud must wait until the Android queue is held at the verified cursor');
+  expect(await post(handoffPath,{...offer,action:'hold'},{token:ro}),403);
+  expect(await post(handoffPath,{...offer,action:'hold',sourceCursor:previous-1}),409);
+  const hold={...offer,action:'hold'};
+  const owned=expect(await post(handoffPath,hold),200);
+  assert.equal(owned.phase,'processing');
+  assert.equal(owned.remaining,1);
+  expect(await post('/source-delta/13/begin',{}),409);
+  expect(await post(handoffPath,{...offer,action:'finish',cursor:0,applied:0}),409);
+  await runtime.dispose();
+  await start(true,'regular-initial-transfer',handoffBindings);
+  assert.deepEqual(expect(await post(handoffPath,hold),200),owned,'Lost response and restart keep the durable hold');
+  await tick();
+  const delivery=expect(await request(api+'/state'),200).invoiceHandoff;
+  assert.equal(delivery.phase,'delivering');
+  assert.equal(delivery.completed,1);
+  assert.equal(readJobs.length,reads+1);
+  expect(await post(handoffPath,{...offer,action:'finish',cursor:delivery.cursor-1,applied:1}),409);
+  expect(await post(handoffPath,{...offer,action:'finish',cursor:delivery.cursor,applied:0}),409);
+  const finish={...offer,action:'finish',cursor:delivery.cursor,applied:1};
+  const finished=expect(await post(handoffPath,finish),200);
+  assert.equal(finished.phase,'finished');
+  assert.deepEqual(expect(await post(handoffPath,finish),200),finished,'Android can recover a lost release receipt');
+
+  const recovered=await db.prepare("SELECT data FROM fleet_records WHERE kind='invoice' AND service_id=?").bind(secondServiceId).first();
+  const fiscal=JSON.parse(recovered.data);
+  const archiveKey='service-documents/fleet-cloud/'+fiscal.sha256+'.pdf';
+  const {supplier,invoiceNumber,invoiceDate,mark,netAmount,vatAmount,totalAmount,qrUrl}=fiscal;
+  const receipt={supplier,invoiceNumber,invoiceDate,mark:mark??'',netAmount,vatAmount,totalAmount,qrUrl,
+    source:'fleet-cloud',confirmedAt:'2026-11-30T12:05:00Z',reviewDocumentKey:archiveKey};
+  const echoed={...historyOnly,data:{...historyOnly.data,invoiceData:{...receipt,qrProcessingStatus:'completed'},
+    attachments:[{key:archiveKey,size:fiscal.size,contentType:'application/pdf',qrUrl:fiscal.qrUrl,ocr:receipt}]}};
+  const echo=12;
+  await stageSource(previous,echo,[changed(historyOnly,echoed)]);
+  for (let page=0;page<7&&(await ledger(echo))?.state!=='applied';page++) await tick();
+  assert.equal((await ledger(echo)).state,'applied','An exact Android replay of a Cloud invoice adds no duplicate mutation');
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM fleet_mutations WHERE operation_id GLOB 'invoice:*'").first()).n,1);
 
   const through=13,path='/source-delta/'+through;
-  const later={...historyOnly,data:{...historyOnly.data,notes:'Ενημερωμένη σημείωση'}};
-  await stageSource(previous,through,[changed(updatedMachine,{...updatedMachine,data:{...updatedMachine.data,currentKm:9250}}),
-    changed(historyOnly,later)]);
+  const later={...echoed,data:{...echoed.data,notes:'Ενημερωμένη σημείωση'}};
+  await stageSource(echo,through,[changed(updatedMachine,{...updatedMachine,data:{...updatedMachine.data,currentKm:9250}}),
+    changed(echoed,later)]);
   for (let page=0;page<4&&(await source()).state!=='indexed';page++) await tick();
   assert.deepEqual(await source(),{cursor:through,state:'indexed',indexedCursor:through,rows:2,reason:''});
   await tick();
@@ -368,9 +417,7 @@ async function testRegularInitialTransfer() {
   const shadow=api+path+'/service?'+new URLSearchParams({machineId,serviceId:secondServiceId});
   assert.deepEqual(expect(await request(shadow,{token:ro}),200).service,later.data);
   assert.deepEqual(expect(await request(servicePath(machineId,secondServiceId),{token:ro}),200).service,historyOnly.data);
-  assert.equal(readJobs.length,reads);
-  assert.deepEqual((await db.prepare('SELECT status,attempts,count(*) AS n FROM fleet_invoice_jobs GROUP BY status,attempts ORDER BY status').all()).results,
-    stagedJobs.results,'Initial-transfer staging leaves both invoice states unchanged even when processing is configured');
+  assert.equal(readJobs.length,reads+1);
 }
 
 const sourceSha=digest('synthetic verified backup');

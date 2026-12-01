@@ -63,6 +63,13 @@ final class FleetCloudCatchUp {
         }
     }
 
+    static boolean acknowledged(File root,String epoch,String source,long initial,long expected) throws Exception {
+        try (SQLiteDatabase index=open(root,epoch,false)) {
+            State saved=requireState(index,source,initial);
+            return saved.pending==0&&saved.cursor==expected;
+        }
+    }
+
     private static void saveDelta(SQLiteDatabase index,SQLiteDatabase live,File objects,File files,String generation,long through) throws Exception {
         Set<String> present=new HashSet<>();
         index.beginTransaction();

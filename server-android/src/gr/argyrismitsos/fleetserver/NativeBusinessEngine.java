@@ -31,12 +31,19 @@ public final class NativeBusinessEngine implements Closeable, BusinessRuntime.Ho
     public synchronized JSONObject request(JSONObject request,boolean internal,long budget)throws Exception{return runtime.request(request,internal,budget);}
     public synchronized JSONObject sandboxStatus()throws Exception{return runtime.sandboxStatus();}
     JSONObject applyFleetCloudInvoice(String realm,JSONObject journal,File pdf)throws Exception{
+        return applyFleetCloudInvoice(realm,journal,pdf,null);
+    }
+    JSONObject applyFleetCloudInvoice(String realm,JSONObject journal,File pdf,BusinessRuntime.TransactionHooks hooks)throws Exception{
         JSONObject request=new JSONObject().put("url",realm+"/api/server/fleet-cloud/invoice").put("method","PUT")
                 .put("headers",new JSONObject()).put("fleetCloudReceipt",true)
                 .put("form",new JSONObject().put("mutation",journal.toString()));
-        return requestWithFile(request,pdf,null,"invoice.pdf","application/pdf");
+        return requestWithFile(request,pdf,null,"invoice.pdf","application/pdf",hooks);
     }
-    public synchronized JSONObject requestWithFile(JSONObject request,File input,String field,String name,String type)throws Exception{
+    public JSONObject requestWithFile(JSONObject request,File input,String field,String name,String type)throws Exception{
+        return requestWithFile(request,input,field,name,type,null);
+    }
+    private synchronized JSONObject requestWithFile(JSONObject request,File input,String field,String name,String type,
+            BusinessRuntime.TransactionHooks hooks)throws Exception{
         authority.beforeRequest(request,true);
         objects.context("server",generation,request.getString("url"));objects.security(BusinessRuntime.sha256("native-internal".getBytes("UTF-8")));
         JSONObject file;
@@ -44,7 +51,7 @@ public final class NativeBusinessEngine implements Closeable, BusinessRuntime.Ho
         JSONObject value=new JSONObject(request.toString());
         if(field==null)value.put("bodyFile",file.getString("ref"));
         else{JSONObject form=value.optJSONObject("form");if(form==null)form=new JSONObject();value.put("form",form.put(field,file));}
-        return runtime.request(value,true,30000);
+        return runtime.request(value,true,30000,hooks);
     }
     @Override public void beforeRequest(JSONObject request,boolean internal)throws Exception{
         authority.beforeRequest(request,internal);

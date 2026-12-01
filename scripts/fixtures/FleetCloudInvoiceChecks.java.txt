@@ -15,6 +15,7 @@ import org.json.JSONObject;
 final class FleetCloudInvoiceChecks {
     private static final String PATH="/api/server/fleet-cloud/invoice";
     private static final String EPOCH="1234567890abcdef1234567890abcdef";
+    private static final String GENERATION="00000000-0000-4000-8000-000000000075";
     private static final String MACHINE="Μηχανή / 7", SERVICE="728013";
     private static final String JOB="synthetic-original-render-job", QR="https://invoice.fixture.invalid/original";
     private static final String TARGETED="synthetic-targeted-service-job";
@@ -114,7 +115,7 @@ final class FleetCloudInvoiceChecks {
         JSONObject newScan=mutation(otherPdf,"another-bike","targeted-scan","fresh-synthetic-scan","fresh-synthetic-scan",
                 "https://invoice.fixture.invalid/fresh");
         changeInvoiceNumber(newScan,"ΤΔΑ0000934");
-        JSONObject freshlySaved=apply(engine,realm,newScan,otherPdf);
+        JSONObject freshlySaved=applyDuringHandoff(engine,db,realm,newScan,otherPdf,gone);
         check(freshlySaved.getInt("status")==200,"A distinct new invoice attaches to the exact selected service: "+freshlySaved);
         check(body(freshlySaved).getJSONObject("document").getString("bikeId").equals("another-bike")&&
                 scalar(db,"SELECT count(*) FROM native_objects WHERE content_type='application/pdf'").equals("2"),
@@ -122,6 +123,37 @@ final class FleetCloudInvoiceChecks {
         checkRecoveredJob(engine,db,directory,realm);
         System.out.println("PASS private Cloud invoice receipt, exact original service and files, atomic rollback, legacy completion, concurrent replay and fiscal collision");
         return new JSONArray().put(newScan).put(gone);
+    }
+
+    private static JSONObject applyDuringHandoff(NativeBusinessEngine engine,SQLiteDatabase db,String realm,
+            JSONObject mutation,File pdf,JSONObject missingService) throws Exception {
+        FleetCloudSourceJournal.arm(db,EPOCH,GENERATION);
+        FleetInvoiceHandoff.initialize(db);
+        long cursor=FleetCloudSourceJournal.checkpoint(db,EPOCH,GENERATION);
+        JSONObject offer=new JSONObject().put("version",1).put("manifestHash",hash("sealed test queue")).put("sourceCursor",cursor+1);
+        check(!FleetInvoiceHandoff.hold(db,EPOCH,EPOCH,GENERATION,offer),"The old Android checkpoint cannot acknowledge");
+        offer.put("sourceCursor",cursor);
+        check(FleetInvoiceHandoff.hold(db,EPOCH,EPOCH,GENERATION,offer)&&FleetInvoiceHandoff.matches(db,EPOCH,offer),
+                "The verified queue hold is durable");
+        boolean protectedWrite=false;
+        try { db.execSQL("UPDATE fleet_operations SET status='error' WHERE id=?",new Object[]{JOB}); }
+        catch (RuntimeException blocked) {
+            if (!blocked.toString().contains("fleet_invoice_handoff_held")) throw blocked;
+            protectedWrite=true;
+        }
+        check(protectedWrite,"An older invoice path cannot change a held job");
+        db.execSQL("UPDATE fleet_snapshot SET data=json_insert(data,'$.bikes[1].history[#]',json(?)) WHERE id=1",
+                new Object[]{"{\"id\":812,\"type\":\"check\",\"km\":9401}"});
+        check(FleetCloudSourceJournal.checkpoint(db,EPOCH,GENERATION)>cursor,"Ordinary mileage remains writable");
+        JSONObject review=engine.applyFleetCloudInvoice(realm,missingService,pdf,FleetInvoiceHandoff.replay(db,EPOCH,offer));
+        check(reason(review).equals("invoice_target_missing"),"Replay goes through the usual native review");
+        check(scalar(db,"SELECT replay FROM fleet_cloud_invoice_handoff").equals("0"),"Review never leaves the writer open");
+        JSONObject result=engine.applyFleetCloudInvoice(realm,mutation,pdf,FleetInvoiceHandoff.replay(db,EPOCH,offer));
+        check(FleetInvoiceHandoff.held(db)&&scalar(db,"SELECT replay FROM fleet_cloud_invoice_handoff").equals("0"),
+                "Posting an authorized receipt leaves the durable hold intact");
+        FleetInvoiceHandoff.release(db,EPOCH,new JSONObject(offer.toString()).put("phase","finished"));
+        check(!FleetInvoiceHandoff.held(db),"A matching durable finish releases the writer");
+        return result;
     }
 
     private static void checkRecoveredJob(NativeBusinessEngine engine,SQLiteDatabase db,File directory,String realm) throws Exception {
