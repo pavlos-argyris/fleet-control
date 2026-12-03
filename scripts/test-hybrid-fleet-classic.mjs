@@ -17,6 +17,7 @@ const base = 'https://fleet-classic.fixture.invalid';
 const recovery = 'A'.repeat(43), pin = '6289';
 const pdf = Buffer.from('%PDF-1.4\nSynthetic fixture\n%%EOF').toString('base64');
 const secondPdf = Buffer.from('%PDF-1.4\nSecond synthetic fixture\n%%EOF').toString('base64');
+const retryPdf = Buffer.from('%PDF-1.4\nRetry synthetic fixture\n%%EOF').toString('base64');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const api = '/fleet-ui/api/';
 const pinApi = '/api/fleet-web/v1/';
@@ -29,7 +30,7 @@ const asset = request => {
 };
 execFileSync(process.execPath,['scripts/prepare-fleet-cloud-ui.mjs'],{stdio:'inherit'});
 const code = await build({ entryPoints:['cloudflare-worker/hybrid-fleet/worker.js'], write:false, bundle:true, format:'esm', platform:'neutral' });
-let invoiceReads = 0;
+let invoiceReads = 0, retryReads = 0;
 const runtime = new Miniflare(convertV4MiniflareOptions({
   modules:true, script:code.outputFiles[0].text, compatibilityDate:'2026-09-05',
   d1Databases:{ FLEET_DB:'classic-ui-fixture', ANDROID_DB:'classic-android-fixture' }, r2Buckets:['FLEET_DOCUMENTS'],
@@ -43,8 +44,15 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
     FLEET_CLASSIC_ASSETS:asset,
     FLEET_INVOICE_READER:async request => {
       const {qrUrl}=await request.json();
-      assert.match(qrUrl,/^https:\/\/invoice\.fixture\.invalid\/(one|two)$/);
+      assert.match(qrUrl,/^https:\/\/invoice\.fixture\.invalid\/(one|two|retry)$/);
       invoiceReads++;
+      if (qrUrl.endsWith('/retry')) {
+        if (++retryReads===1) return Response.json({ error:'synthetic_reader_needs_review' },{status:422});
+        return Response.json({
+          rawText:invoiceText({plate:'ΑΑΑ 111',km:'8700',number:'ΤΔΑ0000125'}).replace('999999999999999','999999999999997'),
+          pdfBase64:retryPdf
+        });
+      }
       if (qrUrl.endsWith('/two')) return Response.json({
         rawText:invoiceText({plate:'ΑΑΑ 111',km:'8700',number:'ΤΔΑ0000124'}).replace('999999999999999','999999999999998'),
         pdfBase64:secondPdf
@@ -98,6 +106,8 @@ try {
   const newBike = {id:bikeId,name:'ΑΑΑ 111',intervalKm:1000,lastServiceKm:8000,cloudRevision:0,history:[initial]};
   assert.equal((await request(api+'sync/bike',{cookie,body:{bike:newBike}})).status,403);
   const saved = await reply(await post('sync/bike',{bike:newBike}),200);
+  assert.deepEqual(await reply(await get('sync?view=cards&sinceVersion='+saved.version),200),
+    {unchanged:true,version:saved.version});
   assert.equal((await reply(await post('sync/bike',{bike:newBike}),200)).version,saved.version);
   assert.equal(saved.bike.history[0].id,initialId);
   assert.equal(saved.bike.lastServiceKm,8000);
@@ -117,6 +127,9 @@ try {
   assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
   const complete = await reply(await get('service-documents/jobs/'+queued.jobId),200);
   assert.equal(complete.status,'completed');
+  const already = await reply(await post('service-documents/import-targeted-qr',{...scan,targetedOperationId:randomUUID()}),200);
+  assert.equal(already.attachment.key,complete.attachment.key);
+  await reply(await post('service-documents/import-targeted-qr',{...scan,entryId:initialId,targetedOperationId:randomUUID()}),409);
   const restored = await reply(await get(historyView),200);
   assert.equal(restored.bike.history.find(entry=>entry.id===serviceId).attachments[0].key,complete.attachment.key);
   assert.equal(restored.bike.history.find(entry=>entry.id===initialId).attachments.length,0);
@@ -297,6 +310,22 @@ try {
   await context.close();
   console.log('PASS Chromium original Fleet UI: PIN, mileage, service creation and correction, reminders, targeted QR and attachment links with Android blocked.');
   }
+  const retryScan = { ...scan,entryId:initialId,value:'https://invoice.fixture.invalid/retry',targetedOperationId:randomUUID() };
+  const retryJob = await reply(await post('service-documents/import-targeted-qr',retryScan),200);
+  assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
+  assert.equal((await reply(await get('service-documents/jobs/'+retryJob.jobId),200)).status,'error');
+  const restartPath = 'admin/service-documents/restart';
+  const restart = {bikeId,entryId:initialId,jobId:retryJob.jobId,qrUrl:retryScan.value};
+  await reply(await post(restartPath,{...restart,entryId:serviceId}),404);
+  const requeued = await reply(await post(restartPath,restart),200);
+  assert.ok(requeued.queued);
+  assert.equal((await reply(await post(restartPath,restart),200)).jobId,retryJob.jobId);
+  assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
+  assert.equal(retryReads,2);
+  const invoice = await reply(await post(restartPath,restart),200);
+  assert.equal(invoice.status,'completed');
+  assert.equal((await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===initialId).attachments[0].key,invoice.attachment.key);
+  console.log('PASS Classic Fleet retries the same verified invoice target once and preserves confirmed attachments.');
   const androidDb = await runtime.getD1Database('ANDROID_DB');
   await androidDb.batch([
     androidDb.prepare("CREATE TABLE fleet_snapshot(id INTEGER PRIMARY KEY,data TEXT,source TEXT,version INTEGER,updated_at TEXT)"),
@@ -322,6 +351,69 @@ try {
   assert.equal(android.history.find(entry=>entry.id===donePlan.entryId).appointmentId,planned.id);
   assert.deepEqual(android.nextServiceNotes,cloud.nextServiceNotes);
   console.log('PASS maintenance projections: compatible Android runtime applied each appointment, service and reminder change once.');
+
+  const archivedId = randomUUID(), trashId = randomUUID(), restoredId = randomUUID();
+  const originalBytes = Buffer.from('%PDF-1.4\nOriginal synthetic file\n%%EOF');
+  const originalHash = digest(originalBytes);
+  const originalKey = 'service-documents/'+bikeId+'/'+initialId+'/Αρχικό αρχείο.pdf';
+  const originalDocument = {name:'Αρχικό αρχείο.pdf',contentType:'application/pdf',
+    sha256:originalHash,size:originalBytes.length};
+  const archiveRows = [
+    {kind:'machine-archive',machineId:archivedId,recordId:'',data:{
+      machine:{id:archivedId,name:'ΣΥΝΘΕΤΙΚΟ'},active:true,name:'ΣΥΝΘΕΤΙΚΟ',odometer:5100,
+      status:'available',archivedAt:'2026-11-15T10:00:00.000Z',reason:'Δοκιμή'
+    }},
+    {kind:'history-trash',machineId:bikeId,recordId:trashId,data:{
+      label:'ΑΑΑ 111',entry:{type:'check',id:randomUUID(),date:'2026-11-15',km:8011},deletedAt:'2026-11-16T10:00:00.000Z'
+    }},
+    {kind:'history-trash',machineId:bikeId,recordId:restoredId,data:{
+      label:'ΑΑΑ 111',entry:{type:'service',id:randomUUID(),date:'2026-11-17',km:8020,
+        attachments:[{key:originalKey,name:originalDocument.name}]},
+      deletedAt:'2026-11-18T10:00:00.000Z',restoredAt:'2026-11-19T10:00:00.000Z'
+    }},
+    {kind:'document',machineId:'',recordId:originalKey,data:originalDocument}
+  ];
+  const archivedBytes = archiveRows.map(row=>Buffer.from(JSON.stringify(row)));
+  const archive = Buffer.from(archivedBytes.map(bytes=>bytes.toString()).join('\n')+'\n');
+  let start=0;
+  const index = archiveRows.map((row,position)=>{
+    const bytes=archivedBytes[position], end=start+bytes.length+1;
+    const details = row.kind==='machine-archive' ? {archived:true} :
+      row.kind==='document' ? {sha256:originalHash,size:originalBytes.length} : {};
+    const statement=db.prepare('INSERT INTO fleet_baseline_rows VALUES(?,?,?,?,?,?,?,?)')
+      .bind(position+1,row.kind,row.machineId,row.recordId,start,end,digest(bytes),JSON.stringify(details));
+    start=end;
+    return statement;
+  });
+  await db.batch([
+    db.prepare('INSERT INTO fleet_baseline VALUES(1,?,?,1)').bind(epoch,JSON.stringify({dataBytes:archive.length})),
+    db.prepare("INSERT INTO fleet_baseline_projection(id,epoch,state) VALUES(1,?,'verified')").bind(epoch),
+    db.prepare("INSERT INTO fleet_baseline_parts VALUES('records',0,?,?,?,?)")
+      .bind(digest(archive),archive.length,digest(archive),new Uint8Array(archive)),
+    db.prepare("INSERT INTO fleet_baseline_document_links VALUES(?,?,?)").bind(originalKey,bikeId,initialId),
+    ...index
+  ]);
+  assert.equal((await request(api+'admin/vehicles/archived')).status,401);
+  assert.deepEqual((await reply(await get('admin/vehicles/archived'),200)).vehicles.map(value=>value.id),[archivedId]);
+  assert.deepEqual((await reply(await get('admin/service-trash'),200)).records.map(value=>value.id),[trashId]);
+  assert.deepEqual((await reply(await get('admin/service-trash?bikeId='+bikeId+'&restored=1'),200)).records.map(value=>value.id),[restoredId,trashId]);
+  assert.equal((await reply(await get('admin/service-trash?bikeId='+archivedId),200)).records.length,0);
+  const fallbackFiles = (await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===initialId).attachments;
+  const original = fallbackFiles.find(value=>value.id===originalKey);
+  assert.equal(original.name,originalDocument.name);
+  assert.equal(original.contentType,originalDocument.contentType);
+  const documents = await runtime.getR2Bucket('FLEET_DOCUMENTS');
+  await documents.put('sha256/'+originalHash,originalBytes,{sha256:originalHash,httpMetadata:{contentType:original.contentType}});
+  const originalDownload = original.key.split('/').map(encodeURIComponent).join('/');
+  const originalResponse = await get('service-documents/'+originalDownload);
+  assert.equal(originalResponse.status,200);
+  assert.deepEqual(Buffer.from(await originalResponse.arrayBuffer()),originalBytes);
+  const trashPreview = await reply(await get('admin/service-trash?id='+trashId),200);
+  assert.equal(trashPreview.impact.kind,'restore');
+  assert.equal(trashPreview.impact.entry.km,8011);
+  const differentService = await reply(await get('admin/service-trash?id='+restoredId),200);
+  assert.deepEqual(differentService.files,[{name:originalDocument.name,available:false}]);
+  console.log('PASS original file names, verified document download, archive and service-trash lists after PIN login.');
 } finally {
   await browser?.close();
   await runtime.dispose();

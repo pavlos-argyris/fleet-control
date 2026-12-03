@@ -33,8 +33,8 @@ const currentService=`SELECT 1 FROM fleet_records s JOIN fleet_records b ON b.ki
 export async function verifiedFleetWebRead(request,env) {
   await fleetWebSession(request,env);
   const db=env.FLEET_DB;
-  const caughtUp=await sourceLedgerCaughtUp(db),active=await cloudOwnsWorkspace(env);
-  if (!await baselineReadyForQueue(env)||!caughtUp&&!active) {
+  const active=await cloudOwnsWorkspace(env);
+  if (!await baselineReadyForQueue(env)||!active&&!await sourceLedgerCaughtUp(db)) {
     throw fleetError(409,'fleet_data_unverified');
   }
   return active;

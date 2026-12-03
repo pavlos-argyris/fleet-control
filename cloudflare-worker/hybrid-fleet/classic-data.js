@@ -1,4 +1,5 @@
 import { fleetCard } from '../src/snapshot-store.js';
+import { readIndexedBaselineRow, verifiedFleetArchiveReader } from './baseline-projection.js';
 import { fleetError, validFleetRecordId } from './ledger.js';
 
 const machineWhere = "kind='machine' AND machine_id=record_id AND deleted=0";
@@ -14,7 +15,8 @@ export function requireClassicId(value) {
 export async function fleetClassicCards(db, sinceVersion) {
   const [stamp, collection] = await db.batch([
     db.prepare(head),
-    db.prepare(`SELECT record_id,revision,data FROM fleet_records WHERE ${machineWhere} ORDER BY machine_id LIMIT 41`)
+    db.prepare(`SELECT record_id,revision,data FROM fleet_records WHERE ${machineWhere}
+      AND (? IS NULL OR CAST((${head}) AS TEXT)<>?) ORDER BY machine_id LIMIT 41`).bind(sinceVersion,sinceVersion)
   ]);
   const { version } = stamp.results[0];
   if (String(version) === sinceVersion) return { unchanged: true, version };
@@ -80,12 +82,13 @@ export async function fleetClassicBike(db, id, preview = false) {
     byMachine(db, `SELECT record_id,revision,kind,data FROM fleet_records WHERE ${visibleHistory}
       AND machine_id=? ORDER BY json_extract(data,'$.date') DESC,record_id DESC LIMIT 501`, id),
     byMachine(db, "SELECT record_id,service_id,data FROM fleet_records WHERE kind='invoice' AND deleted=0 AND machine_id=? LIMIT 5001", id),
-    byMachine(db, `SELECT d.record_id,d.details,l.service_id FROM fleet_baseline_document_links l
+    byMachine(db, `SELECT d.record_id,d.start_byte,d.end_byte,d.digest,l.service_id FROM fleet_baseline_document_links l
       JOIN fleet_baseline_rows d ON d.kind='document' AND d.machine_id='' AND d.record_id=l.file_key
+      JOIN fleet_records s ON s.kind='service' AND s.machine_id=l.machine_id AND s.record_id=l.service_id AND s.deleted=0
       WHERE l.machine_id=? AND NOT EXISTS(SELECT 1 FROM fleet_records i WHERE i.kind='invoice' AND i.deleted=0
          AND i.machine_id=l.machine_id AND i.service_id=l.service_id
          AND (json_extract(i.data,'$.attachmentKey')=l.file_key OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key))
-      LIMIT 5001`, id),
+      ORDER BY d.start_byte LIMIT 5001`, id),
     byMachine(db, `SELECT operation_id,service_id,status,input FROM fleet_invoice_jobs
       WHERE machine_id=? AND status IN ('queued','running','review')
       ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, available_at DESC LIMIT 501`, id)
@@ -102,9 +105,13 @@ export async function fleetClassicBike(db, id, preview = false) {
     attachments.set(id, files);
   }
   for (const invoice of invoices.results) attach(invoice.service_id, invoiceFile(id, invoice, preview));
-  for (const doc of documents.results) attach(doc.service_id, {
-    ...JSON.parse(doc.details), id: doc.record_id, key: documentKey(id, doc.service_id, 'original', doc.record_id)
-  });
+  if (documents.results.length) {
+    const read = await verifiedFleetArchiveReader(db);
+    for (const doc of documents.results) {
+      const { name, contentType, size } = await readIndexedBaselineRow(read,doc);
+      attach(doc.service_id,{ name,contentType,size,id:doc.record_id,key:documentKey(id,doc.service_id,'original',doc.record_id) });
+    }
+  }
   for (const job of jobs.results) if (!pending.has(job.service_id)) pending.set(job.service_id, queueInvoiceData(job));
   const entries = history.results.map(entry => {
     historyRevisions[entry.record_id] = entry.revision;

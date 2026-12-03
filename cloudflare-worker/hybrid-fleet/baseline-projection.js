@@ -91,6 +91,15 @@ export function baselineReader(db,size) {
     AND ordinal>=? ORDER BY ordinal LIMIT 12`).bind(ordinal).all());
 }
 
+export async function verifiedFleetArchiveReader(db) {
+  const saved = await db.prepare(`SELECT json_extract(b.manifest,'$.dataBytes') AS size
+    FROM fleet_baseline b JOIN fleet_baseline_projection p ON p.id=b.id AND p.epoch=b.epoch
+    JOIN fleet_rehearsal_state e ON e.id=b.id AND e.epoch=b.epoch
+    WHERE b.id=1 AND p.state='verified' AND b.verified_at IS NOT NULL`).first();
+  if (!Number.isSafeInteger(saved?.size) || saved.size <= 0) throw fleetError(409,'baseline_projection_unverified');
+  return baselineReader(db,saved.size);
+}
+
 export function archiveReader(size,loadParts) {
   let parts=new Map();
   return async start=>{

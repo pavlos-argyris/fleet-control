@@ -10,10 +10,13 @@ import {
 } from './fleet-web-write.js';
 import { fleetError, readBody, sha256 } from './ledger.js';
 import { workspaceEnabled } from './workspace-authority.js';
+import { classicInvoiceJobState } from './classic-api.js';
+import { restartFleetInvoiceJob } from './invoice-jobs.js';
 
 const prefix = '/fleet-ui/api/';
 const invoicePaths = new Set(['service-documents/import-targeted-qr', 'service-documents/import-qr']);
 const appointmentPath = 'admin/service-appointments';
+const restartInvoicePath = 'admin/service-documents/restart';
 const same = (value, other) => stableReviewJson(value) === stableReviewJson(other);
 const conflict = () => fleetError(409, 'fleet_record_changed');
 const invalid = () => fleetError(400, 'invalid_fleet_edit');
@@ -173,6 +176,12 @@ async function scanInvoice(request,env,respond,input) {
   if (!result.ok) return result;
   const { jobs } = await result.json();
   if (!jobs?.[0]?.operationId) throw fleetError(503, 'invoice_queue_receipt_missing');
+  if (['already_confirmed','completed'].includes(jobs[0].status)) {
+    const status = await classicInvoiceJobState(env.FLEET_DB,jobs[0].operationId);
+    if (status.attachment) return respond({ ok:true,...status });
+    throw fleetError(409,'invoice_review_target_unverified');
+  }
+  if (jobs[0].status==='review') throw fleetError(409,'invoice_review_target_unverified');
   return respond({ ok: true, queued: true, jobId: jobs[0].operationId });
 }
 
@@ -186,8 +195,18 @@ export async function routeFleetClassicWrite(request,env,respond) {
     await requireFleetWorkspaceWrite(request,env);
     return scanInvoice(request,env,respond,await readBody(request));
   }
-  if (path !== 'sync/bike' && path !== appointmentPath && !edit) return null;
+  if (path !== 'sync/bike' && path !== appointmentPath && path !== restartInvoicePath && !edit) return null;
   const auth = await requireFleetWorkspaceWrite(request,env), input = await readBody(request), db = env.FLEET_DB;
+  if (path === restartInvoicePath) {
+    if (env.FLEET_INVOICE_PROCESSING!=='1' || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) {
+      throw fleetError(503,'invoice_reader_unavailable');
+    }
+    if (!input || Object.keys(input).some(field=>!['jobId','bikeId','entryId','qrUrl'].includes(field))) throw invalid();
+    const jobId = await restartFleetInvoiceJob(env,auth,{ operationId:input.jobId || '', machineId:input.bikeId,
+      serviceId:input.entryId,qrValue:input.qrUrl });
+    const status = await classicInvoiceJobState(db,jobId);
+    return respond({ ok:true,...status,queued:status.status==='processing' });
+  }
   const maintenance = maintenanceWritesEnabled(env);
   if (path === appointmentPath) {
     if (!maintenance) throw fleetError(409,'fleet_maintenance_sync_unavailable');
