@@ -21,7 +21,7 @@ const rowData=row=>row?JSON.parse(row.data):null;
 const validDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&
   Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 
-function command(input) {
+export function fleetEditCommand(input) {
   const {operationId,kind,machineId,recordId,revision,data}=input??{};
   if (!uuid.test(operationId||'')||!Object.hasOwn(fields,kind)||!validFleetRecordId(machineId)||!validFleetRecordId(recordId)||
       !integer(revision,0,Number.MAX_SAFE_INTEGER-1)||(kind==='machine'&&recordId!==machineId)||
@@ -42,12 +42,12 @@ function command(input) {
   return input;
 }
 
-function event(op,row,data) {
+export function fleetWorkspaceEvent(op,row,data) {
   return {kind:op.kind,machineId:op.machineId,recordId:op.recordId,expected:row?.revision??0,
     previous:row?.data??null,payload:stableReviewJson(data)};
 }
 
-function historyMetrics(machine,old,entry,history) {
+export function fleetHistoryMetrics(machine,old,entry,history) {
   const remaining=history.map(rowData);
   const max=values=>values.reduce((greatest,value)=>Number.isSafeInteger(value)&&value>greatest?value:greatest,0);
   const checks=remaining.filter(row=>row.type==='check'),service=remaining.filter(row=>row.type==='service');
@@ -63,7 +63,7 @@ function historyMetrics(machine,old,entry,history) {
     nextServiceKm:lastServiceKm+(machine.intervalKm||1000),lastCheckedAt};
 }
 
-async function prepare(db,op,now) {
+async function prepare(db,op,now,expectedMachineRevision) {
   const {kind,machineId,recordId,revision,data}=op;
   const find=db.prepare('SELECT revision,data,deleted FROM fleet_records WHERE kind=? AND machine_id=? AND record_id=?').bind(kind,machineId,recordId);
   const current=await find.first();
@@ -76,7 +76,7 @@ async function prepare(db,op,now) {
     else if (data.intervalKm!==undefined) saved.nextServiceKm=(before.lastServiceKm||0)+data.intervalKm;
     if (stableReviewJson(saved)===current?.data) return [];
     saved.updatedAt=now;
-    return [event(op,current,saved)];
+    return [fleetWorkspaceEvent(op,current,saved)];
   }
   const [owner,other]=await db.batch([
     db.prepare("SELECT revision,data,deleted FROM fleet_records WHERE kind='machine' AND machine_id=? AND record_id=?").bind(machineId,machineId),
@@ -84,14 +84,15 @@ async function prepare(db,op,now) {
   ]);
   const machine=owner.results[0];
   if (!machine||machine.deleted) throw fleetError(404,'fleet_machine_missing');
+  if (expectedMachineRevision!==undefined&&machine.revision!==expectedMachineRevision) throw blocked();
   if (other.results.length>1000||!before&&other.results.length>=500) throw blocked('fleet_history_edit_limit');
   const saved={...before,id:recordId,type:kind==='mileage'?'check':'service',...data};
   if (stableReviewJson(saved)===current?.data) return [];
   if (!before) saved.createdAt=now;
   saved.updatedAt=now;
-  const updated=historyMetrics(rowData(machine),before,saved,other.results);
+  const updated=fleetHistoryMetrics(rowData(machine),before,saved,other.results);
   updated.updatedAt=now;
-  return [event(op,current,saved),event({kind:'machine',machineId,recordId:machineId},machine,updated)];
+  return [fleetWorkspaceEvent(op,current,saved),fleetWorkspaceEvent({kind:'machine',machineId,recordId:machineId},machine,updated)];
 }
 
 const readyRecord="NOT EXISTS(SELECT 1 FROM json_each(?) j LEFT JOIN fleet_records r "+
@@ -106,7 +107,7 @@ function receipt(id,value,replayed) {
   }))};
 }
 
-async function apply(db,auth,op) {
+export async function applyFleetWorkspacePlan(db,auth,op,plan) {
   const signature=await sha256(stableReviewJson(op)),id='workspace:'+op.operationId;
   const prior=await priorReceipt(db,id);
   if (prior) {
@@ -115,7 +116,7 @@ async function apply(db,auth,op) {
   }
   const at=new Date().toISOString();
   let changes;
-  try {changes=await prepare(db,op,at);}
+  try {changes=await plan(at);}
   catch (error) {
     if (error.status!==409) throw error;
     const retried=await priorReceipt(db,id);
@@ -124,12 +125,14 @@ async function apply(db,auth,op) {
     return receipt(op.operationId,retried,true);
   }
   if (!changes.length) return {operationId:op.operationId,saved:true,unchanged:true,records:[]};
+  if (changes.length>2) throw blocked('fleet_workspace_plan_too_large');
   const proof=JSON.stringify(changes),now=Date.now();
+  const createsMachine=changes.some(change=>change.kind==='machine'&&change.expected===0);
   const [saved]=await db.batch([
     db.prepare("INSERT INTO fleet_workspace_requests(operation_id,fingerprint,proof,committed_at) SELECT ?,?,?,? WHERE "+
       workspaceAuthoritySql+" AND "+fleetWebWriteGrant+" AND "+readyRecord+
-      " AND (?<>'machine' OR ?<>0 OR (SELECT count(*) FROM fleet_records WHERE kind='machine' AND deleted=0)<40) "+
-      "ON CONFLICT(operation_id) DO NOTHING").bind(id,signature,proof,at,auth.sessionHash,auth.deviceHash,now,now,proof,op.kind,op.revision),
+      " AND (?=0 OR (SELECT count(*) FROM fleet_records WHERE kind='machine' AND deleted=0)<40) "+
+      "ON CONFLICT(operation_id) DO NOTHING").bind(id,signature,proof,at,auth.sessionHash,auth.deviceHash,now,now,proof,Number(createsMachine)),
     db.prepare("INSERT INTO fleet_mutations(operation_id,fingerprint,kind,machine_id,record_id,service_id,revision,deleted,data,committed_at) "+
       "SELECT w.operation_id||':'||j.key,w.fingerprint,json_extract(j.value,'$.kind'),json_extract(j.value,'$.machineId'),"+
       "json_extract(j.value,'$.recordId'),'',json_extract(j.value,'$.expected')+1,0,json_extract(j.value,'$.payload'),w.committed_at "+
@@ -145,16 +148,27 @@ async function apply(db,auth,op) {
   return receipt(op.operationId,committed,!saved.meta.changes);
 }
 
-export async function routeFleetWebWrite(request,env,respond) {
+export async function applyFleetEdit(db,auth,input,expectedMachineRevision) {
+  const op=fleetEditCommand(input);
+  const command=expectedMachineRevision===undefined?op:{...op,expectedMachineRevision};
+  return applyFleetWorkspacePlan(db,auth,command,at=>prepare(db,op,at,expectedMachineRevision));
+}
+
+export async function requireFleetWorkspaceWrite(request,env) {
+  const auth=await fleetWebWriteSession(request,env);
+  if (!await env.FLEET_DB.prepare('SELECT '+workspaceAuthoritySql+' AS owned').first('owned'))
+    throw blocked('fleet_ownership_not_verified');
+  return auth;
+}
+
+export async function routeFleetWebWrite(request,env,respond,source) {
   const path=new URL(request.url).pathname;
   if (path!==route&&path!==scanRoute) return null;
   if (env.FLEET_WEB_READ_ENABLED!=='1'||!workspaceEnabled(env)) return respond({error:'unavailable'},404);
   if (request.method!=='POST') throw fleetError(405,'method_not_allowed');
-  const auth=await fleetWebWriteSession(request,env);
-  if (!await env.FLEET_DB.prepare('SELECT '+workspaceAuthoritySql+' AS owned').first('owned'))
-    throw blocked('fleet_ownership_not_verified');
+  const auth=await requireFleetWorkspaceWrite(request,env);
   const input=await readBody(request);
-  if (path===route) return respond(await apply(env.FLEET_DB,auth,command(input)));
+  if (path===route) return respond(await applyFleetEdit(env.FLEET_DB,auth,input));
   if (env.FLEET_INVOICE_PROCESSING!=='1'||!env.FLEET_INVOICE_READER||!env.FLEET_DOCUMENTS)
     throw fleetError(503,'invoice_reader_unavailable');
   const {operationId,machineId,serviceId,qrValue}=input??{};
@@ -163,7 +177,7 @@ export async function routeFleetWebWrite(request,env,respond) {
     throw invalid();
   const epoch=await currentEpoch(env.FLEET_DB);
   return respond(await stageInvoiceJobs(env,{...auth,scope:'fleet-web'},epoch,{jobs:[{
-    operationId,machineId,serviceId,qrValue:qrValue.trim(),sourceKey:'',sourceSha256:'',
+    operationId,machineId,serviceId,qrValue:qrValue.trim(),sourceKey:source?.key || '',sourceSha256:source?.sha256 || '',
     explicitId:operationId,source:'targeted-scan',sourceId:operationId
   }]}));
 }

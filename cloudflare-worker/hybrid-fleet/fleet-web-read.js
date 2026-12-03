@@ -30,17 +30,23 @@ const currentService=`SELECT 1 FROM fleet_records s JOIN fleet_records b ON b.ki
   AND b.machine_id=s.machine_id AND b.record_id=s.machine_id AND b.deleted=0
   WHERE s.kind='service' AND s.machine_id=? AND s.record_id=? AND s.deleted=0`;
 
+export async function verifiedFleetWebRead(request,env) {
+  await fleetWebSession(request,env);
+  const db=env.FLEET_DB;
+  const active=await cloudOwnsWorkspace(env);
+  if (!await baselineReadyForQueue(env)||!active&&!await sourceLedgerCaughtUp(db)) {
+    throw fleetError(409,'fleet_data_unverified');
+  }
+  return active;
+}
+
 export async function routeFleetWebRead(request,env,respond) {
   const {pathname,searchParams:p}=new URL(request.url);
   if (!pathname.startsWith(api+'/')||!routes.has(pathname.slice(api.length+1))) return null;
   if (env.FLEET_WEB_READ_ENABLED!=='1') return respond({error:'unavailable'},404);
   if (request.method!=='GET') throw fleetError(405,'method_not_allowed');
-  await fleetWebSession(request,env);
   const db=env.FLEET_DB,resource=pathname.slice(api.length+1),after=p.get('after')??'';
-  const caughtUp=await sourceLedgerCaughtUp(db),active=await cloudOwnsWorkspace(env);
-  if (!await baselineReadyForQueue(env)||!caughtUp&&!active) {
-    throw fleetError(409,'fleet_data_unverified');
-  }
+  const active=await verifiedFleetWebRead(request,env);
   if (resource==='status') return respond({canEdit:active});
   if (resource==='machines') {
     if (after) requiredId(after);

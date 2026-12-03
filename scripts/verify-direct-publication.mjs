@@ -2,16 +2,20 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {DIRECT_ORIGIN} from '../cloudflare-worker/src/redirect.js';
+import {DIRECT_ORIGIN,FLEET_ORIGIN} from '../cloudflare-worker/src/redirect.js';
 const github='https://github.com/pavlos-argyris/fleet-control';
 export async function verifyRedirect(origin,fetcher=fetch){
   const url=new URL(origin);
   if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.pathname!=='/'||!url.hostname.endsWith('.workers.dev'))throw Error('Expected the former HTTPS workers.dev origin.');
   const checks=[];
-  for(const [method,route]of [['GET','/'],['HEAD','/assets/old.js?token=discard-this-fixture'],['GET','/api/status?redirect=https://wrong.invalid'],['POST','/api/auth/user-login'],['PUT','/api/deploy/releases/fixture/client.apk'],['DELETE','/api/sync'],['OPTIONS','/api/native/cash']]){
+  for(const [method,route,destination]of [
+    ['GET','/',FLEET_ORIGIN],['HEAD','/fleet?token=discard-this-fixture',FLEET_ORIGIN],
+    ['GET','/direct',DIRECT_ORIGIN],['HEAD','/assets/old.js?token=discard-this-fixture',DIRECT_ORIGIN],
+    ['GET','/api/status?redirect=https://wrong.invalid',DIRECT_ORIGIN],['POST','/api/auth/user-login'],
+    ['PUT','/api/deploy/releases/fixture/client.apk'],['DELETE','/api/sync'],['OPTIONS','/api/native/cash']
+  ]){
     const response=await fetcher(new URL(route,url),{method,redirect:'manual',signal:AbortSignal.timeout(30000)});
-    const read=method==='GET'||method==='HEAD';
-    if(read?(response.status!==302||response.headers.get('location')!==DIRECT_ORIGIN+'/'):(response.status!==410||response.headers.has('location')))throw Error('Redirect-only verification failed: '+method+' '+new URL(route,url).pathname);
+    if(destination?(response.status!==302||response.headers.get('location')!==destination+'/'):(response.status!==410||response.headers.has('location')))throw Error('Redirect-only verification failed: '+method+' '+new URL(route,url).pathname);
     if(response.headers.has('set-cookie')||response.headers.get('cache-control')!=='no-store'||response.headers.get('referrer-policy')!=='no-referrer')throw Error('Unexpected redirect session/cache policy');
     await response.body?.cancel();checks.push({method,path:new URL(route,url).pathname,status:response.status});
   }

@@ -18,6 +18,7 @@ const importedReasons = ['invoice_attached_elsewhere','original_service_not_veri
 const PDF_CAP = 8 * 1024 * 1024;
 const REPORT_CAP = Math.ceil(PDF_CAP / 3) * 4 + 1024 * 1024;
 const MAX_ATTEMPTS = 8;
+const retryableReview = new Set(['invoice_reader_needs_review','invoice_attempts_exhausted']);
 
 function safeQr(value, hosts) {
   try {
@@ -182,6 +183,40 @@ export async function invoiceQueueStatus(db) {
       FROM fleet_invoice_jobs WHERE status='review' ORDER BY operation_id LIMIT 24`)
   ]);
   return {counts:Object.fromEntries(counts.results.map(row=>[row.status,row.count])),review:review.results};
+}
+
+export async function restartFleetInvoiceJob(env, auth, { operationId, machineId, serviceId, qrValue }) {
+  const db = env.FLEET_DB;
+  if (!validFleetRecordId(machineId) || !validFleetRecordId(serviceId) ||
+      typeof operationId !== 'string' || (operationId && !validOperationId(operationId))) {
+    throw fleetError(400,'invalid_invoice_job');
+  }
+  const hosts = (env.FLEET_INVOICE_HOSTS || '').split(',').map(host=>host.trim().toLowerCase()).filter(Boolean);
+  const qr = typeof qrValue === 'string' && qrValue.length <= 4096 ? safeQr(qrValue,hosts) : '';
+  if (!operationId && !qr) throw fleetError(404,'invoice_job_missing');
+  const condition = operationId ? 'operation_id=?' : 'qr_hash=?';
+  const identity = operationId || await sha256(qr);
+  const current = await db.prepare(`SELECT operation_id,status,reason,qr_hash FROM fleet_invoice_jobs
+    WHERE ${condition} AND machine_id=? AND service_id=? AND ${ACTIVE_TARGET}
+    ORDER BY CASE status WHEN 'completed' THEN 0 WHEN 'already_confirmed' THEN 1 WHEN 'running' THEN 2
+      WHEN 'queued' THEN 3 ELSE 4 END,available_at DESC,operation_id LIMIT 1`)
+    .bind(identity,machineId,serviceId,machineId,serviceId).first();
+  if (!current) throw fleetError(404,'invoice_job_missing');
+  if (current.status !== 'review') return current.operation_id;
+  if (!retryableReview.has(current.reason)) throw fleetError(409,'invoice_review_target_unverified');
+  const now=Date.now();
+  const updated=await db.prepare(`UPDATE fleet_invoice_jobs SET status='queued',reason='',attempts=0,available_at=?,
+    lease_token=NULL,lease_until=NULL WHERE operation_id=? AND status='review' AND reason=? AND ${ACTIVE_TARGET}
+    AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
+    AND (?='' OR NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE ${queuedQr}))
+    AND NOT EXISTS(SELECT 1 FROM fleet_invoice_identity WHERE identity='qr:'||?)`)
+    .bind(now,current.operation_id,current.reason,machineId,serviceId,auth.sessionHash,auth.deviceHash,now,now,
+      current.qr_hash,current.qr_hash,current.qr_hash).run();
+  if (!updated.meta.changes) {
+    const saved=await db.prepare('SELECT status FROM fleet_invoice_jobs WHERE operation_id=?').bind(current.operation_id).first('status');
+    if (!saved || saved === 'review') throw fleetError(409,'invoice_review_target_unverified');
+  }
+  return current.operation_id;
 }
 
 async function boundedReport(response) {
