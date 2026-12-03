@@ -30,6 +30,7 @@ final class FleetCloudSetup {
     private static final String SETUP = "/fleet-cloud/setup";
     private static final String STATE = "/api/fleet-sync/v1/state";
     private static final String INVOICE_HANDOFF = "/api/fleet-sync/v1/invoice-handoff";
+    private static final String FLEET_OWNERSHIP = "/api/fleet-sync/v1/ownership";
     private static final String DELTA = "/api/fleet-sync/v1/delta?cursor=";
     private static final String DOCUMENT = "/api/fleet-sync/v1/invoice-document?sha256=";
     private static final int DEFAULT_MINUTES = 15;
@@ -68,8 +69,11 @@ final class FleetCloudSetup {
             JSONObject active = state.optJSONObject("active");
             JSONObject candidate = state.optJSONObject("candidate");
             if ("rotate".equals(action) && active == null) throw new IOException("Εκκρεμεί η πρώτη έγκριση του Server.");
-            if ("rotate".equals(action)&&isStaged(state)&&IndependentRuntime.get(context).fleetInvoiceFenceActive()) {
-                throw new IOException("Η έγκριση του Server αλλάζει μετά την παράδοση της ουράς τιμολογίων Fleet.");
+            if ("rotate".equals(action)&&isStaged(state)) {
+                IndependentRuntime direct=IndependentRuntime.get(context);
+                if (direct.fleetInvoiceFenceActive()||direct.fleetWorkspaceFenceActive()) {
+                    throw new IOException("Η έγκριση του Server δεσμεύεται από την ενεργή παράδοση Fleet.");
+                }
             }
             if ("approve".equals(action) && active != null && candidate == null) throw new IOException("Ο Server είναι ήδη εγκεκριμένος.");
             if (candidate == null) {
@@ -286,6 +290,7 @@ final class FleetCloudSetup {
                 if (DirectHost.paused(context)) throw new java.io.InterruptedIOException();
                 downloadDocument(credential,epoch,sha,size,output);
             });
+            advanceWorkspace(direct,context,replica,progress,credential,epoch,journalId,source,generation,sourceCursor);
             JSONObject sourceProof=new JSONObject().put("verified",false);
             if (direct.fleetInvoiceFenceActive()) {
                 if (handoff!=null&&("processing".equals(handoff.optString("phase"))||"delivering".equals(handoff.optString("phase")))) {
@@ -322,6 +327,45 @@ final class FleetCloudSetup {
             if (replica!=null) try { completeReplay(context,replica.getString("epoch"),null); }
             catch (Exception unavailable) { }
         }
+    }
+
+    private static void advanceWorkspace(IndependentRuntime direct,Context context,JSONObject replica,JSONObject progress,
+            JSONObject credential,String epoch,String journalId,String source,String generation,long initial)throws Exception {
+        if (!replica.has("fleetAuthority")&&!direct.fleetWorkspaceFenceActive()) return;
+        JSONObject state=request(STATE,credential);
+        if (!epoch.equals(state.optString("epoch"))||!MODE.equals(state.optString("mode"))) throw new IOException("Άλλαξε ο προορισμός Fleet.");
+        JSONObject authority=state.optJSONObject("fleetAuthority");
+        if (authority==null||authority.optInt("version")!=1) return;
+        if ("offer".equals(authority.optString("phase"))&&replica.getBoolean("sourceDeltas")&&
+                !progress.getBoolean("hasMore")&&progress.getLong("cursor")==authority.getLong("journalCursor")&&
+                direct.holdFleetWorkspace(epoch,journalId,source,generation,initial,authority)) {
+            authority=workspaceReceipt(credential,epoch,authority,"hold",0);
+        }
+        if ("cloud".equals(authority.optString("phase"))) {
+            direct.confirmFleetWorkspace(epoch,generation,authority);
+            JSONObject receipt=authority;
+            JSONObject delivery=FleetCloudReplica.deliverWorkspace(context,epoch,mutation->
+                    direct.applyFleetWorkspace(epoch,generation,receipt,mutation));
+            progress.put("workspaceDelivery",delivery).put("workspaceActive",true);
+            if (delivery.optInt("pending")>0&&delivery.optInt("review")==0) progress.put("hasMore",true);
+            if (delivery.optInt("pending")==0&&delivery.optInt("review")==0) {
+                JSONObject invoices=FleetCloudReplica.deliver(context,epoch,(mutation,pdf)->
+                        direct.applyFleetWorkspaceInvoice(epoch,generation,receipt,mutation,pdf));
+                progress.put("replicaPendingInvoices",invoices.optInt("pending"));
+                if (invoices.optInt("pending")>0) progress.put("hasMore",true);
+                long cursor=progress.getLong("cursor");
+                if (!progress.getBoolean("hasMore")&&invoices.optInt("review")==0&&cursor>receipt.optLong("appliedCursor"))
+                    workspaceReceipt(credential,epoch,receipt,"report",cursor);
+            }
+        }
+    }
+
+    private static JSONObject workspaceReceipt(JSONObject credential,String epoch,JSONObject authority,String action,long cursor)throws Exception {
+        JSONObject requestBody=new JSONObject().put("version",1).put("action",action)
+                .put("sourceCursor",authority.getLong("sourceCursor")).put("journalCursor",authority.getLong("journalCursor"));
+        if ("report".equals(action)) requestBody.put("appliedCursor",cursor);
+        byte[] body=requestBody.toString().getBytes(StandardCharsets.UTF_8);
+        return request(FLEET_OWNERSHIP,credential,epoch,"POST","application/json",body.length,new ByteArrayInputStream(body));
     }
 
     private static JSONObject advanceInvoiceHandoff(IndependentRuntime direct,JSONObject replica,JSONObject credential,
@@ -364,6 +408,7 @@ final class FleetCloudSetup {
                 .put("journalId",state.getString("journalId"))
                 .put("source",state.optString("backupSha256"))
                 .put("invoiceHandoff",state.optJSONObject("invoiceHandoff"))
+                .put("fleetAuthority",state.optJSONObject("fleetAuthority"))
                 .put("sourceDeltas",state.optInt("sourceDeltaVersion")==1&&state.optBoolean("sourceDeltaPrepared"));
     }
 
@@ -382,6 +427,8 @@ final class FleetCloudSetup {
                     .put("replicaPendingInvoices",progress.optInt("replicaPendingInvoices",progress.getInt("pendingInvoices")))
                     .put("invoiceHandoffDelivery",progress.optJSONObject("invoiceHandoff"))
                     .put("invoiceHandoffHeld",progress.optBoolean("invoiceHandoffHeld"))
+                    .put("workspaceActive",progress.optBoolean("workspaceActive"))
+                    .put("workspaceDelivery",progress.optJSONObject("workspaceDelivery"))
                     .put("sourceJournal",source);
             if (source.optBoolean("capacity")) state.put("nextReplayAt",now+3600000L);
             else if (!progress.optBoolean("invoiceHandoffHeld")&&!progress.optBoolean("hasMore")&&
@@ -425,6 +472,7 @@ final class FleetCloudSetup {
                         .put("baselineVersion",remote.optInt("baselineVersion",0))
                         .put("sourceDeltaVersion",remote.optInt("sourceDeltaVersion",0))
                         .put("invoiceHandoff",remote.optJSONObject("invoiceHandoff"))
+                        .put("fleetAuthority",remote.optJSONObject("fleetAuthority"))
                         .put("sourceProgress",remote.optJSONObject("sourceProgress"))
                         .put("baselineProgress",remote.optJSONObject("baselineProgress"));
             }
@@ -448,6 +496,8 @@ final class FleetCloudSetup {
                 .put("lastReplicaAt",state.optLong("lastReplicaAt")).put("replicaCursor",state.optLong("replicaCursor"))
                 .put("replicaPending",state.optBoolean("replicaPending"))
                 .put("replicaPendingInvoices",state.optInt("replicaPendingInvoices"))
+                .put("workspaceActive",state.optBoolean("workspaceActive"))
+                .put("workspaceDelivery",state.optJSONObject("workspaceDelivery"))
                 .put("sourceJournal",state.optJSONObject("sourceJournal"))
                 .put("sourceProgress",state.optJSONObject("sourceProgress"))
                 .put("baselineProgress",state.optJSONObject("baselineProgress"));

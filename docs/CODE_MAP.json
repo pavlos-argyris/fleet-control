@@ -796,6 +796,8 @@
         "scripts/fixtures/FleetCloud*.java.txt",
         "server-android/assets/www/fleet-cloud-setup.js",
         "server-runtime/fleet-cloud-invoice.js",
+        "server-runtime/fleet-cloud-workspace.js",
+        "unified-android/src/gr/argyrismitsos/fleetdirect/FleetWorkspaceAuthority.java",
         "unified-android/src/gr/argyrismitsos/fleetdirect/FleetCloud*.java"
       ],
       "tests": [

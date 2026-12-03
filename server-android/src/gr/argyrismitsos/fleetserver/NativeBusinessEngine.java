@@ -30,6 +30,11 @@ public final class NativeBusinessEngine implements Closeable, BusinessRuntime.Ho
     }
     public synchronized JSONObject request(JSONObject request,boolean internal,long budget)throws Exception{return runtime.request(request,internal,budget);}
     public synchronized JSONObject sandboxStatus()throws Exception{return runtime.sandboxStatus();}
+    synchronized JSONObject applyFleetWorkspaceChange(String realm,JSONObject journal,BusinessRuntime.TransactionHooks hooks)throws Exception{
+        JSONObject request=new JSONObject().put("url",realm+"/api/server/fleet-cloud/workspace").put("method","PUT")
+                .put("headers",new JSONObject()).put("fleetWorkspaceReceipt",true).put("body",journal.toString());
+        return runtime.request(request,true,30000,hooks);
+    }
     JSONObject applyFleetCloudInvoice(String realm,JSONObject journal,File pdf)throws Exception{
         return applyFleetCloudInvoice(realm,journal,pdf,null);
     }

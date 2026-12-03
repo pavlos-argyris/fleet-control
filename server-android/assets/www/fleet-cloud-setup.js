@@ -86,13 +86,17 @@
       source?.retry?' Η αποστολή αλλαγών θα επαναληφθεί.':
       sourceProgress==='indexed'?' Επαληθεύτηκαν οι αλλαγές στο αντίγραφο.':
       sourceProgress?' Ελέγχονται οι αλλαγές στο αντίγραφο.':'';
+    const workspace=payload.workspaceActive?' Οι αλλαγές των μηχανών καταχωρίζονται στο Fleet Cloudflare.':'';
+    const delivery=payload.workspaceDelivery;
+    const pendingWorkspace=delivery?.review?' Εκκρεμεί έλεγχος καταχώρισης από το Cloudflare.':
+      delivery?.pending?' Αλλαγές Fleet σε αναμονή παραλαβής '+delivery.pending+'.':'';
     migration.textContent=(migrationMessages[payload.migration]||'Μετάβαση δεδομένων σε αναμονή επαλήθευσης.')+
-      (invoiceProgress(payload.invoiceHandoff)||cloudProgress(payload.baselineProgress))+backupAt+stagedAt+pendingReplica+sourceChanges+lastSource+sourceCheck;
+      (invoiceProgress(payload.invoiceHandoff)||cloudProgress(payload.baselineProgress))+backupAt+stagedAt+pendingReplica+sourceChanges+lastSource+sourceCheck+workspace+pendingWorkspace;
     minutes.value=String(payload.minutes||15);
     approve.hidden=payload.approved&&!payload.pendingApproval;
     approve.textContent=payload.pendingApproval&&!payload.approved?
       (payload.backupVerifiedAt?'Κωδικός έγκρισης Server':'Έλεγχος προετοιμασίας'):'Προετοιμασία μεταφοράς';
-    rotate.hidden=!payload.approved||payload.pendingApproval;
+    rotate.hidden=!payload.approved||payload.pendingApproval||payload.workspaceActive;
     replay.hidden=payload.migration!=='baseline_staged'||payload.connection!=='approved';
     if (payload.pendingApproval&&!payload.approved&&!payload.backupVerifiedAt&&section.open&&
         payload.migration!=='backup_verification_failed') {

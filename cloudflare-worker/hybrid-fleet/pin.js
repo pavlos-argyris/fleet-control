@@ -133,6 +133,18 @@ export async function fleetWebSession(request, env) {
   return {deviceHash,sessionHash,expiresAt:found.expires_at,csrf:await mac(env,'csrf',secret)};
 }
 
+export async function fleetWebWriteSession(request,env) {
+  if (request.headers.get('Origin')!==new URL(request.url).origin) throw fleetError(403,'origin_required');
+  const auth=await fleetWebSession(request,env);
+  if (!same(request.headers.get('X-Fleet-CSRF'),auth.csrf)) throw fleetError(403,'csrf_required');
+  return auth;
+}
+
+export const fleetWebWriteGrant=`EXISTS(SELECT 1 FROM fleet_web_sessions s
+  JOIN fleet_trusted_devices d ON d.device_hash=s.device_hash
+  JOIN fleet_pin_owner p ON p.generation=d.owner_generation
+  WHERE s.session_hash=? AND d.device_hash=? AND s.expires_at>? AND d.expires_at>? AND d.revoked_at IS NULL)`;
+
 async function changePin(request,env,auth,respond) {
   const {currentPin,pin,confirmation}=await readBody(request)||{};
   if (![currentPin,pin,confirmation].every(value=>typeof value==='string'&&PIN.test(value)) || pin!==confirmation) {

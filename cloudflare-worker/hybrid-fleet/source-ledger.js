@@ -13,6 +13,22 @@ const checkpoint=`cursor=? AND state='planning' AND next_row=?
     ON e.id=1 AND e.epoch=d.epoch WHERE d.cursor=fleet_source_ledger.cursor)`;
 const position=state=>[state.cursor,state.next_row];
 const blocked=(code='source_ledger_unsupported_change')=>fleetError(409,code);
+const same=(first,second)=>stableReviewJson(first)===stableReviewJson(second);
+
+function mergeAndroidMileage(before,current,updated) {
+  const values={...current};
+  for (const key of new Set([...Object.keys(before),...Object.keys(updated)])) {
+    if (same(before[key],updated[key])||same(current[key],updated[key])) continue;
+    if (key==='currentKm'&&Number.isSafeInteger(updated[key])&&Number.isSafeInteger(current[key])) {
+      values[key]=Math.max(current[key],updated[key]);
+    } else if (['updatedAt','lastCheckedAt'].includes(key)&&typeof updated[key]==='string') {
+      values[key]=[current[key]||'',updated[key]].sort().at(-1);
+    } else if (!same(current[key],before[key])) throw blocked('source_ledger_revision_conflict');
+    else if (updated[key]===undefined) delete values[key];
+    else values[key]=updated[key];
+  }
+  return values;
+}
 
 export async function sourceLedgerCaughtUp(db) {
   const ready=await db.prepare(`SELECT 1 FROM fleet_baseline b JOIN fleet_rehearsal_state e ON e.id=b.id AND e.epoch=b.epoch
@@ -40,22 +56,33 @@ async function planRow(db,state,row,read,readBaseline) {
   const prior=await sourceRecord(db,state.epoch,state.previous,row.kind,row.machine_id,row.record_id,readBaseline);
   if ((prior?.sha256??null)!==beforeSha256) throw blocked('source_ledger_archive_mismatch');
 
-  if (row.kind==='document'||row.kind==='invoice-job'||(row.kind==='history'&&data?.type==='service')) {
-    if (state.invoiceEcho&&await verifiedInvoiceEcho(db,row,prior?.data,data)) return null;
-    throw blocked();
+  const service=row.kind==='history'&&data?.type==='service';
+  if (row.kind==='document'||row.kind==='invoice-job'||service) {
+    if (state.invoiceEcho&&await verifiedInvoiceEcho(db,row,prior?.data,data,state.workspace)) return null;
+    if (!service||!state.workspace||!same(prior?.data?.attachments??[],data.attachments??[])||
+        !same(prior?.data?.invoiceData??null,data.invoiceData??null)) throw blocked();
   }
   if (!data) throw blocked();
 
   const machine=row.kind==='machine';
-  const kind=machine?'machine':'mileage';
+  const kind=machine?'machine':service?'service':'mileage';
   const recordId=machine?row.machine_id:row.record_id;
   const {results}=await db.prepare(`SELECT kind,record_id,service_id,revision,deleted,data FROM fleet_records
-    WHERE machine_id=? AND ((kind='machine' AND record_id=?) OR (kind='mileage' AND record_id=?))`)
-    .bind(row.machine_id,row.machine_id,recordId).all();
+    WHERE machine_id=? AND ((kind='machine' AND record_id=?) OR (kind=? AND record_id=?))`)
+    .bind(row.machine_id,row.machine_id,kind,recordId).all();
   const owner=results.find(value=>value.kind==='machine');
   if (!owner||owner.deleted) throw blocked();
   const ownerData=JSON.parse(owner.data);
   const project=machine?projectMachineData:projectHistoryData;
+  const current=results.find(value=>value.kind===kind&&value.record_id===recordId);
+  let payload=stableReviewJson(project(data));
+  if (state.workspace&&current?.data===payload) {
+    const echo=await db.prepare(`SELECT 1 FROM fleet_mutations m JOIN fleet_workspace_journal j ON j.operation_id=m.operation_id
+      WHERE m.kind=? AND m.machine_id=? AND m.record_id=? AND m.revision=? LIMIT 1`)
+      .bind(kind,row.machine_id,recordId,current.revision).first();
+    if (echo) return null;
+  }
+  if (service) throw blocked();
   if (machine) {
     // Archive and trash changes affect other ledger rows and need a separate
     // reconciliation. This stage can apply changes on visible existing bikes.
@@ -64,12 +91,14 @@ async function planRow(db,state,row,read,readBaseline) {
     if (data.type!=='check'||data.attachments?.length||prior&&(prior.data.type!=='check'||prior.data.attachments?.length)||
         (ownerData.historyDeletedIds??[]).some(id=>String(id)===recordId)) throw blocked();
   }
-  const current=results.find(value=>value.kind===kind&&value.record_id===recordId);
-  const previous=prior?stableReviewJson(project(prior.data)):null;
+  let previous=prior?stableReviewJson(project(prior.data)):null;
+  if (state.workspace&&machine&&previous!==null&&current?.data&&(current.data!==previous)) {
+    payload=stableReviewJson(mergeAndroidMileage(JSON.parse(previous),JSON.parse(current.data),project(data)));
+    previous=current.data;
+  }
   if ((current?.data??null)!==previous||(current&&(current.deleted||current.service_id!==''))) {
     throw blocked('source_ledger_revision_conflict');
   }
-  const payload=stableReviewJson(project(data));
   if (payload===previous) return null;
   const address=stableReviewJson([state.epoch,state.cursor,kind,row.machine_id,recordId]);
   return {ordinal:row.ordinal,kind,machineId:row.machine_id,recordId,previousRevision:current?.revision??null,
@@ -130,7 +159,7 @@ async function commitPlan(db,state) {
   ]);
 }
 
-export async function advanceSourceLedger(db,invoiceHandoffSchema=false) {
+export async function advanceSourceLedger(db,invoiceHandoffSchema=false,workspaceSchema=false) {
   await db.prepare(`INSERT INTO fleet_source_ledger(cursor,state)
     SELECT d.cursor,'planning' FROM fleet_source_deltas d
     JOIN fleet_source_projection p ON p.cursor=d.cursor AND p.state='indexed'
@@ -151,6 +180,8 @@ export async function advanceSourceLedger(db,invoiceHandoffSchema=false) {
   if (!state) return false;
   if (invoiceHandoffSchema) state.invoiceEcho=Boolean(await db.prepare(`SELECT 1 FROM fleet_invoice_handoff
     WHERE id=1 AND epoch=? AND completed_at IS NOT NULL AND source_cursor<?`).bind(state.epoch,state.cursor).first());
+  if (workspaceSchema) state.workspace=Boolean(await db.prepare(`SELECT 1 FROM fleet_workspace_authority
+    WHERE id=1 AND epoch=? AND source_cursor<?`).bind(state.epoch,state.cursor).first());
   try {
     if (state.next_row===state.total) await commitPlan(db,state);
     else await planPage(db,state);

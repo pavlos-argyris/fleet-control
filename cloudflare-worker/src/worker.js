@@ -35,7 +35,6 @@ const MAX_PENDING = 100;
 const PIN_WINDOW_SECONDS = 15 * 60;
 const PIN_MAX_ATTEMPTS = 8;
 const SESSION_SECONDS = 12 * 60 * 60;
-const MAJOR_SERVICE_INTERVAL_KM = 10000;
 // The Android Server can be configured to sync every five minutes. Keep a
 // small grace period for mobile-network and Android scheduling delays so a
 // healthy Server is not reported as offline between successful syncs.
@@ -2631,33 +2630,6 @@ function normalizeHistory(value) {
   });
 }
 
-function majorEntryMilestone(entry) {
-  if (!entry || entry.type !== "service" || !entry.majorService) return 0;
-  return cleanInteger(entry.km, 0, 2_000_000_000, 0);
-}
-
-function deriveMajorTracking(history) {
-  const completed = (Array.isArray(history) ? history : []).reduce((result, entry) => {
-    if (!entry || entry.type !== "service" || !entry.majorService) return result;
-    const actualKm = cleanInteger(entry.km, 0, 2_000_000_000, 0);
-    const stamp = historyEntryStamp(entry);
-    return !result.recorded || actualKm > result.actualKm || (actualKm === result.actualKm && stamp >= result.stamp)
-      ? { recorded: true, actualKm, stamp }
-      : result;
-  }, { recorded: false, actualKm: 0 });
-  const nextMajorServiceKm = completed.recorded ? completed.actualKm + MAJOR_SERVICE_INTERVAL_KM : 0;
-  return {
-    hasMajorService: completed.recorded,
-    lastMajorServiceKm: completed.actualKm,
-    lastMajorServiceMilestoneKm: completed.actualKm,
-    // Kept for compatibility with older snapshots; it is never used as the
-    // source of a reminder.
-    pendingMajorServiceKm: 0,
-    nextMajorServiceKm,
-    majorServiceTargetKm: nextMajorServiceKm
-  };
-}
-
 function historyEntryStamp(entry) {
   return String(entry?.updatedAt || entry?.createdAt || (entry?.date ? `${entry.date}T00:00:00.000Z` : ""));
 }
@@ -2693,7 +2665,7 @@ function normalizeBike(value) {
   const currentKm = historyCorrectedAt
     ? Math.max(lastServiceKm, derived.currentKm)
     : Math.max(lastServiceKm, cleanInteger(value.currentKm, 0, 2_000_000_000, lastServiceKm));
-  const majorTracking = deriveMajorTracking(history);
+  const majorTracking = ServiceModel.majorTracking(history);
   return {
     id,
     name,

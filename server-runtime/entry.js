@@ -8,6 +8,7 @@ import {bindFileSecurity} from './security.js';
 import {routeStandalone,DIRECT_ADMIN_SCHEMA} from './standalone.js';
 import {beginSharedReads,finishSharedReads} from './shared-reads.js';
 import {restoreFleetCloudInvoice} from './fleet-cloud-invoice.js';
+import {restoreFleetWorkspaceChange} from './fleet-cloud-workspace.js';
 const native=globalThis.FleetHost;
 const bucket={
   async put(key,value,metadata={}){return native('objects.put',{key,ref:value?.__file?value.ref:null,hex:value?.__file?null:hex(await new Response(value).arrayBuffer()),metadata});},
@@ -44,6 +45,9 @@ globalThis.__fleetRequest=function(serialized){
     const body=value.bodyFile?new NativeFile(native('file.stat',{ref:value.bodyFile})):value.body;
     if(value.internal===true&&value.fleetCloudReceipt===true&&environment.STANDALONE&&url.pathname==='/api/server/fleet-cloud/invoice'&&value.method==='PUT') {
       return restoreFleetCloudInvoice(environment,form.mutation,body);
+    }
+    if(value.internal===true&&value.fleetWorkspaceReceipt===true&&environment.STANDALONE&&url.pathname==='/api/server/fleet-cloud/workspace'&&value.method==='PUT') {
+      return restoreFleetWorkspaceChange(environment,body);
     }
     const request=new Request(value.url,{method:value.method,headers,body,form});
     request.localInternal=value.internal===true;

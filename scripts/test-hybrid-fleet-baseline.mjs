@@ -364,10 +364,12 @@ async function testRegularInitialTransfer() {
   await runtime.dispose();
   const recovery='Z'.repeat(43),pin='1693',testPepper='synthetic_fleet_web_test_pepper_'.repeat(2);
   const handoffBindings={...armed,FLEET_INVOICE_HANDOFF_SCHEMA:'1',FLEET_PRODUCTION_INVOICE_HANDOFF:'1',
-    FLEET_WEB_READ_ENABLED:'1',FLEET_RECOVERY_CREDENTIAL_SHA256:digest(recovery),FLEET_PIN_PEPPER:testPepper};
+    FLEET_WEB_READ_ENABLED:'1',FLEET_WORKSPACE_SCHEMA:'1',FLEET_WORKSPACE_AUTHORITY:'1',
+    FLEET_RECOVERY_CREDENTIAL_SHA256:digest(recovery),FLEET_PIN_PEPPER:testPepper};
   await start(true,'regular-initial-transfer',handoffBindings);
-  const ownerRequest=(route,{cookie,body}={})=>runtime.dispatchFetch(origin+web+route,{
+  const ownerRequest=(route,{cookie,body,csrf}={})=>runtime.dispatchFetch(origin+web+route,{
     method:body?'POST':'GET',headers:{...(cookie?{Cookie:cookie}:{}),
+      ...(csrf?{'X-Fleet-CSRF':csrf}:{}),
       ...(body?{Origin:origin,'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
   const sessionCookie=response=>response.headers.getSetCookie().map(value=>value.split(';')[0])
     .filter(value=>!value.endsWith('=')).join('; ');
@@ -379,7 +381,10 @@ async function testRegularInitialTransfer() {
   const login=await ownerRequest('/login',{cookie,body:{pin}});
   assert.equal(login.status,200);
   cookie+='; '+sessionCookie(login);
+  const {csrf}=await login.json();
   const ownerGet=route=>ownerRequest(route,{cookie});
+  const ownerPost=(route,body)=>ownerRequest(route,{cookie,csrf,body});
+  assert.equal((await ownerPost('/changes',{})).status,409);
   const ownerRecords=await ownerGet('/machines');
   assert.equal(ownerRecords.status,200);
   assert.deepEqual((await ownerRecords.json()).rows.map(row=>[row.id,row.data.currentKm]),[[machineId,9140]]);
@@ -466,6 +471,54 @@ async function testRegularInitialTransfer() {
   assert.equal((await ledger(echo)).state,'applied','An exact Android replay of a Cloud invoice adds no duplicate mutation');
   assert.equal((await db.prepare("SELECT count(*) AS n FROM fleet_mutations WHERE operation_id GLOB 'invoice:*'").first()).n,1);
 
+  const authority=expect(await request(api+'/state'),200).fleetAuthority;
+  assert.equal(authority.phase,'offer');
+  assert.equal(authority.sourceCursor,echo);
+  const accept={...authority,action:'hold'};
+  expect(await post('/ownership',{...accept,journalCursor:authority.journalCursor-1}),409);
+  expect(await post('/ownership',accept,{token:ro}),403);
+  assert.equal(expect(await post('/ownership',accept),200).phase,'cloud');
+  assert.equal(expect(await post('/ownership',accept),200).phase,'cloud');
+  assert.deepEqual(await (await ownerGet('/status')).json(),{canEdit:true});
+  const workspaceMachine='de22ec31-a5e1-4aae-ac6e-1ca42576d367',workspaceService='05abec97-96e4-4cdc-b7f0-582b723e2a76';
+  const create={operationId:'7f53895e-9f8c-4054-b083-46eb6b380b9b',kind:'machine',revision:0,
+    machineId:workspaceMachine,recordId:workspaceMachine,data:{name:'ΤΣΤ 001',intervalKm:1000}};
+  assert.equal((await ownerRequest('/changes',{cookie,body:create})).status,403);
+  async function save(change) {
+    const reply=await ownerPost('/changes',change),data=await reply.json();
+    assert.equal(reply.status,200,JSON.stringify(data));
+    return data;
+  }
+  assert.equal((await save(create)).replayed,false);
+  assert.equal((await save(create)).replayed,true);
+  assert.equal((await ownerPost('/changes',{...create,data:{name:'ΤΣΤ 002'}})).status,409);
+  const serviceChange={operationId:'9a2866fa-adb4-40bb-8227-2e6cf107b7a5',kind:'service',
+    revision:0,machineId:workspaceMachine,recordId:workspaceService,data:{date:'2026-11-30',km:1500,oilChanged:true,majorService:true}};
+  assert.equal((await save(serviceChange)).records.length,2);
+  const currentMachine=await (await ownerGet('/machine?'+new URLSearchParams({machineId:workspaceMachine}))).json();
+  assert.equal(currentMachine.data.nextServiceKm,2500);
+  assert.equal(currentMachine.data.nextMajorServiceKm,11500);
+  const workspacePage=expect(await request(api+'/delta?cursor='+authority.journalCursor),200);
+  assert.deepEqual(workspacePage.changes.map(row=>[row.kind,row.revision,row.before?.currentKm??null]),
+    [['machine',1,null],['service',1,null],['machine',2,0]]);
+  expect(await post('/ownership',{...accept,action:'report',appliedCursor:workspacePage.nextCursor+1}),409);
+  assert.equal(expect(await post('/ownership',{...accept,action:'report',appliedCursor:workspacePage.nextCursor}),200).appliedCursor,
+    workspacePage.nextCursor);
+  const stale={...serviceChange,operationId:'8d8f448d-2721-45b0-a7f3-cbe6b2fa6276',data:{notes:'stale'}};
+  assert.equal((await ownerPost('/changes',stale)).status,400);
+  const scan={operationId:'533f9eb6-62ea-4184-8e58-8ad5572d1afc',machineId:workspaceMachine,
+    serviceId:workspaceService,qrValue:invoiceOrigin+'new'};
+  const queued=await ownerPost('/scan',scan);
+  assert.equal(queued.status,200);
+  assert.equal((await queued.json()).jobs[0].status,'queued');
+  const replay=await ownerPost('/scan',{...scan,operationId:'177b45bc-56e3-469f-b33a-a18cf9aa310e'});
+  assert.equal((await replay.json()).jobs[0].operationId,scan.operationId);
+  await runtime.dispose();
+  await start(true,'regular-initial-transfer',handoffBindings);
+  await tick();
+  const newInvoice=await db.prepare('SELECT status,service_id FROM fleet_invoice_jobs WHERE operation_id=?').bind(scan.operationId).first();
+  assert.deepEqual(newInvoice,{status:'completed',service_id:workspaceService},'Cloud completes the targeted invoice without an Android request');
+
   const through=13,path='/source-delta/'+through;
   const later={...echoed,data:{...echoed.data,notes:'Ενημερωμένη σημείωση'}};
   await stageSource(echo,through,[changed(updatedMachine,{...updatedMachine,data:{...updatedMachine.data,currentKm:9250}}),
@@ -474,12 +527,12 @@ async function testRegularInitialTransfer() {
   assert.deepEqual(await source(),{cursor:through,state:'indexed',indexedCursor:through,rows:2,reason:''});
   await tick();
   assert.deepEqual(await ledger(through),{state:'blocked',next_row:0,reason:'source_ledger_unsupported_change'});
-  assert.equal((await ownerGet('/machines')).status,409,'An unreconciled source gap suspends the web read surface');
+  assert.equal((await ownerGet('/machines')).status,200,'A source discrepancy cannot stop the Cloud-owned workspace');
   assert.deepEqual(await workingRecord('machine',machineId),liveMachine);
   const shadow=api+path+'/service?'+new URLSearchParams({machineId,serviceId:secondServiceId});
   assert.deepEqual(expect(await request(shadow,{token:ro}),200).service,later.data);
   assert.deepEqual(expect(await request(servicePath(machineId,secondServiceId),{token:ro}),200).service,historyOnly.data);
-  assert.equal(readJobs.length,reads+1);
+  assert.equal(readJobs.length,reads+2);
 }
 
 const sourceSha=digest('synthetic verified backup');
