@@ -42,7 +42,20 @@ public final class NativeBusinessEngine implements Closeable, BusinessRuntime.Ho
         JSONObject request=new JSONObject().put("url",realm+"/api/server/fleet-cloud/invoice").put("method","PUT")
                 .put("headers",new JSONObject()).put("fleetCloudReceipt",true)
                 .put("form",new JSONObject().put("mutation",journal.toString()));
-        return requestWithFile(request,pdf,null,"invoice.pdf","application/pdf",hooks);
+        JSONObject change=journal.optJSONObject("change");
+        JSONObject document=change==null?null:change.optJSONObject("data");
+        String type=document!=null&&document.optBoolean("documentOnly")?document.optString("contentType"):"application/pdf";
+        String name;
+        switch(type){
+            case "application/pdf":name="invoice.pdf";break;
+            case "image/jpeg":name="invoice.jpg";break;
+            case "image/png":name="invoice.png";break;
+            case "image/webp":name="invoice.webp";break;
+            case "image/heic":name="invoice.heic";break;
+            case "image/heif":name="invoice.heif";break;
+            default:throw new IllegalArgumentException("Invalid Fleet document type");
+        }
+        return requestWithFile(request,pdf,null,name,type,hooks);
     }
     public JSONObject requestWithFile(JSONObject request,File input,String field,String name,String type)throws Exception{
         return requestWithFile(request,input,field,name,type,null);
