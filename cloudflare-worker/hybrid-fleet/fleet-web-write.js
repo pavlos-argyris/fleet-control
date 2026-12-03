@@ -63,7 +63,7 @@ export function fleetHistoryMetrics(machine,old,entry,history) {
     nextServiceKm:lastServiceKm+(machine.intervalKm||1000),lastCheckedAt};
 }
 
-async function prepare(db,op,now) {
+async function prepare(db,op,now,expectedMachineRevision) {
   const {kind,machineId,recordId,revision,data}=op;
   const find=db.prepare('SELECT revision,data,deleted FROM fleet_records WHERE kind=? AND machine_id=? AND record_id=?').bind(kind,machineId,recordId);
   const current=await find.first();
@@ -84,6 +84,7 @@ async function prepare(db,op,now) {
   ]);
   const machine=owner.results[0];
   if (!machine||machine.deleted) throw fleetError(404,'fleet_machine_missing');
+  if (expectedMachineRevision!==undefined&&machine.revision!==expectedMachineRevision) throw blocked();
   if (other.results.length>1000||!before&&other.results.length>=500) throw blocked('fleet_history_edit_limit');
   const saved={...before,id:recordId,type:kind==='mileage'?'check':'service',...data};
   if (stableReviewJson(saved)===current?.data) return [];
@@ -146,9 +147,10 @@ export async function applyFleetWorkspacePlan(db,auth,op,plan) {
   return receipt(op.operationId,committed,!saved.meta.changes);
 }
 
-export async function applyFleetEdit(db,auth,input) {
+export async function applyFleetEdit(db,auth,input,expectedMachineRevision) {
   const op=fleetEditCommand(input);
-  return applyFleetWorkspacePlan(db,auth,op,at=>prepare(db,op,at));
+  const command=expectedMachineRevision===undefined?op:{...op,expectedMachineRevision};
+  return applyFleetWorkspacePlan(db,auth,command,at=>prepare(db,op,at,expectedMachineRevision));
 }
 
 export async function requireFleetWorkspaceWrite(request,env) {

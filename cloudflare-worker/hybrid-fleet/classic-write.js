@@ -116,12 +116,17 @@ async function saveMileage(db,auth,mileage) {
 
 async function editHistory(db, auth, match, input) {
   const id = requireClassicId(decodeURIComponent(match[1])), recordId = requireClassicId(decodeURIComponent(match[2]));
-  const kind = await db.prepare("SELECT kind FROM fleet_records WHERE kind IN ('service','mileage') AND machine_id=? AND record_id=? AND deleted=0")
-    .bind(id,recordId).first('kind');
-  if (!kind) throw fleetError(404,'fleet_service_missing');
-  const data = historyFields({ ...input, notes: kind === 'service' ? (input.tasks || []).join('\n') : '' },kind);
+  if (!Number.isSafeInteger(input?.cloudMachineRevision)||input.cloudMachineRevision<1) throw invalid();
+  const row = await db.prepare("SELECT kind,data FROM fleet_records WHERE kind IN ('service','mileage') AND machine_id=? AND record_id=? AND deleted=0")
+    .bind(id,recordId).first();
+  if (!row) throw fleetError(404,'fleet_service_missing');
+  const {kind} = row;
+  if (kind==='service'&&(!Array.isArray(input.tasks)||!input.tasks.length||input.tasks.length>80)) throw invalid();
+  const previous = JSON.parse(row.data);
+  const data = historyFields({ ...input, notes: kind==='service' ? input.tasks.join('\n') : previous.notes },kind);
   const intent = { kind, machineId: id, recordId, revision: input.cloudRevision, data };
-  await applyFleetEdit(db,auth,{...intent,operationId:await operationId(intent)});
+  const key = await operationId({...intent,machineRevision:input.cloudMachineRevision});
+  await applyFleetEdit(db,auth,{...intent,operationId:key},input.cloudMachineRevision);
   const result = await fleetClassicBike(db,id);
   return { ok: true, bike: result.bike, version: result.version };
 }

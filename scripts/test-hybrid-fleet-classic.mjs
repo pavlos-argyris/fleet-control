@@ -14,6 +14,7 @@ const { JSDOM } = require('jsdom');
 const base = 'https://fleet-classic.fixture.invalid';
 const recovery = 'A'.repeat(43), pin = '6289';
 const pdf = Buffer.from('%PDF-1.4\nSynthetic fixture\n%%EOF').toString('base64');
+const secondPdf = Buffer.from('%PDF-1.4\nSecond synthetic fixture\n%%EOF').toString('base64');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const api = '/fleet-ui/api/';
 const pinApi = '/api/fleet-web/v1/';
@@ -39,8 +40,13 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
   serviceBindings:{
     FLEET_CLASSIC_ASSETS:asset,
     FLEET_INVOICE_READER:async request => {
-      assert.equal((await request.json()).qrUrl,'https://invoice.fixture.invalid/one');
+      const {qrUrl}=await request.json();
+      assert.match(qrUrl,/^https:\/\/invoice\.fixture\.invalid\/(one|two)$/);
       invoiceReads++;
+      if (qrUrl.endsWith('/two')) return Response.json({
+        rawText:invoiceText({plate:'ΑΑΑ 111',km:'8700',number:'ΤΔΑ0000124'}).replace('999999999999999','999999999999998'),
+        pdfBase64:secondPdf
+      });
       return Response.json({ rawText:invoiceText({plate:'ΑΑΑ 111',km:'8700'}), pdfBase64:pdf });
     }
   }
@@ -120,6 +126,12 @@ try {
   const document = await get(file);
   assert.equal(Buffer.from(await document.arrayBuffer()).toString('base64'),pdf);
   assert.equal(invoiceReads,1);
+  const historyEdit = 'admin/fleet/'+bikeId+'/history/'+serviceId+'/edit';
+  const entryRevision = restored.bike.history.find(entry=>entry.id===serviceId).cloudRevision;
+  const correction = {km:8810,date:service.date,tasks:service.tasks,oilChanged:true,
+    cloudRevision:entryRevision,cloudMachineRevision:restored.bike.cloudRevision};
+  await reply(await post(historyEdit,{...correction,cloudMachineRevision:correction.cloudMachineRevision-1}),409);
+  assert.equal((await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===serviceId).km,8800);
 
   const shell = await request('/');
   assert.equal(shell.status,200);
@@ -192,10 +204,54 @@ try {
   await page.getByRole('button',{name:'Αποθήκευση ελέγχου'}).click();
   assert.equal((await (await savedMileage).json()).card.currentKm,8900);
   assert.equal((await reply(await get(historyView),200)).bike.currentKm,8900);
+  if (await page.locator('#quickCheckView').isVisible()) await page.locator('#quickCheckBackButton').click();
+  if (!(await page.locator('#detailView').isVisible())) {
+    await page.getByRole('button',{name:'Άνοιγμα καρτέλας ΑΑΑ 111'}).click();
+  }
+  await page.locator('nav [data-ui-bike-tab="history"]').click();
+  await page.locator('[data-edit-history="'+serviceId+'"]').click();
+  await page.locator('#historyEntryKm').fill('8810');
+  await page.locator('#historyEntrySaveButton').click();
+  await page.locator('[data-impact-cancel]').click();
+  assert.equal((await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===serviceId).km,8800);
+  await page.locator('#historyEntrySaveButton').click();
+  const corrected = page.waitForResponse(response=>response.url()===base+api+historyEdit&&response.request().method()==='POST');
+  await page.locator('[data-impact-confirm]').click();
+  assert.equal((await corrected).status(),200);
+  const updated = (await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===serviceId);
+  assert.equal(updated.km,8810);
+  assert.equal(updated.attachments[0].key,complete.attachment.key);
+  await page.locator('nav [data-ui-bike-tab="summary"]').click();
+  await page.locator('#detailServiceButton').click();
+  await page.locator('#serviceKm').fill('8920');
+  await page.locator('#serviceNotes').fill('Έλεγχος φρένων');
+  const savedService = page.waitForResponse(response=>
+    response.url()===base+api+'sync/bike' && response.request().method()==='POST' &&
+    response.request().postDataJSON()?.bike?.history?.some(entry=>entry.type==='service'&&entry.km===8920)
+  );
+  await page.locator('#serviceForm button[type=submit].primary-button').click();
+  await page.locator('[data-impact-confirm]').click();
+  const {bike:afterService} = await (await savedService).json();
+  const newService = afterService.history.find(entry=>entry.type==='service'&&entry.km===8920);
+  assert.ok(newService?.id);
+  await page.locator('nav [data-ui-bike-tab="history"]').click();
+  await page.locator('[data-edit-history="'+newService.id+'"]').click();
+  await page.locator('#historyEntryInvoiceQrValue').fill('https://invoice.fixture.invalid/two');
+  const acceptedQr = page.waitForResponse(response=>response.url()===base+api+'service-documents/import-targeted-qr');
+  await page.locator('#saveExistingServiceQr').click();
+  const accepted = await (await acceptedQr).json();
+  assert.ok(accepted.queued&&accepted.jobId);
+  assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
+  const completed = await reply(await get('service-documents/jobs/'+accepted.jobId),200);
+  assert.equal(completed.status,'completed');
+  const {bike:afterQr} = await reply(await get(historyView),200);
+  assert.equal(afterQr.history.find(entry=>entry.id===newService.id).attachments[0].key,completed.attachment.key);
+  assert.equal(afterQr.history.find(entry=>entry.id===serviceId).attachments[0].key,complete.attachment.key);
+  assert.equal(invoiceReads,2);
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(jsErrors,[]);
   await context.close();
-  console.log('PASS Chromium original Fleet UI: PIN, list, detail and mileage saved from the original form with Android blocked.');
+  console.log('PASS Chromium original Fleet UI: PIN, mileage, service creation and correction, targeted QR and attachment links with Android blocked.');
   }
 } finally {
   await browser?.close();

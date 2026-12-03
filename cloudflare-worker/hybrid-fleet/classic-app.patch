@@ -1,5 +1,5 @@
 diff --git a/app.js b/app.js
-index 5d679db..efbacb9 100644
+index 5d679db..25e55c7 100644
 --- a/app.js
 +++ b/app.js
 @@ -1,6 +1,11 @@
@@ -210,15 +210,21 @@ index 5d679db..efbacb9 100644
      try { sessionStorage.setItem("fleet-control-return-to-fleet", "1"); } catch (error) {}
      returnToPortal(false);
    }
-@@ -3569,6 +3624,7 @@
-       cost: isService ? elements.historyEntryCost.value.trim().slice(0, 60) : "",
-       oilChanged: isService && elements.historyEntryOilChanged.checked,
-       majorService: isService && elements.historyEntryMajorService.checked,
-+      ...(Number.isSafeInteger(entry.cloudRevision) ? { cloudRevision: entry.cloudRevision } : {}),
-       reason: elements.historyEntryReason.value.trim().slice(0, 500)
-     };
-     if(typeof confirmServiceImpact==='function'&&!await confirmServiceImpact(bike,entry,'edit',payload))return;
-@@ -4686,7 +4742,8 @@
+@@ -4608,7 +4663,12 @@
+     if(!window.FleetOperations||!window.FleetOperationsModel)return true;
+     const scope=serviceStorageScope(),formWasOpen=elements.historyEntryDialog.open;let data;
+     try{
+-    if(navigator.onLine===false){data={impact:window.FleetOperationsModel.impact(bike,action,action==='delete'?entry:Object.assign({},entry,payload))};}
++    if(cloudSession&&action==='edit'){
++      payload.cloudRevision=entry.cloudRevision;
++      payload.cloudMachineRevision=bike.cloudRevision;
++      data={impact:window.FleetOperationsModel.impact(bike,action,{...entry,...payload})};
++    }
++    else if(navigator.onLine===false){data={impact:window.FleetOperationsModel.impact(bike,action,action==='delete'?entry:Object.assign({},entry,payload))};}
+     else data=await window.FleetFollowupAdapter.api('/api/admin/service-impact',{method:'POST',body:{bikeId:bike.id,entryId:entry.id,action,changes:payload}});
+     if(scope!==serviceStorageScope()||formWasOpen&&!elements.historyEntryDialog.open)return false;
+     if(!await window.FleetOperations.confirmImpact(data.impact,action==='delete'?'Πριν μεταφέρεις στον κάδο':'Πριν αποθηκεύσεις τις αλλαγές'))return false;
+@@ -4686,7 +4746,8 @@
      }
    }
    async function queueServiceDocuments(bikeId,entryId,files,qr) {
@@ -228,7 +234,7 @@ index 5d679db..efbacb9 100644
      await window.FleetServiceStorage.put(serviceStorageScope(),'outbox',entryId,{bikeId,entryId,items,authorityGeneration:window.FleetPrimary?.generation(new URL(apiBase||location.href).origin)||''});
    }
    async function queueExistingServiceQr(bike, entry, value) {
-@@ -4860,7 +4917,7 @@
+@@ -4860,7 +4921,7 @@
      localDiagnostics:async()=>({outbox:(await window.FleetServiceStorage?.list(serviceStorageScope(),'outbox')||[]).length,failedSaves:Array.from(backgroundHistorySaves.values()).filter(j=>j.status==='error').length}),
      saveWorkbook:async(blob,name)=>{if(window.AndroidFleet?.exportHistoryExcel){window.AndroidFleet.exportHistoryExcel(await blobToBase64(blob),name);return;}const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),60000);},
      saveDiagnosticReport:report=>{if(window.AndroidFleet?.exportDiagnosticReport)window.AndroidFleet.exportDiagnosticReport(JSON.stringify(report));else{const u=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=u;a.download='Fleet_Diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),60000);}},
@@ -237,7 +243,7 @@ index 5d679db..efbacb9 100644
      applyBike:bike=>{mergeBackgroundBike(bike);saveBikes();renderHome();if(activeBikeId===bike.id)renderDetail();},
      edit:(bikeId,entryId,purpose)=>withBikeRecord(bikeId,()=>{openDetail(bikeId);openHistoryEntryDialog(entryId);if(purpose==='invoice'){elements.historyEntryReason.value='Προσθήκη τιμολογίου σε υπάρχον service';elements.historyEntryInvoiceQrValue.focus();elements.historyEntryInvoiceQrValue.scrollIntoView({block:'nearest'});}}),
      review:record=>withBikeRecord(record.bikeId,()=>{openDetail(record.bikeId);return reviewStoredServiceDocument(record.entryId,record.key);}),
-@@ -5188,7 +5245,7 @@
+@@ -5188,7 +5249,7 @@
      elements.installButton.classList.add("is-hidden");
    }
 
