@@ -1,14 +1,14 @@
 {
-  "releaseVersion": "5.67.9",
-  "notes": "• Ανεξάρτητες καταχωρίσεις μηχανών, χιλιομέτρων, σέρβις και QR στο Fleet Cloudflare.\n• Αυτόματη παραλαβή των επαληθευμένων αλλαγών στην ενεργή βάση του Android Server.\n• Έλεγχος ταυτόχρονων αλλαγών και διατήρηση αρχικού ιστορικού και συνημμένων.",
+  "releaseVersion": "5.67.10",
+  "notes": "• Συμβατότητα Server με την αρχική οθόνη Fleet στο Cloudflare για συγχρονισμό σημειώσεων συντήρησης και προγραμματισμένων σέρβις.\n• Παραλαβή των αρχικών PDF και φωτογραφιών στο συγκεκριμένο σέρβις, με έλεγχο αποτυπώματος και προστασία από διπλοεγγραφή.",
   "client": {
     "version": "5.67.6",
     "versionCode": 119,
     "packageName": "gr.argyrismitsos.fleetcontrol"
   },
   "server": {
-    "version": "2.16.8",
-    "versionCode": 94,
+    "version": "2.16.9",
+    "versionCode": 95,
     "packageName": "gr.argyrismitsos.fleetserver"
   },
   "web": {

@@ -7,6 +7,7 @@ import { INVOICE_RULES_VERSION, evaluateInvoiceConfirmation, parseInvoiceText } 
 import { checkTargetedInvoiceRead, validTargetedOperationId } from '../cloudflare-worker/src/targeted-service-qr.js';
 import { publishChanges } from '../cloudflare-worker/src/change-events.js';
 import { keepTargetedInvoiceService, normalizeServiceDocumentOcr } from '../cloudflare-worker/src/worker.js';
+import { restoreFleetCloudDocument } from './fleet-cloud-document.js';
 
 const actor = {id:'fleet-cloud-invoice', username:'Fleet Cloudflare', role:'system'};
 const digestPattern = /^[a-f0-9]{64}$/;
@@ -87,6 +88,7 @@ export async function restoreFleetCloudInvoice(env, serialized, pdf) {
   try { envelope = JSON.parse(serialized); } catch { return review('invoice_journal_invalid'); }
   const {epoch, change} = envelope || {};
   const invoice = change?.data;
+  if (invoice?.documentOnly===true) return restoreFleetCloudDocument(env,epoch,change,pdf);
   if (typeof epoch !== 'string' || !/^[a-f0-9]{32}$/.test(epoch) || !invoice ||
       !Number.isSafeInteger(change.cursor) || change.cursor < 1 || change.kind !== 'invoice' ||
       !/^invoice:[a-f0-9]{64}$/.test(change.operationId || '') || change.deleted !== false || change.revision !== 1 ||
