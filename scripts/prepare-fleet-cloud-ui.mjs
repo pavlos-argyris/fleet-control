@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +32,11 @@ for (const name of refs) {
   }
   packageAsset(name);
 }
+// Apply only the Cloud transport hooks to the generated bundle. The shared
+// source and versioned Direct release assets retain their published bytes.
+const outputAssets = path.relative(root,path.join(target,'assets','v'+version)).split(path.sep).join('/');
+execFileSync('git',['apply','--no-index','--directory='+outputAssets,
+  path.join(root,'cloudflare-worker/hybrid-fleet/classic-app.patch')],{cwd:root,stdio:'inherit'});
 const sharedApp = `<script src="./assets/v${version}/app.js" defer></script>`;
 if (!page.includes(sharedApp) || !page.includes('<div class="app-shell">')) throw new Error('Original Fleet UI entry point changed');
 page = page.replace('<div class="app-shell">', '<div class="app-shell is-hidden" id="cloudFleetShell">');
