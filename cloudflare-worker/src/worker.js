@@ -2,6 +2,7 @@ import { recoveryItems, recoveryResult } from './invoice-recovery.js';
 import { routeDirectRelay } from './direct-relay.js';
 import {routePrimary,primaryState,forwardCloudBusiness} from './primary-authority.js';
 import { invoiceReadComparison, READ_FIELDS } from './invoice-read-identity.js';
+import { majorTracking } from './fleet-major-tracking.js';
 import { retryFailedInvoice } from './invoice-retry.js';
 import { routeChangeEvents, publishChanges, changedScopes } from './change-events.js';
 export { FleetEvents } from './change-events.js';
@@ -2665,7 +2666,7 @@ function normalizeBike(value) {
   const currentKm = historyCorrectedAt
     ? Math.max(lastServiceKm, derived.currentKm)
     : Math.max(lastServiceKm, cleanInteger(value.currentKm, 0, 2_000_000_000, lastServiceKm));
-  const majorTracking = ServiceModel.majorTracking(history);
+  const major = majorTracking(history);
   return {
     id,
     name,
@@ -2684,7 +2685,7 @@ function normalizeBike(value) {
     historyDeletedIds,
     historyCorrectedAt,
     odometerFloorKm,
-    ...majorTracking
+    ...major
   };
 }
 

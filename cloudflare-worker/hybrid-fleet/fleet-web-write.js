@@ -1,4 +1,4 @@
-import '../public/service-model.js';
+import { majorTracking } from '../src/fleet-major-tracking.js';
 import { stableReviewJson } from '../src/invoice-review-store.js';
 import { projectMachineData } from './baseline-ledger.js';
 import { currentEpoch, fleetError, readBody, sha256, validFleetRecordId } from './ledger.js';
@@ -59,7 +59,7 @@ function historyMetrics(machine,old,entry,history) {
   const currentKm=max([baseCurrent,machine.odometerFloorKm,lastServiceKm,...checks.map(row=>row.km),...service.map(row=>row.km)]);
   const lastCheckedAt=[old?.type==='check'&&old.date===machine.lastCheckedAt?'':(machine.lastCheckedAt||''),
     ...checks.map(row=>row.date||'')].sort().at(-1);
-  return {...machine,...globalThis.FleetServiceModel.majorTracking(service),currentKm,lastServiceKm,
+  return {...machine,...majorTracking(service),currentKm,lastServiceKm,
     nextServiceKm:lastServiceKm+(machine.intervalKm||1000),lastCheckedAt};
 }
 

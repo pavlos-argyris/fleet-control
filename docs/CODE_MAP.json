@@ -790,6 +790,7 @@
       "title": "D1, PIN και μετάβαση των μηχανών #128",
       "paths": [
         "cloudflare-worker/hybrid-fleet/",
+        "cloudflare-worker/src/fleet-major-tracking.js",
         "cloudflare-worker/wrangler.hybrid-rehearsal.example.jsonc",
         "cloudflare-worker/wrangler.hybrid-transfer.example.jsonc",
         "scripts/hybrid-fleet-*.mjs",
