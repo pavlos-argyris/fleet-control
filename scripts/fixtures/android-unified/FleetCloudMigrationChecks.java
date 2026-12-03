@@ -39,6 +39,7 @@ final class FleetCloudMigrationChecks {
             checkInvoiceDelivery(directory,engine,realm,receipts);
             FleetCloudSourceJournalChecks.run(database,directory);
             checkSourceCatchUp(directory,config.getString("generation"));
+            FleetCloudInvoiceChecks.workspace(engine,database,realm);
         }
     }
 

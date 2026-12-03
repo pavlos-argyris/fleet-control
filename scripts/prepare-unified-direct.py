@@ -172,7 +172,7 @@ for name,p in sources.items():
         elif value.count('.put("server",ServerConfig.SERVER_VERSION)')!=1:raise RuntimeError('Missing actual Direct Server version')
         value=change(value,'    JSONObject localLogin(', '    void barrier()throws Exception{serialized(()->null);}\n    JSONObject localLogin(')
         value=change(value,'internal("/api/status","GET",null);new StoreBillingStore(store);',
-            'FleetInvoiceHandoff.initialize(db);internal("/api/status","GET",null);new StoreBillingStore(store);')
+            'FleetInvoiceHandoff.initialize(db);FleetWorkspaceAuthority.initialize(db);internal("/api/status","GET",null);new StoreBillingStore(store);')
         value=change(value,'        URI uri=new URI(address);if(!address.startsWith(','''        final long uploadRevision=input==null?-1:BackendMode.read(context).getLong("revision");
         if(input!=null&&(!BackendMode.direct(context)||!BackendMode.approved(context)||DirectHost.paused(context)))throw new IOException("Η λειτουργία άλλαξε ή ο Server δεν είναι έτοιμος. Το αρχείο δεν αποθηκεύτηκε.");
         URI uri=new URI(address);if(!address.startsWith(''')
@@ -184,6 +184,8 @@ for name,p in sources.items():
                 if(!BackendMode.direct(context)||!BackendMode.approved(context)||DirectHost.paused(context)||uploadRevision!=BackendMode.read(context).getLong("revision"))throw new IOException("Η λειτουργία άλλαξε. Το αρχείο δεν αποθηκεύτηκε.");
                 if(FleetInvoiceHandoff.held(db)&&FleetInvoiceHandoff.blockedPath(uri.getPath(),method))
                     throw new IOException("Η ουρά τιμολογίων Fleet παραδίδεται στο Cloudflare.");
+                if(FleetWorkspaceAuthority.held(db)&&FleetInvoiceHandoff.blockedPath(uri.getPath(),method))
+                    throw new IOException("Η καταχώριση τιμολογίων γίνεται στο Fleet Cloudflare.");
                 return checked(engine.requestWithFile(request,uploaded,fileField,"invoice.pdf",contentType));
             }''')
         value=change(value,'if(!IndependentConfig.read(context).optBoolean("testOrdexa"))return;','if(!BackendMode.direct(context))return;')
@@ -223,6 +225,51 @@ for name,p in sources.items():
     }
     boolean fleetInvoiceFenceActive()throws Exception{
         return serialized(()->FleetInvoiceHandoff.held(db),2);
+    }
+    boolean fleetWorkspaceFenceActive()throws Exception{
+        return serialized(()->FleetWorkspaceAuthority.held(db),2);
+    }
+    boolean holdFleetWorkspace(String epoch,String journalId,String source,String generation,long initial,JSONObject offer)throws Exception{
+        synchronized(FleetInvoiceHandoff.INVOICE_LANE){
+            JSONArray running=ServerWorkTracker.get();
+            for(int i=0;i<running.length();i++)if(running.getJSONObject(i).optString("lane").startsWith("independent-invoice-"))return false;
+            return serialized(()->{
+                try(BackendMode.Guard ignored=BackendMode.guard(context)){
+                    checkFleetInvoiceAuthority(generation);
+                    if(!FleetCloudCatchUp.acknowledged(context.getNoBackupFilesDir(),epoch,source,initial,offer.getLong("sourceCursor")))return false;
+                    return FleetWorkspaceAuthority.hold(db,epoch,journalId,generation,offer);
+                }
+            },2);
+        }
+    }
+    void confirmFleetWorkspace(String epoch,String generation,JSONObject receipt)throws Exception{
+        serialized(()->{
+            try(BackendMode.Guard ignored=BackendMode.guard(context)){
+                checkFleetInvoiceAuthority(generation);
+                FleetWorkspaceAuthority.confirm(db,epoch,receipt);
+            }
+            return null;
+        },2);
+    }
+    JSONObject applyFleetWorkspace(String epoch,String generation,JSONObject receipt,JSONObject mutation)throws Exception{
+        return serialized(()->{
+            try(BackendMode.Guard ignored=BackendMode.guard(context)){
+                checkFleetInvoiceAuthority(generation);
+                JSONObject result=engine.applyFleetWorkspaceChange(realm(),mutation,FleetWorkspaceAuthority.replay(db,epoch,receipt));
+                publishCommittedSignals();
+                return result;
+            }
+        },2);
+    }
+    JSONObject applyFleetWorkspaceInvoice(String epoch,String generation,JSONObject receipt,JSONObject mutation,File pdf)throws Exception{
+        return serialized(()->{
+            try(BackendMode.Guard ignored=BackendMode.guard(context)){
+                checkFleetInvoiceAuthority(generation);
+                JSONObject result=engine.applyFleetCloudInvoice(realm(),mutation,pdf,FleetWorkspaceAuthority.replay(db,epoch,receipt));
+                publishCommittedSignals();
+                return result;
+            }
+        },2);
     }
     boolean holdFleetInvoices(String epoch,String journalId,String source,String generation,long initial,JSONObject offer)throws Exception{
         synchronized(FleetInvoiceHandoff.INVOICE_LANE){
@@ -283,6 +330,8 @@ for name,p in sources.items():
             if(path.equals("/api/independent/activate"))return IndependentHttps.error(403,"Ολοκλήρωσε τον εξωτερικό έλεγχο HTTPS για την προεπιλεγμένη σύνδεση μέσω Server.");
             if(FleetInvoiceHandoff.blockedPath(path,request.optString("method"))&&FleetInvoiceHandoff.held(db))
                 return IndependentHttps.error(409,"Η ουρά τιμολογίων Fleet παραδίδεται στο Cloudflare. Δοκίμασε ξανά μετά την ολοκλήρωση.");
+            if(FleetWorkspaceAuthority.blockedPath(path,request.optString("method"))&&FleetWorkspaceAuthority.held(db))
+                return IndependentHttps.error(409,"Άνοιξε το Fleet Cloudflare για αλλαγές σε μηχανάκια και σέρβις.");
             return null;
     }
     private JSONObject dispatch(''')
@@ -341,7 +390,7 @@ for name,p in sources.items():
         synchronized(FleetInvoiceHandoff.INVOICE_LANE){
             try {
                 IndependentRuntime direct=IndependentRuntime.get(this);
-                if(direct.fleetInvoiceFenceActive()) return;
+                if(direct.fleetInvoiceFenceActive()||direct.fleetWorkspaceFenceActive()) return;
                 if(invoiceWorker==null) invoiceWorker=new IndependentInvoices(this,direct);
                 invoiceWorker.tick();
             } catch (Exception error) {

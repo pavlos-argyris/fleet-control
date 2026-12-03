@@ -790,12 +790,15 @@
       "title": "D1, PIN και μετάβαση των μηχανών #128",
       "paths": [
         "cloudflare-worker/hybrid-fleet/",
+        "cloudflare-worker/src/fleet-major-tracking.js",
         "cloudflare-worker/wrangler.hybrid-rehearsal.example.jsonc",
         "cloudflare-worker/wrangler.hybrid-transfer.example.jsonc",
         "scripts/hybrid-fleet-*.mjs",
         "scripts/fixtures/FleetCloud*.java.txt",
         "server-android/assets/www/fleet-cloud-setup.js",
         "server-runtime/fleet-cloud-invoice.js",
+        "server-runtime/fleet-cloud-workspace.js",
+        "unified-android/src/gr/argyrismitsos/fleetdirect/FleetWorkspaceAuthority.java",
         "unified-android/src/gr/argyrismitsos/fleetdirect/FleetCloud*.java"
       ],
       "tests": [

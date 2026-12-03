@@ -15,6 +15,8 @@ import { acceptInvoiceHandoff, INVOICE_HANDOFF_PATH, invoiceHandoffHeld, invoice
   permittedInvoiceHandoff } from './invoice-handoff.js';
 import { routeFleetWebRead } from './fleet-web-read.js';
 import { routeFleetWorkspace } from './fleet-workspace.js';
+import { routeFleetWebWrite } from './fleet-web-write.js';
+import { acceptFleetWorkspaceAuthority, cloudOwnsWorkspace, fleetWorkspaceAuthority, WORKSPACE_OWNERSHIP, workspaceSchema } from './workspace-authority.js';
 
 const routes = new Map([
   ['/api/fleet-sync/v1/state','GET'],
@@ -25,6 +27,7 @@ const routes = new Map([
   ['/api/fleet-sync/v1/invoice-file','PUT'],
   ['/api/fleet-sync/v1/invoice-document','GET'],
   [INVOICE_HANDOFF_PATH,'POST'],
+  [WORKSPACE_OWNERSHIP,'POST'],
   ['/api/fleet-sync/v1/invoice-status','GET']
 ]);
 const response = (value, status=200) => Response.json(value,{
@@ -42,7 +45,11 @@ export default {
       if (mode==='initial-transfer') {
         if (!await advanceBaselineProjection(db)&&!await advanceBaselineLedger(db)&&await baselineReadyForQueue(env)) {
           const indexing=await advanceSourceProjection(db);
-          if (indexing||env.FLEET_SOURCE_LEDGER_APPLY!=='1'||await advanceSourceLedger(db,env.FLEET_INVOICE_HANDOFF_SCHEMA==='1')) return;
+          if (indexing||env.FLEET_SOURCE_LEDGER_APPLY!=='1'||await advanceSourceLedger(db,env.FLEET_INVOICE_HANDOFF_SCHEMA==='1',workspaceSchema(env))) return;
+          if (await cloudOwnsWorkspace(env)) {
+            await runInvoiceQueue(env);
+            return;
+          }
           if (env.FLEET_INITIAL_INVOICE_STAGE==='1'&&env.FLEET_INVOICE_HOSTS?.trim()&&await sourceLedgerCaughtUp(db)) {
             if (await advanceBaselineInvoiceImport(env)) return;
             if (await permittedInvoiceHandoff(env,await currentEpoch(db))) await runInvoiceQueue(env,true);
@@ -71,6 +78,8 @@ export default {
       if (pin) return pin;
       const fleet=await routeFleetWebRead(request,env,response);
       if (fleet) return fleet;
+      const edited=await routeFleetWebWrite(request,env,response);
+      if (edited) return edited;
       const method=routes.get(url.pathname);
       const baseline=url.pathname==='/api/fleet-sync/v1/baseline'||url.pathname.startsWith('/api/fleet-sync/v1/baseline/');
       const sourceDelta=url.pathname.startsWith(SOURCE_DELTA_ROUTE);
@@ -81,7 +90,9 @@ export default {
       const epoch=await currentEpoch(db);
       if (url.pathname==='/api/fleet-sync/v1/state') {
         const invoiceHandoff=initial?await invoiceHandoffState(env,credential,epoch):null;
+        const fleetAuthority=initial?await fleetWorkspaceAuthority(env,credential,epoch):null;
         return response({epoch,schemaVersion:1,mode,...(invoiceHandoff?{invoiceHandoff}:{}),
+        ...(fleetAuthority?{fleetAuthority}:{}),
         ...(sourceDeltaEnabled(env)?{sourceDeltaVersion:1,sourceProgress:await sourceProjectionStatus(db,epoch)}:{}),
         ...(baselineEnabled(env)?{baselineVersion:1,baselineProgress:await baselineOverview(db,epoch)}:{})});
       }
@@ -89,6 +100,10 @@ export default {
       if (url.pathname===INVOICE_HANDOFF_PATH) {
         if (!initial) throw fleetError(404,'invoice_handoff_unavailable');
         return response(await acceptInvoiceHandoff(env,credential,epoch,await readBody(request)));
+      }
+      if (url.pathname===WORKSPACE_OWNERSHIP) {
+        if (!initial) throw fleetError(404,'fleet_ownership_unavailable');
+        return response(await acceptFleetWorkspaceAuthority(env,credential,epoch,await readBody(request)));
       }
       if (initial&&request.method!=='GET'&&(baseline||sourceDelta||url.pathname.endsWith('/invoice-file'))&&
           await invoiceHandoffHeld(env,epoch)) throw fleetError(409,'invoice_handoff_held');
@@ -113,7 +128,7 @@ export default {
       const value=url.searchParams.get('cursor') ?? '0';
       const cursor=Number(value);
       if (!/^\d{1,16}$/.test(value) || !Number.isSafeInteger(cursor)) throw fleetError(400,'invalid_cursor');
-      return response({epoch,...await pullMutations(db,cursor)});
+      return response({epoch,...await pullMutations(db,cursor,workspaceSchema(env))});
     } catch (error) {
       // Never send/log private URLs, credential headers, SQL errors or payloads.
       return response({error:error.status?error.code:'ledger_temporarily_unavailable'},error.status||503);

@@ -49,7 +49,7 @@ final class FleetInvoiceHandoff {
                 return true;
             }
             if (FleetCloudSourceJournal.checkpoint(db,journalId,generation)!=offered) return false;
-            installGuards(db);
+            installGuards(db,"fleet_invoice_hold",FENCED);
             db.execSQL("INSERT INTO "+TABLE+"(id,epoch,manifest,source_cursor,held,replay) VALUES(1,?,?,?,1,0) "+
                     "ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch,manifest=excluded.manifest,"+
                     "source_cursor=excluded.source_cursor,held=1,replay=0 WHERE held=0",new Object[]{epoch,hash,offered});
@@ -77,31 +77,31 @@ final class FleetInvoiceHandoff {
         };
     }
 
-    private static void installGuards(SQLiteDatabase db) {
+    static void installGuards(SQLiteDatabase db,String prefix,String fenced) {
         String old=SERVICE.replace("@","OLD"),next=SERVICE.replace("@","NEW");
-        triggers(db,"fleet_snapshot","EXISTS("+old+")","EXISTS("+next+")",
+        triggers(db,prefix,fenced,"fleet_snapshot","EXISTS("+old+")","EXISTS("+next+")",
                 "OLD.data IS NOT NEW.data AND (EXISTS("+old+" EXCEPT "+next+") OR EXISTS("+next+" EXCEPT "+old+"))");
-        protect(db,"fleet_operations","@.type GLOB 'service_document_*'");
-        protect(db,"native_objects","substr(@.key,1,18)='service-documents/'");
-        protect(db,"invoice_import_drafts","1");
-        protect(db,"vehicle_archives","1");
-        protect(db,"deleted_records","@.record_type='fleet_history'");
+        protect(db,prefix,fenced,"fleet_operations","@.type GLOB 'service_document_*'");
+        protect(db,prefix,fenced,"native_objects","substr(@.key,1,18)='service-documents/'");
+        protect(db,prefix,fenced,"invoice_import_drafts","1");
+        protect(db,prefix,fenced,"vehicle_archives","1");
+        protect(db,prefix,fenced,"deleted_records","@.record_type='fleet_history'");
     }
 
-    private static void protect(SQLiteDatabase db,String table,String relevant) {
+    private static void protect(SQLiteDatabase db,String prefix,String fenced,String table,String relevant) {
         String old=relevant.replace("@","OLD"),next=relevant.replace("@","NEW");
-        triggers(db,table,old,next,old+" OR "+next);
+        triggers(db,prefix,fenced,table,old,next,old+" OR "+next);
     }
 
-    private static void triggers(SQLiteDatabase db,String table,String old,String next,String updated) {
-        trigger(db,table,"INSERT",next);
-        trigger(db,table,"UPDATE",updated);
-        trigger(db,table,"DELETE",old);
+    private static void triggers(SQLiteDatabase db,String prefix,String fenced,String table,String old,String next,String updated) {
+        trigger(db,prefix,fenced,table,"INSERT",next);
+        trigger(db,prefix,fenced,table,"UPDATE",updated);
+        trigger(db,prefix,fenced,table,"DELETE",old);
     }
 
-    private static void trigger(SQLiteDatabase db,String table,String event,String condition) {
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS fleet_invoice_hold_"+table+"_"+event+" AFTER "+event+" ON "+table+
-                " WHEN CASE WHEN "+FENCED+" THEN ("+condition+") ELSE 0 END "+
+    static void trigger(SQLiteDatabase db,String prefix,String fenced,String table,String event,String condition) {
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS "+prefix+"_"+table+"_"+event+" AFTER "+event+" ON "+table+
+                " WHEN CASE WHEN "+fenced+" THEN ("+condition+") ELSE 0 END "+
                 "BEGIN SELECT RAISE(ABORT,'fleet_invoice_handoff_held'); END");
     }
 

@@ -182,6 +182,67 @@ final class FleetCloudInvoiceChecks {
         invoice.put("invoiceNumber",number).put("rawText",invoice.getString("rawText").replace(NUMBER,number));
     }
 
+    static void workspace(NativeBusinessEngine engine,SQLiteDatabase db,String realm)throws Exception {
+        FleetCloudSourceJournal.arm(db,EPOCH,GENERATION);
+        FleetWorkspaceAuthority.initialize(db);
+        long source=FleetCloudSourceJournal.checkpoint(db,EPOCH,GENERATION);
+        JSONObject offer=new JSONObject().put("version",1).put("phase","offer").put("sourceCursor",source+1).put("journalCursor",50);
+        check(!FleetWorkspaceAuthority.hold(db,EPOCH,EPOCH,GENERATION,offer),"Workspace rejects an unverified source cursor");
+        offer.put("sourceCursor",source);
+        check(FleetWorkspaceAuthority.hold(db,EPOCH,EPOCH,GENERATION,offer),"Workspace protects the confirmed local checkpoint");
+        try {
+            db.execSQL("UPDATE fleet_snapshot SET data=json_set(data,'$.bikes[0].name','Unfenced change') WHERE id=1");
+            throw new AssertionError("A local machine edit bypassed the workspace fence");
+        } catch (RuntimeException blocked) {
+            if (!blocked.toString().contains("fleet_invoice_handoff_held")) throw blocked;
+        }
+        db.execSQL("UPDATE fleet_snapshot SET data=json_set(data,'$.bikes[0].currentKm',9999) WHERE id=1");
+        check(FleetCloudSourceJournal.checkpoint(db,EPOCH,GENERATION)>source,"The shift mileage lane is preserved");
+        JSONObject confirmation=new JSONObject(offer.toString()).put("phase","cloud");
+        FleetWorkspaceAuthority.confirm(db,EPOCH,confirmation);
+        String id="a6debfee-0213-46a1-ba7c-2733bbd72f07";
+        JSONObject bike=new JSONObject().put("id",id).put("name","ΝΕΟ 123").put("currentKm",0).put("intervalKm",1000)
+                .put("nextServiceKm",1000).put("lastServiceKm",0).put("createdAt","2026-12-03T00:00:00Z");
+        String operation="workspace:820b9ad3-f2ca-4708-ab1e-e6ad9306a456:0";
+        JSONObject change=new JSONObject().put("cursor",51).put("kind","machine").put("machineId",id).put("recordId",id)
+                .put("serviceId","").put("revision",1).put("deleted",false).put("before",JSONObject.NULL).put("data",bike).put("operationId",operation);
+        JSONObject journal=new JSONObject().put("epoch",EPOCH).put("change",change);
+        JSONObject result=engine.applyFleetWorkspaceChange(realm,journal,FleetWorkspaceAuthority.replay(db,EPOCH,confirmation));
+        check(result.getInt("status")==200&&body(result).getString("operationId").equals(operation),"Worker creation reaches the active native snapshot: "+result);
+        check(scalar(db,"SELECT count(*) FROM vehicle_registry WHERE bike_id='"+id+"'").equals("1"),"A new bike gets its local shift identity");
+        check(body(engine.applyFleetWorkspaceChange(realm,journal,FleetWorkspaceAuthority.replay(db,EPOCH,confirmation))).optBoolean("reused"),
+                "A lost reply reuses the native workspace receipt");
+
+        JSONObject target=new JSONObject(scalar(db,"SELECT data FROM fleet_snapshot WHERE id=1")).getJSONArray("bikes")
+                .getJSONObject(0).getJSONArray("history").getJSONObject(0);
+        String originalFile=target.getJSONArray("attachments").getJSONObject(0).getString("key");
+        JSONObject before=new JSONObject().put("id",SERVICE).put("type","service").put("notes",target.getString("notes"));
+        JSONObject after=new JSONObject(before.toString()).put("notes","Ενημέρωση από το Fleet Cloudflare");
+        change.put("cursor",52).put("kind","service").put("machineId",MACHINE).put("recordId",SERVICE).put("revision",2)
+                .put("before",before).put("data",after).put("operationId","workspace:81fa33f2-4c79-4464-baf0-21289276822e:0");
+        check(engine.applyFleetWorkspaceChange(realm,journal,FleetWorkspaceAuthority.replay(db,EPOCH,confirmation)).getInt("status")==200,
+                "Cloud service changes apply within the workspace transaction");
+        JSONObject stored=new JSONObject(scalar(db,"SELECT data FROM fleet_snapshot WHERE id=1")).getJSONArray("bikes")
+                .getJSONObject(0).getJSONArray("history").getJSONObject(0);
+        check(stored.getString("notes").equals(after.getString("notes"))&&stored.getJSONArray("attachments").getJSONObject(0)
+                .getString("key").equals(originalFile),"Changing a service keeps its attached invoice");
+
+        JSONObject priorMachine=new JSONObject(scalar(db,"SELECT data FROM fleet_snapshot WHERE id=1"))
+                .getJSONArray("bikes").getJSONObject(0);
+        priorMachine.remove("history");
+        JSONObject nextMachine=new JSONObject(priorMachine.toString()).put("hasMajorService",true).put("lastMajorServiceKm",1500)
+                .put("lastMajorServiceMilestoneKm",1500).put("pendingMajorServiceKm",0).put("nextMajorServiceKm",11500)
+                .put("majorServiceTargetKm",11500);
+        change.put("cursor",53).put("kind","machine").put("recordId",MACHINE).put("before",priorMachine).put("data",nextMachine)
+                .put("operationId","workspace:81fa33f2-4c79-4464-baf0-21289276822e:1");
+        check(engine.applyFleetWorkspaceChange(realm,journal,FleetWorkspaceAuthority.replay(db,EPOCH,confirmation)).getInt("status")==200&&
+                scalar(db,"SELECT json_extract(data,'$.bikes[0].nextMajorServiceKm') FROM fleet_snapshot WHERE id=1").equals("11500"),
+                "Cloud service reminders reach the active native snapshot");
+        check(FleetWorkspaceAuthority.held(db)&&scalar(db,"SELECT replay FROM fleet_cloud_workspace_authority").equals("0"),
+                "The local fence survives replay");
+        System.out.println("PASS Cloud Fleet events applied to active SQLite, original invoice retained, fenced local edits, stable shift identity and durable replay");
+    }
+
     private static JSONObject mutation(File pdf,String machine,String source,String sourceId,String targeted,String qr) throws Exception {
         String proof=String.join("\n","Προμηθευτής: "+ISSUER,"Είδος Παραστατικού Αριθμός Ημερομηνία Έκδοσης",
                 "Τιμολόγιο "+NUMBER+" 28/10/2026","Κωδικός Περιγραφή Ποσότητα Τιμή Αξία",

@@ -6,6 +6,8 @@ import { baselineReadyForQueue } from './baseline.js';
 import { findVerifiedBaselineService, verifiedBaselineDocument } from './baseline-projection.js';
 import { baselineInvoiceLinks, fiscalIdentities, invoiceNumberParts } from './invoice-identity.js';
 import { impactPdfProof } from './impact-layout.js';
+import { fleetWebWriteGrant } from './pin.js';
+import { workspaceAuthoritySql } from './workspace-authority.js';
 
 const proofId = /^[a-f0-9]{64}$/;
 const sourceKinds = ['legacy-operation','legacy-draft','service-history','client-outbox','targeted-scan'];
@@ -59,6 +61,7 @@ const BASELINE_IMPORTING = `EXISTS (SELECT 1 FROM fleet_baseline_invoice_import 
   WHERE i.id=1 AND i.epoch=? AND i.state='loading')`;
 const importAuthority=(credential,epoch,now)=>credential
   ?[credential.id,credential.hash,now,epoch]:[epoch];
+const queuedQr="qr_hash=? AND status IN ('queued','running','completed','already_confirmed')";
 const ACTIVE_TARGET = `EXISTS (SELECT 1 FROM fleet_records s JOIN fleet_records b ON b.kind='machine'
   AND b.machine_id=s.machine_id AND b.record_id=s.machine_id AND b.deleted=0
   WHERE s.kind='service' AND s.machine_id=? AND s.record_id=? AND s.deleted=0)`;
@@ -77,7 +80,8 @@ async function baselineJobProblem(env,epoch,job) {
 
 export async function stageInvoiceJobs(env,credential,epoch,input) {
   const verifyingBaseline=env.FLEET_BASELINE_TRANSFER==='1';
-  if (credential ? credential.scope!=='sync-read-write':!verifyingBaseline) throw fleetError(403,'sync_write_scope_required');
+  const web=credential?.scope==='fleet-web';
+  if (credential ? !web&&credential.scope!=='sync-read-write':!verifyingBaseline) throw fleetError(403,'sync_write_scope_required');
   if (!Array.isArray(input?.jobs) || !input.jobs.length || input.jobs.length>(verifyingBaseline?6:12)) {
     throw fleetError(400,'invalid_job_batch');
   }
@@ -118,16 +122,28 @@ export async function stageInvoiceJobs(env,credential,epoch,input) {
       status='review'; reason=job.qrValue?'qr_provider_not_verified':'original_document_missing';
     }
     const now=Date.now();
+    const grant=web?fleetWebWriteGrant+' AND '+workspaceAuthoritySql:credential?AUTHORIZED:BASELINE_IMPORTING;
+    const auth=web?[credential.sessionHash,credential.deviceHash,now,now]:importAuthority(credential,epoch,now);
     const [written,receipt]=await db.batch([
       db.prepare(`INSERT INTO fleet_invoice_jobs(operation_id,fingerprint,machine_id,service_id,qr_hash,input,status,reason,available_at,initial_import)
-        SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${credential?AUTHORIZED:BASELINE_IMPORTING}
+        SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${grant}
         AND ?=(CASE WHEN EXISTS(SELECT 1 FROM fleet_invoice_stage WHERE id=1) THEN 0 ELSE 1 END)
-        AND (?=0 OR ${ACTIVE_TARGET}) ON CONFLICT(operation_id) DO NOTHING`).bind(
+        AND (?=0 OR ${ACTIVE_TARGET})${web?" AND NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE "+queuedQr+")":""}
+        ON CONFLICT(operation_id) DO NOTHING`).bind(
         job.operationId,fingerprint,job.machineId,job.serviceId,qrHash,input,status,reason,now,manual?0:1,
-        ...importAuthority(credential,epoch,now),manual?0:1,manual?1:0,job.machineId,job.serviceId),
+        ...auth,manual?0:1,manual?1:0,job.machineId,job.serviceId,...(web?[qrHash]:[])),
       db.prepare('SELECT fingerprint,status,reason FROM fleet_invoice_jobs WHERE operation_id=?').bind(job.operationId)
     ]);
     const saved=receipt.results[0];
+    if (!saved&&web) {
+      const duplicate=await db.prepare("SELECT operation_id,machine_id,service_id,status FROM fleet_invoice_jobs WHERE "+queuedQr+
+        " ORDER BY operation_id LIMIT 1").bind(qrHash).first();
+      if (duplicate) {
+        if (duplicate.machine_id!==job.machineId||duplicate.service_id!==job.serviceId) throw fleetError(409,'invoice_attached_elsewhere');
+        receipts.push({operationId:duplicate.operation_id,status:duplicate.status,reason:'',replayed:true});
+        continue;
+      }
+    }
     if (!saved) throw fleetError(409,manual?'invoice_stage_not_verified':'invoice_stage_closed');
     if (saved.fingerprint!==fingerprint) throw fleetError(409,'invoice_operation_conflict');
     receipts.push({operationId:job.operationId,status:saved.status,reason:saved.reason,replayed:!written.meta.changes});

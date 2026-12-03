@@ -3,19 +3,20 @@ import { readVerifiedFleetFile } from './invoice-files.js';
 import { fleetError, validFleetRecordId } from './ledger.js';
 import { fleetWebSession } from './pin.js';
 import { sourceLedgerCaughtUp } from './source-ledger.js';
+import { cloudOwnsWorkspace } from './workspace-authority.js';
 
 const api='/api/fleet-web/v1';
 const PAGE=32;
-const routes=new Set(['machines','machine','history','invoices','documents','document']);
+const routes=new Set(['status','machines','machine','history','invoices','invoice-queue','documents','document']);
 
 function requiredId(value) {
   if (!validFleetRecordId(value)) throw fleetError(400,'invalid_fleet_target');
   return value;
 }
 
-const page=(rows,serialize)=>({
+const page=(rows,serialize,cursor=row=>row.record_id)=>({
   rows:rows.slice(0,PAGE).map(serialize),
-  after:rows.length>PAGE?rows[PAGE-1].record_id:null
+  after:rows.length>PAGE?cursor(rows[PAGE-1]):null
 });
 const record=row=>({id:row.record_id,revision:row.revision,data:JSON.parse(row.data)});
 const card=row=>{
@@ -36,9 +37,11 @@ export async function routeFleetWebRead(request,env,respond) {
   if (request.method!=='GET') throw fleetError(405,'method_not_allowed');
   await fleetWebSession(request,env);
   const db=env.FLEET_DB,resource=pathname.slice(api.length+1),after=p.get('after')??'';
-  if (!await baselineReadyForQueue(env)||!await sourceLedgerCaughtUp(db)) {
+  const caughtUp=await sourceLedgerCaughtUp(db),active=await cloudOwnsWorkspace(env);
+  if (!await baselineReadyForQueue(env)||!caughtUp&&!active) {
     throw fleetError(409,'fleet_data_unverified');
   }
+  if (resource==='status') return respond({canEdit:active});
   if (resource==='machines') {
     if (after) requiredId(after);
     const {results}=await db.prepare(`SELECT record_id,revision,data FROM fleet_records
@@ -56,15 +59,27 @@ export async function routeFleetWebRead(request,env,respond) {
   if (resource==='history') {
     const kind=p.get('kind');
     if (kind!=='service'&&kind!=='mileage') throw fleetError(400,'invalid_fleet_history');
-    if (after) requiredId(after);
-    const {results}=await db.prepare(`SELECT record_id,revision,data FROM fleet_records
-      WHERE kind=? AND machine_id=? AND (?='' OR record_id<?) AND deleted=0 AND EXISTS(
+    let start=['',''];
+    if (after) {
+      try {start=JSON.parse(after);} catch {throw fleetError(400,'invalid_fleet_target');}
+      if (!Array.isArray(start)||start.length!==2||typeof start[0]!=='string'||start[0].length>40)
+        throw fleetError(400,'invalid_fleet_target');
+      requiredId(start[1]);
+    }
+    const {results}=await db.prepare(`SELECT record_id,revision,data,COALESCE(json_extract(data,'$.date'),'') AS day FROM fleet_records
+      WHERE kind=? AND machine_id=? AND (?='' OR (COALESCE(json_extract(data,'$.date'),''),record_id)<(?,?)) AND deleted=0 AND EXISTS(
         SELECT 1 FROM fleet_records b WHERE b.kind='machine' AND b.machine_id=? AND b.record_id=? AND b.deleted=0)
-      ORDER BY record_id DESC LIMIT ?`).bind(kind,machine,after,after,machine,machine,PAGE+1).all();
-    return respond(page(results,record));
+      ORDER BY day DESC,record_id DESC LIMIT ?`).bind(kind,machine,after,...start,machine,machine,PAGE+1).all();
+    return respond(page(results,record,row=>JSON.stringify([row.day,row.record_id])));
   }
   const service=requiredId(p.get('serviceId'));
   if (!await db.prepare(currentService).bind(machine,service).first()) throw fleetError(404,'fleet_service_missing');
+  if (resource==='invoice-queue') {
+    const {results}=await db.prepare("SELECT status,reason,count(*) AS count FROM fleet_invoice_jobs "+
+      "WHERE machine_id=? AND service_id=? AND status IN ('queued','running','review') GROUP BY status,reason")
+      .bind(machine,service).all();
+    return respond({counts:results});
+  }
   if (resource==='invoices') {
     if (after) requiredId(after);
     const {results}=await db.prepare(`SELECT record_id,revision,data FROM fleet_records

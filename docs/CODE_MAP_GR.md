@@ -82,7 +82,7 @@
 
 ## Μετάβαση μηχανών #128
 
-Το `cloudflare-worker/hybrid-fleet/` καλύπτει το απομονωμένο journal αλλαγών και τις δοκιμαστικές συνεδρίες PIN. Το `scripts/hybrid-fleet-preflight.mjs` επαληθεύει ιδιωτικό αντίγραφο SQLite και τις αναφορές πληρότητας. Το `targeted-service-qr.js` συνδέει τη ρητή σάρωση στο υπάρχον σέρβις της ροής Direct. Ο οδηγός `HYBRID_FLEET_MIGRATION_GR.md` ορίζει τα σημεία επαλήθευσης και επαναφοράς.
+Το `cloudflare-worker/hybrid-fleet/` καλύπτει την ανεξάρτητη εφαρμογή Fleet, τις συνεδρίες PIN, το ημερολόγιο αλλαγών και την επαλήθευση της ανάληψης. Τα `FleetWorkspaceAuthority.java` και `server-runtime/fleet-cloud-workspace.js` συνδέουν το ημερολόγιο με την ενεργή SQLite του Android. Το `scripts/hybrid-fleet-preflight.mjs` επαληθεύει το ιδιωτικό αντίγραφο και τις αναφορές πληρότητας. Ο οδηγός `HYBRID_FLEET_MIGRATION_GR.md` ορίζει τα σημεία επαλήθευσης και επαναφοράς.
 
 Το `FleetCloudSourceJournal.java` καταγράφει συναλλακτικά αλλαγές στη βάση Android πριν από την απογραφή. Το `server-runtime/fleet-cloud-invoice.js` επαληθεύει την εφαρμογή αποτελεσμάτων τιμολογίων σε απομονωμένη βάση με σχήμα Direct.
 

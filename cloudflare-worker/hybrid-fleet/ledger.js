@@ -40,7 +40,7 @@ export async function sha256(value) {
 
 async function mutation(input) {
   const { operationId, kind, machineId, recordId, serviceId = '', expectedRevision, deleted, data } = input ?? {};
-  if (!validOperationId(operationId) || /^(?:baseline|invoice|source):/.test(operationId) || !Object.hasOwn(kinds, kind) ||
+  if (!validOperationId(operationId) || /^(?:baseline|invoice|source|workspace):/.test(operationId) || !Object.hasOwn(kinds, kind) ||
       !validFleetRecordId(machineId) || !validFleetRecordId(recordId) || !isInteger(expectedRevision) || expectedRevision >= Number.MAX_SAFE_INTEGER ||
       typeof deleted !== 'boolean' || (kind === 'machine' && machineId !== recordId) ||
       (kind === 'invoice' ? !validFleetRecordId(serviceId) : serviceId !== '')) throw fleetError(400,'invalid_mutation');
@@ -140,12 +140,14 @@ export async function pushMutations(db, credential, epoch, input) {
   return results;
 }
 
-export async function pullMutations(db, cursor) {
+export async function pullMutations(db, cursor,workspace=false) {
+  const journal=workspace?', j.before_data AS beforeData, j.operation_id IS NOT NULL AS workspaceChange':'';
+  const join=workspace?' LEFT JOIN fleet_workspace_journal j ON j.operation_id=m.operation_id':'';
   const [head, page] = await db.batch([
     db.prepare('SELECT COALESCE(MAX(cursor),0) AS value FROM fleet_mutations'),
-    db.prepare(`SELECT cursor,operation_id AS operationId,kind,machine_id AS machineId,
-      record_id AS recordId,service_id AS serviceId,revision,deleted,data,committed_at AS committedAt
-      FROM fleet_mutations WHERE cursor>? ORDER BY cursor LIMIT ?`).bind(cursor,PAGE_SIZE)
+    db.prepare(`SELECT m.cursor,m.operation_id AS operationId,m.kind,m.machine_id AS machineId,
+      m.record_id AS recordId,m.service_id AS serviceId,m.revision,m.deleted,m.data,m.committed_at AS committedAt${journal}
+      FROM fleet_mutations m${join} WHERE m.cursor>? ORDER BY m.cursor LIMIT ?`).bind(cursor,PAGE_SIZE)
   ]);
   const end=head.results[0].value;
   if (cursor>end) throw fleetError(409,'cursor_ahead');
@@ -154,9 +156,11 @@ export async function pullMutations(db, cursor) {
   for (const row of page.results) {
     // Include at least one valid individual record so a large document
     // cannot prevent the cursor from ever advancing.
-    size+=encoder.encode(row.data||'').byteLength+1024;
+    const {beforeData,workspaceChange,...event}=row;
+    size+=encoder.encode(row.data||'').byteLength+encoder.encode(beforeData||'').byteLength+1024;
     if (changes.length && size>MAX_BYTES) break;
-    changes.push({...row,deleted:Boolean(row.deleted),data:row.data===null?null:JSON.parse(row.data)});
+    changes.push({...event,deleted:Boolean(row.deleted),data:row.data===null?null:JSON.parse(row.data),
+      ...(workspaceChange?{before:beforeData===null?null:JSON.parse(beforeData)}:{})});
   }
   const nextCursor=changes.at(-1)?.cursor ?? cursor;
   return {changes,nextCursor,hasMore:nextCursor<end};

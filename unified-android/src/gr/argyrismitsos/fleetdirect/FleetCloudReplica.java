@@ -26,6 +26,7 @@ final class FleetCloudReplica {
     interface Pull { JSONObject page(long cursor) throws Exception; }
     interface DocumentPull { void copy(String sha256,long expectedSize,OutputStream output) throws Exception; }
     interface InvoiceWriter { JSONObject apply(JSONObject journal,File pdf) throws Exception; }
+    interface WorkspaceWriter { JSONObject apply(JSONObject journal) throws Exception; }
 
     static JSONObject sync(Context context,String epoch,Pull pull,DocumentPull documents) throws Exception {
         if (!ScopedContext.owns(context)||!epoch.matches("[a-f0-9]{32}")) throw invalidDelta();
@@ -59,6 +60,9 @@ final class FleetCloudReplica {
             db.execSQL("CREATE TABLE IF NOT EXISTS fleet_cloud_invoice_delivery(cursor INTEGER PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE,"+
                     "mutation TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applied','review')),reason TEXT NOT NULL DEFAULT '')");
             db.execSQL("CREATE INDEX IF NOT EXISTS fleet_cloud_invoice_pending ON fleet_cloud_invoice_delivery(cursor) WHERE status='pending'");
+            db.execSQL("CREATE TABLE IF NOT EXISTS fleet_cloud_workspace_delivery(cursor INTEGER PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE,"+
+                    "mutation TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applied','review')),reason TEXT NOT NULL DEFAULT '')");
+            db.execSQL("CREATE INDEX IF NOT EXISTS fleet_cloud_workspace_pending ON fleet_cloud_workspace_delivery(status,cursor)");
             db.execSQL("INSERT OR IGNORE INTO fleet_cloud_checkpoint(id,epoch,cursor) VALUES(1,?,0)",new Object[]{epoch});
             readCursor(db,epoch);
             db.setTransactionSuccessful();
@@ -80,6 +84,7 @@ final class FleetCloudReplica {
                 JSONObject change=changes.getJSONObject(i);
                 long cursor=integer(change,"cursor");
                 if (cursor<=position||cursor>next) throw invalidDelta();
+                enqueueWorkspace(db,change,cursor);
                 writeRecord(db,change);
                 enqueueInvoice(db,change,cursor);
                 position=cursor;
@@ -98,6 +103,54 @@ final class FleetCloudReplica {
                 bool(change,"deleted")||integer(change,"revision")!=1) throw invalidDelta();
         db.execSQL("INSERT INTO fleet_cloud_invoice_delivery(cursor,operation_id,mutation) VALUES(?,?,?)",
                 new Object[]{cursor,operation,change.toString()});
+    }
+
+    private static void enqueueWorkspace(SQLiteDatabase db,JSONObject change,long cursor) throws Exception {
+        String operation=change.optString("operationId");
+        if (!operation.startsWith("workspace:")) return;
+        if (!operation.matches("workspace:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}:[01]")||
+                "invoice".equals(change.getString("kind"))||bool(change,"deleted")||!change.has("before")) throw invalidDelta();
+        try (Cursor current=db.rawQuery("SELECT data FROM fleet_cloud_replica WHERE kind=? AND machine_id=? AND record_id=?",
+                new String[]{change.getString("kind"),change.getString("machineId"),change.getString("recordId")})) {
+            if (current.moveToFirst()) {
+                if (current.isNull(0)||change.optJSONObject("before")==null||
+                        !NativeMigrationCoordinator.canonical(new JSONObject(current.getString(0))).equals(
+                                NativeMigrationCoordinator.canonical(change.getJSONObject("before")))) throw invalidDelta();
+            } else if (!change.isNull("before")) throw invalidDelta();
+        }
+        db.execSQL("INSERT INTO fleet_cloud_workspace_delivery(cursor,operation_id,mutation) VALUES(?,?,?)",
+                new Object[]{cursor,operation,change.toString()});
+    }
+
+    static JSONObject deliverWorkspace(Context context,String epoch,WorkspaceWriter writer)throws Exception {
+        if (!ScopedContext.owns(context)||!epoch.matches("[a-f0-9]{32}")) throw invalidDelta();
+        File location=new File(context.getNoBackupFilesDir(),"fleet-cloud-replica-"+epoch+".sqlite");
+        try (SQLiteDatabase db=SQLiteDatabase.openDatabase(location.getPath(),null,0)) {
+            long cursor=readCursor(db,epoch);
+            JSONArray pending=new JSONArray();
+            try (Cursor rows=db.rawQuery("SELECT mutation FROM fleet_cloud_workspace_delivery WHERE status='pending' AND NOT EXISTS("+
+                    "SELECT 1 FROM fleet_cloud_workspace_delivery WHERE status='review') ORDER BY cursor LIMIT 12",null)) {
+                while (rows.moveToNext()) pending.put(new JSONObject(rows.getString(0)));
+            }
+            for (int i=0;i<pending.length();i++) {
+                JSONObject change=pending.getJSONObject(i);
+                JSONObject response=writer.apply(new JSONObject().put("epoch",epoch).put("change",change));
+                JSONObject receipt=new JSONObject(response.getString("body"));
+                boolean applied=response.getInt("status")==200&&"applied".equals(receipt.optString("status"))&&
+                        change.getString("operationId").equals(receipt.optString("operationId"));
+                String reason=receipt.optString("reason");
+                boolean review=response.getInt("status")==409&&"review".equals(receipt.optString("status"))&&reason.matches("fleet_cloud_[a-z_]{1,60}");
+                if (!applied&&!review) throw invalidDelta();
+                db.execSQL("UPDATE fleet_cloud_workspace_delivery SET status=?,reason=? WHERE cursor=? AND operation_id=? AND status='pending'",
+                        new Object[]{applied?"applied":"review",review?reason:"",integer(change,"cursor"),change.getString("operationId")});
+                if (review) break;
+            }
+            JSONObject result=new JSONObject().put("cursor",cursor);
+            try (Cursor counts=db.rawQuery("SELECT status,count(*) FROM fleet_cloud_workspace_delivery GROUP BY status",null)) {
+                while(counts.moveToNext()) result.put(counts.getString(0),counts.getInt(1));
+            }
+            return result;
+        }
     }
 
     /** Separate SQLite transactions are intentional. A lost acknowledgement
