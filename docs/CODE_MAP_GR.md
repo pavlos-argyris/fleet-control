@@ -84,7 +84,7 @@
 
 Το `cloudflare-worker/hybrid-fleet/` καλύπτει την ανεξάρτητη εφαρμογή Fleet, τις συνεδρίες PIN, το ημερολόγιο αλλαγών και την επαλήθευση της ανάληψης. Τα `FleetWorkspaceAuthority.java` και `server-runtime/fleet-cloud-workspace.js` συνδέουν το ημερολόγιο με την ενεργή SQLite του Android. Το `scripts/hybrid-fleet-preflight.mjs` επαληθεύει το ιδιωτικό αντίγραφο και τις αναφορές πληρότητας. Ο οδηγός `HYBRID_FLEET_MIGRATION_GR.md` ορίζει τα σημεία επαλήθευσης και επαναφοράς.
 
-Το `FleetCloudSourceJournal.java` καταγράφει συναλλακτικά αλλαγές στη βάση Android πριν από την απογραφή. Το `server-runtime/fleet-cloud-invoice.js` επαληθεύει την εφαρμογή αποτελεσμάτων τιμολογίων σε απομονωμένη βάση με σχήμα Direct.
+Το `FleetCloudSourceJournal.java` καταγράφει συναλλακτικά αλλαγές στη βάση Android πριν από την απογραφή. Το `server-runtime/fleet-cloud-invoice.js` εφαρμόζει τα αποτελέσματα τιμολογίων. Το `server-runtime/fleet-cloud-document.js` παραλαμβάνει τα αρχικά συνημμένα. Η δοκιμή `scripts/test-fleet-cloud-replay.mjs` ελέγχει τις συνδέσεις και τις επαναλήψεις σε απομονωμένη βάση με σχήμα Direct.
 
 Το `FleetCloudCatchUp.java` κρατά ιδιωτική παρτίδα αλλαγών και αρχεία ως την επιβεβαίωση. Τα `source-delta.js` και `source-projection.js` επαληθεύουν τις παρτίδες και την προβολή του αντίστοιχου σημείου στη χωριστή βάση D1.
 

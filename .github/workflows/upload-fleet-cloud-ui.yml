@@ -1,0 +1,57 @@
+name: Upload Fleet Cloud UI version
+on:
+  workflow_run:
+    workflows: ['Check saved source']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: fleet-cloud-ui-version-upload
+  cancel-in-progress: false
+jobs:
+  upload:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check that the tested commit requests the Fleet UI upload
+        id: request
+        env:
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          if git diff --quiet HEAD^1 HEAD -- .github/workflows/upload-fleet-cloud-ui.yml; then
+            exit 0
+          fi
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$TESTED_SHA"
+          echo 'upload=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        if: steps.request.outputs.upload == 'true'
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: cloudflare-worker/package-lock.json
+      - run: npm ci
+        if: steps.request.outputs.upload == 'true'
+        working-directory: cloudflare-worker
+      - name: Package the Fleet UI from the tested source
+        if: steps.request.outputs.upload == 'true'
+        run: node scripts/prepare-fleet-cloud-ui.mjs
+      - name: Upload an inactive version to the existing Fleet Worker
+        if: steps.request.outputs.upload == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: node scripts/upload-fleet-cloud-ui.mjs

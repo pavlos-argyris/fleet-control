@@ -791,6 +791,7 @@
       "paths": [
         "cloudflare-worker/hybrid-fleet/",
         "cloudflare-worker/src/fleet-major-tracking.js",
+        "cloudflare-worker/src/fleet-workspace-document.js",
         "cloudflare-worker/wrangler.hybrid-rehearsal.example.jsonc",
         "cloudflare-worker/wrangler.hybrid-transfer.example.jsonc",
         "scripts/prepare-fleet-cloud-ui.mjs",
@@ -798,6 +799,7 @@
         "scripts/fixtures/FleetCloud*.java.txt",
         "server-android/assets/www/fleet-cloud-setup.js",
         "server-runtime/fleet-cloud-invoice.js",
+        "server-runtime/fleet-cloud-document.js",
         "server-runtime/fleet-cloud-workspace.js",
         "unified-android/src/gr/argyrismitsos/fleetdirect/FleetWorkspaceAuthority.java",
         "unified-android/src/gr/argyrismitsos/fleetdirect/FleetCloud*.java"
@@ -806,6 +808,7 @@
         "scripts/test-hybrid-fleet-ledger.mjs",
         "scripts/test-hybrid-fleet-preflight.mjs",
         "scripts/test-hybrid-fleet-invoice-recovery.mjs",
+        "scripts/test-fleet-cloud-replay.mjs",
         "scripts/test-hybrid-fleet-baseline.mjs",
         "scripts/test-hybrid-fleet-classic.mjs",
         "scripts/test-business-runtime-native.mjs",
