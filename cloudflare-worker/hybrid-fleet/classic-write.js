@@ -2,6 +2,8 @@ import { stableReviewJson } from '../src/invoice-review-store.js';
 import { fleetCard } from '../src/snapshot-store.js';
 import { projectMachineData } from './baseline-ledger.js';
 import { fleetClassicBike, requireClassicId } from './classic-data.js';
+import { maintenanceWritesEnabled, nextServiceNoteChange, planServiceAppointment,
+  serviceAppointmentCommand } from './classic-maintenance.js';
 import {
   applyFleetEdit, applyFleetWorkspacePlan, fleetEditCommand, fleetHistoryMetrics, fleetWorkspaceEvent,
   requireFleetWorkspaceWrite, routeFleetWebWrite
@@ -11,6 +13,7 @@ import { workspaceEnabled } from './workspace-authority.js';
 
 const prefix = '/fleet-ui/api/';
 const invoicePaths = new Set(['service-documents/import-targeted-qr', 'service-documents/import-qr']);
+const appointmentPath = 'admin/service-appointments';
 const same = (value, other) => stableReviewJson(value) === stableReviewJson(other);
 const conflict = () => fleetError(409, 'fleet_record_changed');
 const invalid = () => fleetError(400, 'invalid_fleet_edit');
@@ -65,9 +68,6 @@ async function bikePlan(db, op, candidate, at) {
   if (historyChanges.length > 1 || !machine && historyChanges.length !== 1) {
     throw fleetError(409, 'fleet_classic_compound_edit');
   }
-  if (candidate.nextServiceNotes !== undefined && !same(before.nextServiceNotes || [], candidate.nextServiceNotes)) {
-    throw fleetError(409, 'fleet_classic_note_edit');
-  }
   const change = historyChanges[0];
   const metricsBase = projectMachineData({ ...before, ...op.data, id, lastServiceKm: candidate.lastServiceKm,
     currentKm: Math.max(before.currentKm || 0, candidate.lastServiceKm) });
@@ -75,6 +75,10 @@ async function bikePlan(db, op, candidate, at) {
     ? fleetHistoryMetrics(metricsBase, change.old, change.after,
       historyRows.results.filter(row => row.record_id !== change.after.id))
     : { ...metricsBase, nextServiceKm: candidate.lastServiceKm + op.data.intervalKm };
+  if (candidate.nextServiceNotes !== undefined) {
+    const service = !change?.old && change?.after.type === 'service' ? change.after : null;
+    after.nextServiceNotes = nextServiceNoteChange(before.nextServiceNotes, candidate.nextServiceNotes, service);
+  }
   if (!machine) Object.assign(after, { createdAt: at, lastCheckedAt: '' });
   if (!change && same(after, before)) return [];
   after.updatedAt = at;
@@ -84,9 +88,10 @@ async function bikePlan(db, op, candidate, at) {
   return machine ? [change.event,parent] : [parent,change.event];
 }
 
-async function saveBike(db,auth,bike) {
+async function saveBike(db,auth,bike,maintenance) {
   if (!bike || !Array.isArray(bike.history) || bike.history.length>500 || !Number.isSafeInteger(bike.lastServiceKm) ||
       bike.lastServiceKm<0 || bike.lastServiceKm>2_000_000_000) throw invalid();
+  if (bike.nextServiceNotes !== undefined && !maintenance) throw fleetError(409,'fleet_maintenance_sync_unavailable');
   const id = requireClassicId(bike.id);
   const candidate = {
     lastServiceKm: bike.lastServiceKm,
@@ -131,6 +136,34 @@ async function editHistory(db, auth, match, input) {
   return { ok: true, bike: result.bike, version: result.version };
 }
 
+async function saveAppointment(db,auth,input) {
+  const command = serviceAppointmentCommand(input);
+  const { bikeId, id } = command;
+  const key = await operationId(command);
+  const op = { operationId:key, kind:'appointment', machineId:bikeId, command };
+  await applyFleetWorkspacePlan(db,auth,op,async at => {
+    const row = await db.prepare("SELECT revision,data FROM fleet_records WHERE kind='machine' AND machine_id=? AND record_id=? AND deleted=0")
+      .bind(bikeId,bikeId).first();
+    if (!row) throw fleetError(404,'fleet_machine_missing');
+    const bike = JSON.parse(row.data), plan = planServiceAppointment(bike,command,at,key);
+    if (!plan) return [];
+    let updated = { ...bike, serviceAppointments:plan.appointments, updatedAt:plan.at };
+    const changes = [];
+    if (plan.entry) {
+      const { results } = await db.prepare("SELECT data FROM fleet_records WHERE kind IN ('mileage','service') AND machine_id=? AND deleted=0 LIMIT 500")
+        .bind(bikeId).all();
+      if (results.length >= 500) throw fleetError(409,'fleet_history_edit_limit');
+      updated = fleetHistoryMetrics(updated,null,plan.entry,results);
+      changes.push(fleetWorkspaceEvent({ kind:'service', machineId:bikeId, recordId:plan.entry.id },null,plan.entry));
+    }
+    changes.push(fleetWorkspaceEvent({ kind:'machine', machineId:bikeId, recordId:bikeId },row,updated));
+    return changes;
+  });
+  const { bike, version } = await fleetClassicBike(db,bikeId);
+  const appointment = bike.serviceAppointments.find(row => row.id === id);
+  return { bike, version, appointment, entryId:appointment?.completedEntryId || '' };
+}
+
 async function scanInvoice(request,env,respond,input) {
   if (input.sourcePhotoKey) throw fleetError(400,'fleet_classic_invoice_upload');
   const scan = { machineId: requireClassicId(input.bikeId), serviceId: requireClassicId(input.entryId), qrValue: input.value };
@@ -153,9 +186,14 @@ export async function routeFleetClassicWrite(request,env,respond) {
     await requireFleetWorkspaceWrite(request,env);
     return scanInvoice(request,env,respond,await readBody(request));
   }
-  if (path !== 'sync/bike' && !edit) return null;
+  if (path !== 'sync/bike' && path !== appointmentPath && !edit) return null;
   const auth = await requireFleetWorkspaceWrite(request,env), input = await readBody(request), db = env.FLEET_DB;
+  const maintenance = maintenanceWritesEnabled(env);
+  if (path === appointmentPath) {
+    if (!maintenance) throw fleetError(409,'fleet_maintenance_sync_unavailable');
+    return respond(await saveAppointment(db,auth,input));
+  }
   if (edit) return respond(await editHistory(db,auth,edit,input));
   if (input.mileage) return respond(await saveMileage(db,auth,input.mileage));
-  return respond(await saveBike(db,auth,input.bike));
+  return respond(await saveBike(db,auth,input.bike,maintenance));
 }

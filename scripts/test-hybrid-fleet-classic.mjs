@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { invoiceText } from './fixtures/invoice-layout.mjs';
+import { pullMutations } from '../cloudflare-worker/hybrid-fleet/ledger.js';
+import { restoreFleetWorkspaceChange } from '../server-runtime/fleet-cloud-workspace.js';
 
 const require = createRequire(new URL('../cloudflare-worker/package.json', import.meta.url));
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
@@ -30,10 +32,10 @@ const code = await build({ entryPoints:['cloudflare-worker/hybrid-fleet/worker.j
 let invoiceReads = 0;
 const runtime = new Miniflare(convertV4MiniflareOptions({
   modules:true, script:code.outputFiles[0].text, compatibilityDate:'2026-09-05',
-  d1Databases:{ FLEET_DB:'classic-ui-fixture' }, r2Buckets:['FLEET_DOCUMENTS'],
+  d1Databases:{ FLEET_DB:'classic-ui-fixture', ANDROID_DB:'classic-android-fixture' }, r2Buckets:['FLEET_DOCUMENTS'],
   bindings:{
     FLEET_REHEARSAL_ENABLED:'1', FLEET_WEB_READ_ENABLED:'1', FLEET_CLASSIC_UI:'1',
-    FLEET_WORKSPACE_SCHEMA:'1', FLEET_WORKSPACE_AUTHORITY:'1',
+    FLEET_WORKSPACE_SCHEMA:'1', FLEET_WORKSPACE_AUTHORITY:'1', FLEET_WORKSPACE_MAINTENANCE:'1',
     FLEET_INVOICE_PROCESSING:'1', FLEET_INVOICE_HOSTS:'invoice.fixture.invalid',
     FLEET_RECOVERY_CREDENTIAL_SHA256:digest(recovery), FLEET_PIN_PEPPER:'synthetic-fixture-pepper-'.repeat(3)
   },
@@ -133,6 +135,31 @@ try {
   await reply(await post(historyEdit,{...correction,cloudMachineRevision:correction.cloudMachineRevision-1}),409);
   assert.equal((await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===serviceId).km,8800);
 
+  const appointmentRoute = 'admin/service-appointments';
+  const planned = { action:'create',id:randomUUID(),bikeId,date:'2026-12-03',tasks:['Αλλαγή φίλτρου'],notes:'Συνθετικό ραντεβού' };
+  assert.equal((await request(api+appointmentRoute,{cookie,body:planned})).status,403);
+  const appointment = await reply(await post(appointmentRoute,planned),200);
+  assert.equal(appointment.appointment.status,'planned');
+  assert.equal(appointment.bike.currentKm,restored.bike.currentKm);
+  assert.equal((await reply(await post(appointmentRoute,planned),200)).version,appointment.version);
+  const planEdit = { ...planned,action:'edit',date:'2026-12-04',expectedUpdatedAt:appointment.appointment.updatedAt };
+  const rescheduled = await reply(await post(appointmentRoute,planEdit),200);
+  assert.equal(rescheduled.appointment.status,'planned');
+  assert.equal(rescheduled.appointment.date,planEdit.date);
+  const finishPlan = { ...planned,action:'complete',confirm:true,km:8830,oilChanged:false,majorService:false,
+    expectedUpdatedAt:rescheduled.appointment.updatedAt,expectedBikeUpdatedAt:rescheduled.bike.updatedAt };
+  await reply(await post(appointmentRoute,{...finishPlan,expectedBikeUpdatedAt:appointment.bike.updatedAt}),409);
+  const donePlan = await reply(await post(appointmentRoute,finishPlan),200);
+  assert.equal(donePlan.appointment.status,'completed');
+  assert.equal(donePlan.bike.history.find(entry=>entry.id===donePlan.entryId)?.appointmentId,planned.id);
+  assert.equal((await reply(await post(appointmentRoute,finishPlan),200)).entryId,donePlan.entryId);
+  assert.equal((await reply(await get(appointmentRoute),200)).bikes[0].appointments[0].completedEntryId,donePlan.entryId);
+  const otherPlan = await reply(await post(appointmentRoute,{...planned,id:randomUUID()}),200);
+  const cancelled = await reply(await post(appointmentRoute,{action:'cancel',id:otherPlan.appointment.id,bikeId,
+    expectedUpdatedAt:otherPlan.appointment.updatedAt}),200);
+  assert.equal(cancelled.appointment.status,'cancelled');
+  assert.equal(cancelled.bike.history.length,donePlan.bike.history.length);
+
   const shell = await request('/');
   assert.equal(shell.status,200);
   assert.match(shell.headers.get('Content-Security-Policy'),/connect-src 'self'/);
@@ -222,9 +249,22 @@ try {
   assert.equal(updated.km,8810);
   assert.equal(updated.attachments[0].key,complete.attachment.key);
   await page.locator('nav [data-ui-bike-tab="summary"]').click();
+  await page.locator('#nextServiceAdd').fill('Έλεγχος ιμάντα');
+  const savedNote = page.waitForResponse(response=>
+    response.url()===base+api+'sync/bike' && response.request().method()==='POST' &&
+    response.request().postDataJSON()?.bike?.nextServiceNotes?.some(note=>note.text==='Έλεγχος ιμάντα')
+  );
+  await page.locator('#nextServiceSave').click();
+  const noteReply = await savedNote;
+  assert.equal(noteReply.status(),200);
+  const plannedNote = (await noteReply.json()).bike.nextServiceNotes[0];
+  assert.equal(plannedNote.status,'pending');
+  const fresh = (await reply(await get(historyView),200)).bike;
+  await reply(await post('sync/bike',{bike:{...fresh,history:[],nextServiceNotes:[]}}),400);
   await page.locator('#detailServiceButton').click();
   await page.locator('#serviceKm').fill('8920');
   await page.locator('#serviceNotes').fill('Έλεγχος φρένων');
+  await page.locator('[data-next-note-done]').check();
   const savedService = page.waitForResponse(response=>
     response.url()===base+api+'sync/bike' && response.request().method()==='POST' &&
     response.request().postDataJSON()?.bike?.history?.some(entry=>entry.type==='service'&&entry.km===8920)
@@ -234,6 +274,10 @@ try {
   const {bike:afterService} = await (await savedService).json();
   const newService = afterService.history.find(entry=>entry.type==='service'&&entry.km===8920);
   assert.ok(newService?.id);
+  const doneNote = afterService.nextServiceNotes.find(note=>note.id===plannedNote.id);
+  assert.equal(doneNote.status,'completed');
+  assert.equal(doneNote.completedEntryId,newService.id);
+  assert.ok(newService.tasks.includes(plannedNote.text));
   await page.locator('nav [data-ui-bike-tab="history"]').click();
   await page.locator('[data-edit-history="'+newService.id+'"]').click();
   await page.locator('#historyEntryInvoiceQrValue').fill('https://invoice.fixture.invalid/two');
@@ -251,8 +295,33 @@ try {
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(jsErrors,[]);
   await context.close();
-  console.log('PASS Chromium original Fleet UI: PIN, mileage, service creation and correction, targeted QR and attachment links with Android blocked.');
+  console.log('PASS Chromium original Fleet UI: PIN, mileage, service creation and correction, reminders, targeted QR and attachment links with Android blocked.');
   }
+  const androidDb = await runtime.getD1Database('ANDROID_DB');
+  await androidDb.batch([
+    androidDb.prepare("CREATE TABLE fleet_snapshot(id INTEGER PRIMARY KEY,data TEXT,source TEXT,version INTEGER,updated_at TEXT)"),
+    androidDb.prepare("INSERT INTO fleet_snapshot VALUES(1,'{\"bikes\":[]}','android',0,'')"),
+    androidDb.prepare("CREATE TABLE vehicle_archives(bike_id TEXT PRIMARY KEY,active INTEGER)"),
+    androidDb.prepare("CREATE TABLE vehicle_registry(bike_id TEXT PRIMARY KEY,name TEXT,odometer INTEGER,status TEXT,version INTEGER,updated_at TEXT)"),
+    androidDb.prepare("CREATE TABLE idempotency_keys(id TEXT PRIMARY KEY,user_id TEXT,action TEXT,response TEXT,created_at TEXT)")
+  ]);
+  const { epoch } = await db.prepare('SELECT epoch FROM fleet_rehearsal_state').first();
+  let cursor = 0, pageResult;
+  do {
+    pageResult = await pullMutations(db,cursor,true);
+    for (const change of pageResult.changes.filter(entry=>entry.operationId.startsWith('workspace:'))) {
+      const replay = JSON.stringify({epoch,change});
+      assert.equal((await reply(await restoreFleetWorkspaceChange({DB:androidDb},replay),200)).status,'applied');
+      assert.equal((await reply(await restoreFleetWorkspaceChange({DB:androidDb},replay),200)).reused,true);
+    }
+    cursor = pageResult.nextCursor;
+  } while (pageResult.hasMore);
+  const android = JSON.parse(await androidDb.prepare('SELECT data FROM fleet_snapshot WHERE id=1').first('data')).bikes[0];
+  const cloud = (await reply(await get(historyView),200)).bike;
+  assert.deepEqual(android.serviceAppointments,cloud.serviceAppointments);
+  assert.equal(android.history.find(entry=>entry.id===donePlan.entryId).appointmentId,planned.id);
+  assert.deepEqual(android.nextServiceNotes,cloud.nextServiceNotes);
+  console.log('PASS maintenance projections: compatible Android runtime applied each appointment, service and reminder change once.');
 } finally {
   await browser?.close();
   await runtime.dispose();

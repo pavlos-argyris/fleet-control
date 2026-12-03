@@ -4,8 +4,10 @@ import { publishChanges } from '../cloudflare-worker/src/change-events.js';
 
 const actor='fleet-cloud-workspace';
 const machineFields=new Set(['name','brand','model','notes','intervalKm','currentKm','lastServiceKm','nextServiceKm','lastCheckedAt','updatedAt',
-  'hasMajorService','lastMajorServiceKm','lastMajorServiceMilestoneKm','pendingMajorServiceKm','nextMajorServiceKm','majorServiceTargetKm']);
-const historyFields=new Set(['date','km','notes','tasks','workshop','cost','oilChanged','majorService','updatedAt']);
+  'hasMajorService','lastMajorServiceKm','lastMajorServiceMilestoneKm','pendingMajorServiceKm','nextMajorServiceKm','majorServiceTargetKm',
+  'nextServiceNotes','serviceAppointments']);
+const historyFields=new Set(['date','km','notes','tasks','workshop','cost','oilChanged','majorService','updatedAt',
+  'majorServiceMilestoneKm','appointmentId']);
 const checkFields=new Set(['date','km','notes','updatedAt']);
 const same=(first,second)=>stableReviewJson(first)===stableReviewJson(second);
 const review=reason=>Response.json({status:'review',reason},{status:409});

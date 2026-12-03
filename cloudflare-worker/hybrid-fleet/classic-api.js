@@ -2,6 +2,7 @@ import { classicBikeView, fleetClassicBike, fleetClassicCards, fleetClassicInvoi
   invoiceFile, requireClassicId } from './classic-data.js';
 import { routeFleetWebRead, verifiedFleetWebRead } from './fleet-web-read.js';
 import { fleetError } from './ledger.js';
+import { fleetClassicAppointments } from './classic-maintenance.js';
 
 const prefix = '/fleet-ui/api/';
 const filePrefix = 'service-documents/';
@@ -57,10 +58,12 @@ export async function routeFleetClassicRead(request, env, respond) {
     return classicDocument(request, env, respond, path.slice(keyPrefix.length));
   }
   const db = env.FLEET_DB;
-  if (!['sync', 'sync/bike', 'snapshot', 'service-documents/target', 'admin/service-documents'].includes(path) &&
+  if (!['sync', 'sync/bike', 'snapshot', 'service-documents/target', 'admin/service-documents',
+      'admin/service-appointments'].includes(path) &&
       !path.startsWith(filePrefix + 'jobs/')) return null;
   await verifiedFleetWebRead(request, env);
   if (path === 'snapshot') return respond(await fleetClassicCards(db, null));
+  if (path === 'admin/service-appointments') return respond(await fleetClassicAppointments(db));
   if (path === 'admin/service-documents') return respond(await fleetClassicInvoiceList(db, params.get('cursor')));
   if (path === 'sync') {
     if (params.get('view') === 'qr-attention') {
