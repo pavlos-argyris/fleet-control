@@ -30,7 +30,7 @@ const direct='https://fleet-control.duckdns.org';
   const urls=[],states=[],notices=[];let failMerge=true;
   const remote=Array.from({length:29},(_,i)=>({id:'bike-'+i,name:'Fixture '+i,history:[]}));
   const context={navigator:{onLine:true},syncRunning:false,syncQueued:false,syncFlight:null,fleetLoaded:false,webToken:'fixture',pendingFleetChange:false,
-    cloudSnapshotVersion:null,minimumFleetRevision:0,bikes:[],apiBase:direct,activeBikeId:null,config:{independent:true},
+    cloudSnapshotVersion:null,minimumFleetRevision:0,bikes:[],apiBase:direct,activeBikeId:null,config:{independent:true},cloudSession:null,
     window:{FleetServiceModel:globalThis.FleetServiceModel},setTimeout,Set,localStorage:{},sessionStorage:{},
     setSyncState:(state)=>states.push(state),fleetLoading:(message,failed)=>notices.push({message,failed}),
     fetchReadWithRetry:async url=>{urls.push(url);return Response.json({version:123,bikes:remote});},
@@ -79,7 +79,7 @@ const direct='https://fleet-control.duckdns.org';
   assert.equal(opened, 1, 'the dormant non-Direct policy retains its behavior');
 }
 {
-  const context={window:{FLEET_CONFIG:{independent:true,apiBase:direct}},location:{origin:direct},SERVER_URL_KEY:'server-url',loadSetting:()=> 'https://old-cloud.invalid'};
+  const context={window:{FLEET_CONFIG:{independent:true,apiBase:direct}},location:{origin:direct},SERVER_URL_KEY:'server-url',loadSetting:()=> 'https://old-cloud.invalid',cloudSession:null};
   vm.createContext(context);
   vm.runInContext(app.slice(app.indexOf('  const config ='),app.indexOf('  const isAndroidApp =')),context);
   assert.equal(vm.runInContext('apiBase',context),direct,'Direct Fleet ignores an old saved Cloud endpoint before sending any account token');

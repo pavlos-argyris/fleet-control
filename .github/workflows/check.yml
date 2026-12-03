@@ -86,6 +86,7 @@ jobs:
         working-directory: cloudflare-worker
       - run: node scripts/test-unified-server-browser.mjs
       - run: node scripts/test-direct-offline-browser.mjs
+      - run: node scripts/test-hybrid-fleet-classic.mjs
       - run: node scripts/test-direct-unified-browser.mjs
       - run: node scripts/test-primary-transport-browser.mjs
       - run: node scripts/test-native-management-browser.mjs

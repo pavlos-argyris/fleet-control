@@ -15,6 +15,9 @@ import { acceptInvoiceHandoff, INVOICE_HANDOFF_PATH, invoiceHandoffHeld, invoice
   permittedInvoiceHandoff } from './invoice-handoff.js';
 import { routeFleetWebRead } from './fleet-web-read.js';
 import { routeFleetWorkspace } from './fleet-workspace.js';
+import { routeFleetClassicPage } from './classic-assets.js';
+import { routeFleetClassicRead } from './classic-api.js';
+import { routeFleetClassicWrite } from './classic-write.js';
 import { routeFleetWebWrite } from './fleet-web-write.js';
 import { acceptFleetWorkspaceAuthority, cloudOwnsWorkspace, fleetWorkspaceAuthority, WORKSPACE_OWNERSHIP, workspaceSchema } from './workspace-authority.js';
 
@@ -72,12 +75,18 @@ export default {
     try {
       const setup=routeFleetSetup(request,mode,initial&&initialEnrollmentConfigured(env));
       if (setup) return setup;
+      const classicPage=await routeFleetClassicPage(request,env);
+      if (classicPage) return classicPage;
       const workspace=routeFleetWorkspace(request,env);
       if (workspace) return workspace;
       const pin=await routePin(request,env,response);
       if (pin) return pin;
       const fleet=await routeFleetWebRead(request,env,response);
       if (fleet) return fleet;
+      const classic=await routeFleetClassicRead(request,env,response);
+      if (classic) return classic;
+      const classicWrite=await routeFleetClassicWrite(request,env,response);
+      if (classicWrite) return classicWrite;
       const edited=await routeFleetWebWrite(request,env,response);
       if (edited) return edited;
       const method=routes.get(url.pathname);

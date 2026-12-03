@@ -113,6 +113,7 @@ node scripts/test-hybrid-fleet-impact-layout.mjs
 node scripts/test-hybrid-fleet-invoice-reader.mjs
 node scripts/test-hybrid-fleet-reader-runtime.mjs
 node scripts/test-hybrid-fleet-baseline.mjs
+node scripts/test-hybrid-fleet-classic.mjs --worker-only
 node scripts/test-invoice-recovery-ui.mjs
 node scripts/test-invoice-recovery-d1.mjs
 node scripts/test-invoice-imports.mjs

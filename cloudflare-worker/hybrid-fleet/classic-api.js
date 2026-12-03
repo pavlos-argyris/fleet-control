@@ -1,0 +1,79 @@
+import { classicBikeView, fleetClassicBike, fleetClassicCards, fleetClassicInvoiceList, fleetClassicQueue,
+  invoiceFile, requireClassicId } from './classic-data.js';
+import { routeFleetWebRead, verifiedFleetWebRead } from './fleet-web-read.js';
+import { fleetError } from './ledger.js';
+
+const prefix = '/fleet-ui/api/';
+const filePrefix = 'service-documents/';
+const keyPrefix = filePrefix + 'service-documents/fleet-ui/';
+
+function decode(value) {
+  try { return decodeURIComponent(value); }
+  catch { throw fleetError(400, 'invalid_fleet_target'); }
+}
+
+async function targetProof(db, params) {
+  const bikeId = requireClassicId(params.get('bikeId'));
+  const entryId = requireClassicId(params.get('entryId'));
+  const row = await db.prepare(`SELECT (SELECT MAX(cursor) FROM fleet_mutations) AS version
+    FROM fleet_records s JOIN fleet_records b ON b.machine_id=s.machine_id
+    WHERE s.kind='service' AND s.machine_id=? AND s.record_id=? AND s.deleted=0
+      AND b.kind='machine' AND b.record_id=b.machine_id AND b.deleted=0`).bind(bikeId, entryId).first();
+  if (!row) throw fleetError(404, 'invoice_target_missing');
+  return { bikeId, entryId, version: row.version };
+}
+
+async function jobState(db, id) {
+  const job = await db.prepare(`SELECT j.status,j.attempts,j.machine_id,j.service_id,j.invoice_id,i.data
+    FROM fleet_invoice_jobs j LEFT JOIN fleet_records i ON i.kind='invoice' AND i.machine_id=j.machine_id
+      AND i.service_id=j.service_id AND i.record_id=j.invoice_id AND i.deleted=0
+    WHERE j.operation_id=? LIMIT 1`).bind(requireClassicId(id)).first();
+  if (!job) throw fleetError(404, 'invoice_job_missing');
+  const attachment = job.data && invoiceFile(job.machine_id, {
+    record_id: job.invoice_id, service_id: job.service_id, data: job.data
+  }, false);
+  if (attachment) return { jobId: id, status: 'completed', progress: 100, attachment, attempts: job.attempts };
+  if (job.status === 'review') return { jobId: id, status: 'error', error: 'Το τιμολόγιο χρειάζεται έλεγχο.', attempts: job.attempts };
+  return { jobId: id, status: 'processing', progress: job.status === 'running' ? 35 : 5,
+    stage: job.status === 'running' ? 'Ανάγνωση τιμολογίου' : 'Στην ουρά', attempts: job.attempts };
+}
+
+function classicDocument(request, env, respond, relativePath) {
+  // The original UI encodes each segment again when building the download URL.
+  const parts = relativePath.split('/').map(decode).map(decode);
+  if (parts.length !== 4) throw fleetError(400, 'invalid_fleet_target');
+  const [machineId, serviceId, source, id] = parts;
+  const url = new URL('/api/fleet-web/v1/document', request.url);
+  url.search = new URLSearchParams({ machineId, serviceId, source, id });
+  return routeFleetWebRead(new Request(url, { headers: request.headers }), env, respond);
+}
+
+export async function routeFleetClassicRead(request, env, respond) {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith(prefix) || env.FLEET_CLASSIC_UI !== '1' || env.FLEET_WEB_READ_ENABLED !== '1') return null;
+  if (request.method !== 'GET') return null;
+  const path = url.pathname.slice(prefix.length), params = url.searchParams;
+  if (path.startsWith(keyPrefix)) {
+    return classicDocument(request, env, respond, path.slice(keyPrefix.length));
+  }
+  const db = env.FLEET_DB;
+  if (!['sync', 'sync/bike', 'snapshot', 'service-documents/target', 'admin/service-documents'].includes(path) &&
+      !path.startsWith(filePrefix + 'jobs/')) return null;
+  await verifiedFleetWebRead(request, env);
+  if (path === 'snapshot') return respond(await fleetClassicCards(db, null));
+  if (path === 'admin/service-documents') return respond(await fleetClassicInvoiceList(db, params.get('cursor')));
+  if (path === 'sync') {
+    if (params.get('view') === 'qr-attention') {
+      const entries = await fleetClassicQueue(db);
+      const entryIds = [...new Set(entries.filter(row => row.status === 'review').map(row => row.bikeId + ':' + row.entryId))];
+      return respond({ count: entryIds.length, ...(params.get('details') === '1' ? { entryIds } : {}) });
+    }
+    return respond(await fleetClassicCards(db, params.get('sinceVersion')));
+  }
+  if (path === 'sync/bike') {
+    const view = params.get('view');
+    return respond(classicBikeView(await fleetClassicBike(db, params.get('id'), view !== 'history'), view));
+  }
+  if (path === 'service-documents/target') return respond(await targetProof(db, params));
+  return respond(await jobState(db, decode(path.slice((filePrefix + 'jobs/').length))));
+}

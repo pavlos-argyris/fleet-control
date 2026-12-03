@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { invoiceText } from './fixtures/invoice-layout.mjs';
+
+const require = createRequire(new URL('../cloudflare-worker/package.json', import.meta.url));
+const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
+const { build } = require('esbuild');
+const { chromium } = require('playwright');
+const { JSDOM } = require('jsdom');
+const base = 'https://fleet-classic.fixture.invalid';
+const recovery = 'A'.repeat(43), pin = '6289';
+const pdf = Buffer.from('%PDF-1.4\nSynthetic fixture\n%%EOF').toString('base64');
+const digest = value => createHash('sha256').update(value).digest('hex');
+const api = '/fleet-ui/api/';
+const pinApi = '/api/fleet-web/v1/';
+const assets = path.resolve('.build/fleet-cloud-ui');
+const format = { '.css':'text/css', '.js':'application/javascript', '.html':'text/html', '.png':'image/png' };
+const asset = request => {
+  const file = path.resolve(assets, '.' + new URL(request.url).pathname);
+  if (!file.startsWith(assets + path.sep) || !fs.existsSync(file)) return new Response(null, {status:404});
+  return new Response(fs.readFileSync(file), {headers:{'Content-Type':format[path.extname(file)]}});
+};
+execFileSync(process.execPath,['scripts/prepare-fleet-cloud-ui.mjs'],{stdio:'inherit'});
+const code = await build({ entryPoints:['cloudflare-worker/hybrid-fleet/worker.js'], write:false, bundle:true, format:'esm', platform:'neutral' });
+let invoiceReads = 0;
+const runtime = new Miniflare(convertV4MiniflareOptions({
+  modules:true, script:code.outputFiles[0].text, compatibilityDate:'2026-09-05',
+  d1Databases:{ FLEET_DB:'classic-ui-fixture' }, r2Buckets:['FLEET_DOCUMENTS'],
+  bindings:{
+    FLEET_REHEARSAL_ENABLED:'1', FLEET_WEB_READ_ENABLED:'1', FLEET_CLASSIC_UI:'1',
+    FLEET_WORKSPACE_SCHEMA:'1', FLEET_WORKSPACE_AUTHORITY:'1',
+    FLEET_INVOICE_PROCESSING:'1', FLEET_INVOICE_HOSTS:'invoice.fixture.invalid',
+    FLEET_RECOVERY_CREDENTIAL_SHA256:digest(recovery), FLEET_PIN_PEPPER:'synthetic-fixture-pepper-'.repeat(3)
+  },
+  serviceBindings:{
+    FLEET_CLASSIC_ASSETS:asset,
+    FLEET_INVOICE_READER:async request => {
+      assert.equal((await request.json()).qrUrl,'https://invoice.fixture.invalid/one');
+      invoiceReads++;
+      return Response.json({ rawText:invoiceText({plate:'ΑΑΑ 111',km:'8700'}), pdfBase64:pdf });
+    }
+  }
+}));
+
+const cookiesFor = response => response.headers.getSetCookie().map(value=>value.split(';')[0]).filter(value=>!value.endsWith('='));
+async function reply(response, expected) {
+  const data = await response.json();
+  assert.equal(response.status,expected,JSON.stringify(data));
+  return data;
+}
+
+let browser;
+try {
+  const db = await runtime.getD1Database('FLEET_DB');
+  for (const file of fs.readdirSync('cloudflare-worker/hybrid-fleet/migrations').sort()) {
+    const sql = fs.readFileSync('cloudflare-worker/hybrid-fleet/migrations/'+file,'utf8').replace(/^--.*$/gm,'');
+    const trigger = sql.indexOf('CREATE TRIGGER');
+    const statements = (trigger===-1?sql:sql.slice(0,trigger)).split(';').filter(statement=>statement.trim());
+    if (trigger!==-1) statements.push(sql.slice(trigger));
+    await db.batch(statements.map(statement=>db.prepare(statement)));
+  }
+  // This fixture has no Android origin. Its database models the state after
+  // the existing, separately tested authenticated authority handoff.
+  await db.prepare(`INSERT INTO fleet_workspace_authority
+    SELECT 1,epoch,'fixture-owner',0,0,0,1 FROM fleet_rehearsal_state`).run();
+  await db.prepare("INSERT INTO fleet_invoice_stage VALUES(1,'synthetic',0,1)").run();
+
+  const request = (route,{body,cookie,csrf}={}) => runtime.dispatchFetch(base+route,{
+    method:body?'POST':'GET',headers:{
+      ...(cookie?{Cookie:cookie}:{}), ...(csrf?{'X-Fleet-CSRF':csrf}:{}),
+      ...(body?{Origin:base,'Content-Type':'application/json'}:{})
+    },body:body?JSON.stringify(body):undefined
+  });
+  assert.equal((await request(api+'sync?view=cards')).status,401);
+  assert.equal((await request(api+'admin/employees')).status,404);
+  const enrolled = await request(pinApi+'enroll',{body:{pin,recoveryCredential:recovery}});
+  assert.equal(enrolled.status,200);
+  const device = cookiesFor(enrolled).join('; ');
+  const login = await request(pinApi+'login',{cookie:device,body:{pin}});
+  const cookie = [device,...cookiesFor(login)].join('; ');
+  const { csrf } = await reply(login,200);
+  const get = name => request(api+name,{cookie});
+  const post = (name,body) => request(api+name,{cookie,csrf,body});
+  const bikeId = randomUUID(), initialId = randomUUID(), serviceId = randomUUID();
+  const initial = {id:initialId,type:'service',km:8000,date:'2026-11-27',oilChanged:true,tasks:['Αρχική ένδειξη αλλαγής λαδιών']};
+  const newBike = {id:bikeId,name:'ΑΑΑ 111',intervalKm:1000,lastServiceKm:8000,cloudRevision:0,history:[initial]};
+  assert.equal((await request(api+'sync/bike',{cookie,body:{bike:newBike}})).status,403);
+  const saved = await reply(await post('sync/bike',{bike:newBike}),200);
+  assert.equal((await reply(await post('sync/bike',{bike:newBike}),200)).version,saved.version);
+  assert.equal(saved.bike.history[0].id,initialId);
+  assert.equal(saved.bike.lastServiceKm,8000);
+  const historyView = 'sync/bike?view=history&id='+bikeId;
+  const { bike } = await reply(await get(historyView),200);
+  const mileage = {id:randomUUID(),bikeId,km:8840,date:'2026-12-01'};
+  const check = await reply(await post('sync/bike',{mileage}),200);
+  assert.equal(check.entry.id,mileage.id);
+  assert.equal(check.card.currentKm,8840);
+  const service = {id:serviceId,type:'service',km:8800,date:'2026-12-02',oilChanged:true,tasks:['Αλλαγή λαδιών']};
+  await reply(await post('sync/bike',{bike:{...bike,history:[service]}}),409);
+  await reply(await post('sync/bike',{bike:{...bike,cloudRevision:check.card.cloudRevision,history:[service]}}),200);
+  const scan = {bikeId,entryId:serviceId,value:'https://invoice.fixture.invalid/one',targetedOperationId:randomUUID()};
+  const queued = await reply(await post('service-documents/import-targeted-qr',scan),200);
+  assert.ok(queued.queued);
+  assert.equal((await reply(await post('service-documents/import-targeted-qr',scan),200)).jobId,queued.jobId);
+  assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
+  const complete = await reply(await get('service-documents/jobs/'+queued.jobId),200);
+  assert.equal(complete.status,'completed');
+  const restored = await reply(await get(historyView),200);
+  assert.equal(restored.bike.history.find(entry=>entry.id===serviceId).attachments[0].key,complete.attachment.key);
+  assert.equal(restored.bike.history.find(entry=>entry.id===initialId).attachments.length,0);
+  const invoiceList = await reply(await get('admin/service-documents?paged=1'),200);
+  assert.equal(invoiceList.documents[0].entryId,serviceId);
+  assert.equal(invoiceList.documents[0].status,'confirmed');
+  const file = 'service-documents/'+complete.attachment.key.split('/').map(encodeURIComponent).join('/');
+  assert.equal((await request(api+file)).status,401);
+  const document = await get(file);
+  assert.equal(Buffer.from(await document.arrayBuffer()).toString('base64'),pdf);
+  assert.equal(invoiceReads,1);
+
+  const shell = await request('/');
+  assert.equal(shell.status,200);
+  assert.match(shell.headers.get('Content-Security-Policy'),/connect-src 'self'/);
+  const dom = new JSDOM(await shell.text(),{url:base,runScripts:'outside-only',pretendToBeVisual:true});
+  const observers=[];
+  try {
+    const w=dom.window;
+    w.fetch=(url,options={})=>runtime.dispatchFetch(new URL(url,base),{
+      ...options, headers:{...options.headers,Cookie:cookie,Origin:base}
+    });
+    w.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
+    w.TextEncoder=TextEncoder;
+    w.TextDecoder=TextDecoder;
+    w.MutationObserver=class extends w.MutationObserver {
+      constructor(callback) { super(callback); observers.push(this); }
+    };
+    for (const script of w.document.querySelectorAll('script[src]')) {
+      w.eval(await asset({url:script.src}).text());
+    }
+    for (let attempt=0;attempt<80&&!w.document.querySelector('.bike-card');attempt++)
+      await new Promise(resolve=>setTimeout(resolve,25));
+    assert.equal(w.document.querySelector('#bikeCount').textContent,'1');
+    assert.ok(w.document.querySelector('.bike-card'));
+    assert.ok(w.document.getElementById('detailServiceButton'));
+    assert.ok(w.document.getElementById('openQuickCheckButton'));
+  } finally {
+    for (const observer of observers) observer.disconnect();
+    dom.window.close();
+  }
+  console.log('PASS original Fleet DOM and Cloudflare Worker: cards, mileage, history, replay, invoice-to-service link, file and route isolation with Android blocked.');
+
+  if (!process.argv.includes('--worker-only')) {
+  browser = await chromium.launch({headless:true,executablePath:process.env.FLEET_CHROMIUM||undefined,args:['--no-sandbox']});
+  const context = await browser.newContext({viewport:{width:390,height:900},locale:'el-GR'});
+  const deviceIndex = device.indexOf('=');
+  await context.addCookies([{name:device.slice(0,deviceIndex),value:device.slice(deviceIndex+1),url:base,secure:true,httpOnly:true,sameSite:'Strict'}]);
+  const unexpected = [];
+  await context.route('**/*',async route=>{
+    const req = route.request(), url = new URL(req.url());
+    if (url.origin!==base) { unexpected.push(url.origin); return route.abort(); }
+    const response = url.pathname.startsWith('/fleet-ui/') && !url.pathname.startsWith(api)
+      ? asset({url:req.url()})
+      : await runtime.dispatchFetch(req.url(),{
+        method:req.method(), headers:await req.allHeaders(), body:req.postDataBuffer()
+      });
+    await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
+  });
+  const page = await context.newPage();
+  const jsErrors = [];
+  page.on('pageerror',error=>jsErrors.push(error.message));
+  await page.goto(base);
+  await page.locator('#unlockDialog[open]').waitFor();
+  assert(await page.locator('#cloudFleetShell').isHidden());
+  await page.locator('#unlockPin').fill(pin);
+  await page.getByRole('button',{name:'Σύνδεση',exact:true}).click();
+  await page.locator('#bikeList .bike-card').waitFor();
+  assert.equal(await page.locator('#bikeCount').textContent(),'1');
+  assert(await page.getByRole('heading',{name:'Τα μηχανάκια μου'}).isVisible());
+  await page.getByRole('button',{name:'Άνοιγμα καρτέλας ΑΑΑ 111'}).click();
+  await page.locator('#detailView').waitFor({state:'visible'});
+  assert(await page.getByRole('button',{name:'Νέο σέρβις'}).isVisible());
+  assert(await page.getByRole('button',{name:'Ενημέρωση χλμ.'}).isVisible());
+  await page.getByRole('button',{name:'Ενημέρωση χλμ.'}).click();
+  await page.locator('#quickCurrentKm').fill('8900');
+  const savedMileage = page.waitForResponse(response=>
+    response.url()===base+api+'sync/bike' && response.request().method()==='POST' &&
+    response.request().postDataJSON()?.mileage?.km===8900
+  );
+  await page.getByRole('button',{name:'Αποθήκευση ελέγχου'}).click();
+  assert.equal((await (await savedMileage).json()).card.currentKm,8900);
+  assert.equal((await reply(await get(historyView),200)).bike.currentKm,8900);
+  assert.deepEqual(unexpected,[]);
+  assert.deepEqual(jsErrors,[]);
+  await context.close();
+  console.log('PASS Chromium original Fleet UI: PIN, list, detail and mileage saved from the original form with Android blocked.');
+  }
+} finally {
+  await browser?.close();
+  await runtime.dispose();
+}
