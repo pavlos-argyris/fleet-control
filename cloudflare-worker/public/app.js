@@ -3624,7 +3624,7 @@
       cost: isService ? elements.historyEntryCost.value.trim().slice(0, 60) : "",
       oilChanged: isService && elements.historyEntryOilChanged.checked,
       majorService: isService && elements.historyEntryMajorService.checked,
-      ...(cloudSession ? { cloudRevision: entry.cloudRevision } : {}),
+      ...(Number.isSafeInteger(entry.cloudRevision) ? { cloudRevision: entry.cloudRevision } : {}),
       reason: elements.historyEntryReason.value.trim().slice(0, 500)
     };
     if(typeof confirmServiceImpact==='function'&&!await confirmServiceImpact(bike,entry,'edit',payload))return;
