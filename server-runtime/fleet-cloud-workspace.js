@@ -3,7 +3,8 @@ import { stableReviewJson } from '../cloudflare-worker/src/invoice-review-store.
 import { publishChanges } from '../cloudflare-worker/src/change-events.js';
 
 const actor='fleet-cloud-workspace';
-const machineFields=new Set(['name','brand','model','notes','intervalKm','currentKm','lastServiceKm','nextServiceKm','lastCheckedAt','updatedAt']);
+const machineFields=new Set(['name','brand','model','notes','intervalKm','currentKm','lastServiceKm','nextServiceKm','lastCheckedAt','updatedAt',
+  'hasMajorService','lastMajorServiceKm','lastMajorServiceMilestoneKm','pendingMajorServiceKm','nextMajorServiceKm','majorServiceTargetKm']);
 const historyFields=new Set(['date','km','notes','tasks','workshop','cost','oilChanged','majorService','updatedAt']);
 const checkFields=new Set(['date','km','notes','updatedAt']);
 const same=(first,second)=>stableReviewJson(first)===stableReviewJson(second);

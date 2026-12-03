@@ -226,6 +226,18 @@ final class FleetCloudInvoiceChecks {
                 .getJSONObject(0).getJSONArray("history").getJSONObject(0);
         check(stored.getString("notes").equals(after.getString("notes"))&&stored.getJSONArray("attachments").getJSONObject(0)
                 .getString("key").equals(originalFile),"Changing a service keeps its attached invoice");
+
+        JSONObject priorMachine=new JSONObject(scalar(db,"SELECT data FROM fleet_snapshot WHERE id=1"))
+                .getJSONArray("bikes").getJSONObject(0);
+        priorMachine.remove("history");
+        JSONObject nextMachine=new JSONObject(priorMachine.toString()).put("hasMajorService",true).put("lastMajorServiceKm",1500)
+                .put("lastMajorServiceMilestoneKm",1500).put("pendingMajorServiceKm",0).put("nextMajorServiceKm",11500)
+                .put("majorServiceTargetKm",11500);
+        change.put("cursor",53).put("kind","machine").put("recordId",MACHINE).put("before",priorMachine).put("data",nextMachine)
+                .put("operationId","workspace:81fa33f2-4c79-4464-baf0-21289276822e:1");
+        check(engine.applyFleetWorkspaceChange(realm,journal,FleetWorkspaceAuthority.replay(db,EPOCH,confirmation)).getInt("status")==200&&
+                scalar(db,"SELECT json_extract(data,'$.bikes[0].nextMajorServiceKm') FROM fleet_snapshot WHERE id=1").equals("11500"),
+                "Cloud service reminders reach the active native snapshot");
         check(FleetWorkspaceAuthority.held(db)&&scalar(db,"SELECT replay FROM fleet_cloud_workspace_authority").equals("0"),
                 "The local fence survives replay");
         System.out.println("PASS Cloud Fleet events applied to active SQLite, original invoice retained, fenced local edits, stable shift identity and durable replay");
