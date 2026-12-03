@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "mode": "publish",
-  "requestId": "fleet-4a3d69c1-1264-4545-8b59-7db34a39aced",
-  "sourceCommit": "67000c4d63d2cd5e8549e2c64298e359c7e1ccf6",
-  "releaseVersion": "5.67.9",
-  "requestedAt": "2026-12-03T01:53:02.332Z",
-  "reason": "Ανεξάρτητες καταχωρίσεις Fleet για το #128 και αυτόματος συγχρονισμός στην ενεργή βάση Android."
+  "requestId": "fleet-f45ffc00-3f5e-4ec8-8c2a-fbdb25f18144",
+  "sourceCommit": "35c4a200f66e869d3f6b40ef3f5710b4e20ff80e",
+  "releaseVersion": "5.67.10",
+  "requestedAt": "2026-12-03T15:38:49.643Z",
+  "reason": "Publish the original-signed Server 2.16.9 update requested for issue 128."
 }
