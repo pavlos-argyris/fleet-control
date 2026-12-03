@@ -120,7 +120,7 @@ async function login(request, env, respond) {
   return response;
 }
 
-async function session(request, env) {
+export async function fleetWebSession(request, env) {
   const device=getCookie(request,DEVICE), secret=getCookie(request,SESSION);
   if (!device || !secret) throw fleetError(401,'session_required');
   const db=env.FLEET_DB, now=Date.now(), [deviceHash,sessionHash]=await Promise.all([sha256(device),sha256(secret)]);
@@ -198,7 +198,7 @@ export async function routePin(request, env, respond) {
   if (request.method==='POST' && request.headers.get('Origin')!==url.origin) throw fleetError(403,'origin_required');
   if (url.pathname===START+'/enroll') return enroll(request,env,respond);
   if (url.pathname===START+'/login') return login(request,env,respond);
-  const auth=await session(request,env);
+  const auth=await fleetWebSession(request,env);
   if (request.method==='GET') {
     if (url.pathname!==SYNC_DEVICE) return respond({authenticated:true,expiresAt:auth.expiresAt,csrf:auth.csrf,scope:'fleet-owner'});
     const devices=await env.FLEET_DB.prepare(`SELECT id,expires_at AS expiresAt FROM fleet_sync_credentials

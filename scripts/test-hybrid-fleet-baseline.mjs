@@ -16,6 +16,7 @@ import { invoiceText } from './fixtures/invoice-layout.mjs';
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
 const {Miniflare,convertV4MiniflareOptions}=require('miniflare');
 const {build}=require('esbuild');
+const {JSDOM}=require('jsdom');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fleet-baseline-'));
 const api='/api/fleet-sync/v1', fixtureOrigin='https://fleet-baseline-fixture.invalid';
 let origin=fixtureOrigin;
@@ -266,6 +267,7 @@ async function testRegularInitialTransfer() {
   await start(true,'regular-initial-transfer',{...bindings,FLEET_INITIAL_TRANSFER_MEDIA_BYTES:'0'});
   origin=workerOrigin;
   const setup='/api/fleet-web/v1/setup-info';
+  const web='/api/fleet-web/v1';
   expect(await request(setup,{token:''}),404);
   await runtime.dispose();
   await start(true,'regular-initial-transfer',bindings);
@@ -274,6 +276,7 @@ async function testRegularInitialTransfer() {
     {protocol:1,mode:'initial-transfer',setupPath:'/fleet-cloud/setup',enrollmentAvailable:false});
   assert.equal((await runtime.dispatchFetch(fixtureOrigin+setup)).status,404);
   expect(await request(api+'/state',{token:''}),401);
+  expect(await request(web+'/machines',{token:''}),404);
   assert.equal(expect(await request(api+'/state'),200).mode,'initial-transfer');
   for (const path of ['/mutations','/invoice-jobs','/invoice-stage']) {
     assert.equal(expect(await post(path,{}),409).error,'initial_transfer_only');
@@ -359,8 +362,56 @@ async function testRegularInitialTransfer() {
   assert.equal(readJobs.length,reads,'Initial-transfer staging leaves both invoice states unchanged even when processing is configured');
 
   await runtime.dispose();
-  const handoffBindings={...armed,FLEET_INVOICE_HANDOFF_SCHEMA:'1',FLEET_PRODUCTION_INVOICE_HANDOFF:'1'};
+  const recovery='Z'.repeat(43),pin='1693',testPepper='synthetic_fleet_web_test_pepper_'.repeat(2);
+  const handoffBindings={...armed,FLEET_INVOICE_HANDOFF_SCHEMA:'1',FLEET_PRODUCTION_INVOICE_HANDOFF:'1',
+    FLEET_WEB_READ_ENABLED:'1',FLEET_RECOVERY_CREDENTIAL_SHA256:digest(recovery),FLEET_PIN_PEPPER:testPepper};
   await start(true,'regular-initial-transfer',handoffBindings);
+  const ownerRequest=(route,{cookie,body}={})=>runtime.dispatchFetch(origin+web+route,{
+    method:body?'POST':'GET',headers:{...(cookie?{Cookie:cookie}:{}),
+      ...(body?{Origin:origin,'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+  const sessionCookie=response=>response.headers.getSetCookie().map(value=>value.split(';')[0])
+    .filter(value=>!value.endsWith('=')).join('; ');
+  assert.equal((await ownerRequest('/machines')).status,401);
+  assert.equal((await request(web+'/machines')).status,401,'Sync credentials alone cannot access the PIN web routes');
+  const enroll=await ownerRequest('/enroll',{body:{pin,recoveryCredential:recovery}});
+  assert.equal(enroll.status,200);
+  let cookie=sessionCookie(enroll);
+  const login=await ownerRequest('/login',{cookie,body:{pin}});
+  assert.equal(login.status,200);
+  cookie+='; '+sessionCookie(login);
+  const ownerGet=route=>ownerRequest(route,{cookie});
+  const ownerRecords=await ownerGet('/machines');
+  assert.equal(ownerRecords.status,200);
+  assert.deepEqual((await ownerRecords.json()).rows.map(row=>[row.id,row.data.currentKm]),[[machineId,9140]]);
+  const [shell,client]=await Promise.all(['/','/fleet-cloud/fleet.js'].map(asset=>runtime.dispatchFetch(origin+asset)));
+  assert.equal(shell.status,200);
+  assert.equal(client.status,200);
+  assert.match(shell.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);
+  const dom=new JSDOM(await shell.text(),{url:origin,runScripts:'outside-only'});
+  try {
+    dom.window.fetch=(url,options)=>runtime.dispatchFetch(new URL(url,origin),{
+      ...options,headers:{...options?.headers,Cookie:cookie}});
+    const waitFor=async(selector)=>{
+      for (let attempt=0;attempt<80;attempt++) {
+        const found=dom.window.document.querySelector(selector);
+        if (found) return found;
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      assert.fail('Timed out waiting for '+selector);
+    };
+    dom.window.eval(await client.text());
+    (await waitFor('.machine')).click();
+    assert.match((await waitFor('#history article h3')).textContent,/2026-11-18/);
+    dom.window.document.getElementById('mileage').click();
+    assert.match((await waitFor('#history article h3')).textContent,/9\.?140/);
+  } finally {dom.window.close();}
+  const target=new URLSearchParams({machineId,serviceId:serviceId});
+  const history=await ownerGet('/history?'+new URLSearchParams({machineId,kind:'service'}));
+  assert.deepEqual((await history.json()).rows.map(row=>row.id),[secondServiceId].sort());
+  const file=await ownerGet('/document?'+new URLSearchParams({machineId,serviceId:secondServiceId,id:fileKey,source:'original'}));
+  assert.equal(file.status,404,'An object retained for migration is private until it is linked to the requested service');
+  assert.equal((await ownerGet('/document?'+target+'&id='+encodeURIComponent(fileKey)+'&source=original')).status,404,
+    'A former service that is absent from the working ledger cannot expose media');
   const handoffPath='/invoice-handoff';
   const {phase,...offer}=expect(await request(api+'/state'),200).invoiceHandoff;
   assert.equal(phase,'offer');
@@ -393,6 +444,16 @@ async function testRegularInitialTransfer() {
 
   const recovered=await db.prepare("SELECT data FROM fleet_records WHERE kind='invoice' AND service_id=?").bind(secondServiceId).first();
   const fiscal=JSON.parse(recovered.data);
+  const newTarget=new URLSearchParams({machineId,serviceId:secondServiceId});
+  const invoices=await ownerGet('/invoices?'+newTarget);
+  assert.equal(invoices.status,200);
+  const [cloudInvoice]= (await invoices.json()).rows;
+  assert.equal(cloudInvoice.data.invoiceNumber,fiscal.invoiceNumber);
+  assert.equal(cloudInvoice.data.qrUrl,undefined);
+  const pdf=await ownerGet('/document?'+newTarget+'&id='+encodeURIComponent(cloudInvoice.id)+'&source=invoice');
+  assert.equal(pdf.status,200);
+  assert.equal(pdf.headers.get('X-Fleet-Sha256'),fiscal.sha256);
+  assert.equal(digest(Buffer.from(await pdf.arrayBuffer())),fiscal.sha256);
   const archiveKey='service-documents/fleet-cloud/'+fiscal.sha256+'.pdf';
   const {supplier,invoiceNumber,invoiceDate,mark,netAmount,vatAmount,totalAmount,qrUrl}=fiscal;
   const receipt={supplier,invoiceNumber,invoiceDate,mark:mark??'',netAmount,vatAmount,totalAmount,qrUrl,
@@ -413,6 +474,7 @@ async function testRegularInitialTransfer() {
   assert.deepEqual(await source(),{cursor:through,state:'indexed',indexedCursor:through,rows:2,reason:''});
   await tick();
   assert.deepEqual(await ledger(through),{state:'blocked',next_row:0,reason:'source_ledger_unsupported_change'});
+  assert.equal((await ownerGet('/machines')).status,409,'An unreconciled source gap suspends the web read surface');
   assert.deepEqual(await workingRecord('machine',machineId),liveMachine);
   const shadow=api+path+'/service?'+new URLSearchParams({machineId,serviceId:secondServiceId});
   assert.deepEqual(expect(await request(shadow,{token:ro}),200).service,later.data);
