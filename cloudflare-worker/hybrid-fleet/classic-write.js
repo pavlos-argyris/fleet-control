@@ -12,6 +12,7 @@ import { fleetError, readBody, sha256 } from './ledger.js';
 import { workspaceEnabled } from './workspace-authority.js';
 import { classicInvoiceJobState } from './classic-api.js';
 import { restartFleetInvoiceJob } from './invoice-jobs.js';
+import { classicSourcePhoto, uploadClassicDocument } from './classic-upload.js';
 
 const prefix = '/fleet-ui/api/';
 const invoicePaths = new Set(['service-documents/import-targeted-qr', 'service-documents/import-qr']);
@@ -168,11 +169,11 @@ async function saveAppointment(db,auth,input) {
 }
 
 async function scanInvoice(request,env,respond,input) {
-  if (input.sourcePhotoKey) throw fleetError(400,'fleet_classic_invoice_upload');
   const scan = { machineId: requireClassicId(input.bikeId), serviceId: requireClassicId(input.entryId), qrValue: input.value };
+  const source = input.sourcePhotoKey ? await classicSourcePhoto(env.FLEET_DB,scan.machineId,scan.serviceId,input.sourcePhotoKey) : null;
   const op = { ...scan, operationId: input.targetedOperationId || await operationId(scan) };
   const url = new URL('/api/fleet-web/v1/scan', request.url);
-  const result = await routeFleetWebWrite(new Request(url, { method: 'POST', headers: request.headers, body: JSON.stringify(op) }),env,respond);
+  const result = await routeFleetWebWrite(new Request(url, { method: 'POST', headers: request.headers, body: JSON.stringify(op) }),env,respond,source);
   if (!result.ok) return result;
   const { jobs } = await result.json();
   if (!jobs?.[0]?.operationId) throw fleetError(503, 'invoice_queue_receipt_missing');
@@ -191,6 +192,10 @@ export async function routeFleetClassicWrite(request,env,respond) {
   if (request.method !== 'POST' || !workspaceEnabled(env)) return null;
   const path = url.pathname.slice(prefix.length);
   const edit = /^admin\/fleet\/([^/]+)\/history\/([^/]+)\/edit$/.exec(path);
+  if (path === 'service-documents') {
+    const auth = await requireFleetWorkspaceWrite(request,env);
+    return respond(await uploadClassicDocument(request,env,auth));
+  }
   if (invoicePaths.has(path)) {
     await requireFleetWorkspaceWrite(request,env);
     return scanInvoice(request,env,respond,await readBody(request));

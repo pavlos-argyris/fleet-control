@@ -161,7 +161,7 @@ export async function requireFleetWorkspaceWrite(request,env) {
   return auth;
 }
 
-export async function routeFleetWebWrite(request,env,respond) {
+export async function routeFleetWebWrite(request,env,respond,source) {
   const path=new URL(request.url).pathname;
   if (path!==route&&path!==scanRoute) return null;
   if (env.FLEET_WEB_READ_ENABLED!=='1'||!workspaceEnabled(env)) return respond({error:'unavailable'},404);
@@ -177,7 +177,7 @@ export async function routeFleetWebWrite(request,env,respond) {
     throw invalid();
   const epoch=await currentEpoch(env.FLEET_DB);
   return respond(await stageInvoiceJobs(env,{...auth,scope:'fleet-web'},epoch,{jobs:[{
-    operationId,machineId,serviceId,qrValue:qrValue.trim(),sourceKey:'',sourceSha256:'',
+    operationId,machineId,serviceId,qrValue:qrValue.trim(),sourceKey:source?.key || '',sourceSha256:source?.sha256 || '',
     explicitId:operationId,source:'targeted-scan',sourceId:operationId
   }]}));
 }

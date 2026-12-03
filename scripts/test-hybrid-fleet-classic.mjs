@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { invoiceText } from './fixtures/invoice-layout.mjs';
 import { pullMutations } from '../cloudflare-worker/hybrid-fleet/ledger.js';
 import { restoreFleetWorkspaceChange } from '../server-runtime/fleet-cloud-workspace.js';
+import { restoreFleetCloudDocument } from '../server-runtime/fleet-cloud-document.js';
 
 const require = createRequire(new URL('../cloudflare-worker/package.json', import.meta.url));
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
@@ -18,6 +19,9 @@ const recovery = 'A'.repeat(43), pin = '6289';
 const pdf = Buffer.from('%PDF-1.4\nSynthetic fixture\n%%EOF').toString('base64');
 const secondPdf = Buffer.from('%PDF-1.4\nSecond synthetic fixture\n%%EOF').toString('base64');
 const retryPdf = Buffer.from('%PDF-1.4\nRetry synthetic fixture\n%%EOF').toString('base64');
+const photoPdf = Buffer.from('%PDF-1.4\nSynthetic photo QR invoice\n%%EOF').toString('base64');
+const rawPdf = Buffer.from('%PDF-1.4\nSynthetic manual attachment\n%%EOF');
+const photo = Buffer.from([255,216,255,224,0,4,0,0,255,217]);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const api = '/fleet-ui/api/';
 const pinApi = '/api/fleet-web/v1/';
@@ -37,15 +41,23 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
   bindings:{
     FLEET_REHEARSAL_ENABLED:'1', FLEET_WEB_READ_ENABLED:'1', FLEET_CLASSIC_UI:'1',
     FLEET_WORKSPACE_SCHEMA:'1', FLEET_WORKSPACE_AUTHORITY:'1', FLEET_WORKSPACE_MAINTENANCE:'1',
+    FLEET_WORKSPACE_DOCUMENTS:'1', FLEET_INITIAL_TRANSFER_MEDIA_BYTES:'64000000',
     FLEET_INVOICE_PROCESSING:'1', FLEET_INVOICE_HOSTS:'invoice.fixture.invalid',
     FLEET_RECOVERY_CREDENTIAL_SHA256:digest(recovery), FLEET_PIN_PEPPER:'synthetic-fixture-pepper-'.repeat(3)
   },
   serviceBindings:{
     FLEET_CLASSIC_ASSETS:asset,
     FLEET_INVOICE_READER:async request => {
-      const {qrUrl}=await request.json();
-      assert.match(qrUrl,/^https:\/\/invoice\.fixture\.invalid\/(one|two|retry)$/);
+      const {qrUrl,sourceSha256}=await request.json();
+      assert.match(qrUrl,/^https:\/\/invoice\.fixture\.invalid\/(one|two|retry|photo)$/);
       invoiceReads++;
+      if (qrUrl.endsWith('/photo')) {
+        assert.equal(sourceSha256,digest(photo));
+        return Response.json({
+          rawText:invoiceText({plate:'ΑΑΑ 111',km:'8700',number:'ΤΔΑ0000126'}).replace('999999999999999','999999999999996'),
+          pdfBase64:photoPdf
+        });
+      }
       if (qrUrl.endsWith('/retry')) {
         if (++retryReads===1) return Response.json({ error:'synthetic_reader_needs_review' },{status:422});
         return Response.json({
@@ -101,6 +113,17 @@ try {
   const { csrf } = await reply(login,200);
   const get = name => request(api+name,{cookie});
   const post = (name,body) => request(api+name,{cookie,csrf,body});
+  const upload = async (bikeId,entryId,bytes,mime,name,token=csrf) => {
+    const form=new FormData();
+    form.append('bikeId',bikeId);
+    form.append('entryId',entryId);
+    form.append('uploadId',randomUUID());
+    form.append('file',new Blob([bytes],{type:mime}),name);
+    const formRequest=new Request(base+api+'service-documents',{method:'POST',body:form});
+    return runtime.dispatchFetch(formRequest.url,{method:'POST',headers:{
+      Cookie:cookie,Origin:base,'X-Fleet-CSRF':token,'Content-Type':formRequest.headers.get('Content-Type')
+    },body:await formRequest.arrayBuffer()});
+  };
   const bikeId = randomUUID(), initialId = randomUUID(), serviceId = randomUUID();
   const initial = {id:initialId,type:'service',km:8000,date:'2026-11-27',oilChanged:true,tasks:['Αρχική ένδειξη αλλαγής λαδιών']};
   const newBike = {id:bikeId,name:'ΑΑΑ 111',intervalKm:1000,lastServiceKm:8000,cloudRevision:0,history:[initial]};
@@ -305,6 +328,18 @@ try {
   assert.equal(afterQr.history.find(entry=>entry.id===newService.id).attachments[0].key,completed.attachment.key);
   assert.equal(afterQr.history.find(entry=>entry.id===serviceId).attachments[0].key,complete.attachment.key);
   assert.equal(invoiceReads,2);
+  await page.locator('#historyEntryInvoiceFile').setInputFiles({
+    name:'Χειροκίνητο.pdf',mimeType:'application/pdf',buffer:rawPdf
+  });
+  const submittedFile=page.waitForResponse(response=>response.url()===base+api+'service-documents'&&response.request().method()==='POST');
+  await page.locator('#historyEntrySaveButton').click();
+  await page.locator('[data-impact-confirm]').click();
+  const uploaded=await submittedFile;
+  assert.equal(uploaded.status(),200);
+  const uploadedKey=(await uploaded.json()).attachment.key;
+  const raw=await get('service-documents/'+uploadedKey.split('/').map(encodeURIComponent).join('/'));
+  assert.equal(raw.status,200);
+  assert.deepEqual(Buffer.from(await raw.arrayBuffer()),rawPdf);
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(jsErrors,[]);
   await context.close();
@@ -326,22 +361,61 @@ try {
   assert.equal(invoice.status,'completed');
   assert.equal((await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===initialId).attachments[0].key,invoice.attachment.key);
   console.log('PASS Classic Fleet retries the same verified invoice target once and preserves confirmed attachments.');
+  await reply(await upload(bikeId,mileage.id,photo,'image/jpeg','photo.jpg'),404);
+  await reply(await upload(bikeId,initialId,photo,'application/pdf','photo.pdf'),415);
+  await reply(await upload(bikeId,initialId,photo,'image/jpeg','photo.jpg','invalid'),403);
+  const originalPhoto=await reply(await upload(bikeId,initialId,photo,'image/jpeg','Πρωτότυπο.jpg'),200);
+  assert.equal((await reply(await upload(bikeId,initialId,photo,'image/jpeg','Πρωτότυπο.jpg'),200)).attachment.key,originalPhoto.attachment.key);
+  await reply(await upload(bikeId,serviceId,photo,'image/jpeg','Πρωτότυπο.jpg'),409);
+  const photoLink = {bikeId,entryId:initialId,value:'https://invoice.fixture.invalid/photo',sourcePhotoKey:originalPhoto.attachment.key};
+  await reply(await post('service-documents/import-qr',{...photoLink,entryId:serviceId}),409);
+  const photoJob=await reply(await post('service-documents/import-qr',photoLink),200);
+  assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
+  const photoInvoice=await reply(await get('service-documents/jobs/'+photoJob.jobId),200);
+  assert.equal(photoInvoice.status,'completed');
+  assert.ok(photoInvoice.attachment.sourcePhoto.key);
+  const photoDownload=await get('service-documents/'+photoInvoice.attachment.sourcePhoto.key.split('/').map(encodeURIComponent).join('/'));
+  assert.equal(photoDownload.status,200);
+  assert.deepEqual(Buffer.from(await photoDownload.arrayBuffer()),photo);
+  const photosAfter=(await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===initialId).attachments;
+  assert.equal(photosAfter.filter(file=>file.id===originalPhoto.attachment.id).length,0);
+  assert.equal(photosAfter.filter(file=>file.key===photoInvoice.attachment.key).length,1);
   const androidDb = await runtime.getD1Database('ANDROID_DB');
   await androidDb.batch([
     androidDb.prepare("CREATE TABLE fleet_snapshot(id INTEGER PRIMARY KEY,data TEXT,source TEXT,version INTEGER,updated_at TEXT)"),
     androidDb.prepare("INSERT INTO fleet_snapshot VALUES(1,'{\"bikes\":[]}','android',0,'')"),
     androidDb.prepare("CREATE TABLE vehicle_archives(bike_id TEXT PRIMARY KEY,active INTEGER)"),
     androidDb.prepare("CREATE TABLE vehicle_registry(bike_id TEXT PRIMARY KEY,name TEXT,odometer INTEGER,status TEXT,version INTEGER,updated_at TEXT)"),
-    androidDb.prepare("CREATE TABLE idempotency_keys(id TEXT PRIMARY KEY,user_id TEXT,action TEXT,response TEXT,created_at TEXT)")
+    androidDb.prepare("CREATE TABLE idempotency_keys(id TEXT PRIMARY KEY,user_id TEXT,action TEXT,response TEXT,created_at TEXT)"),
+    androidDb.prepare("CREATE TABLE native_objects(key TEXT PRIMARY KEY,sha256 TEXT,content_type TEXT)"),
+    androidDb.prepare("CREATE TABLE audit_log(id TEXT PRIMARY KEY,timestamp TEXT,user_id TEXT,user_name TEXT,role TEXT,action TEXT,object_type TEXT,object_id TEXT,old_value TEXT,new_value TEXT,reason TEXT,ip_address TEXT,device_id TEXT,admin_pin_used INTEGER)")
   ]);
   const { epoch } = await db.prepare('SELECT epoch FROM fleet_rehearsal_state').first();
   let cursor = 0, pageResult;
+  const storedDocuments=new Map();
+  const native={DB:androidDb,SERVICE_DOCS:{
+    put:async (key,file,meta)=>{
+      storedDocuments.set(key,meta);
+      await androidDb.prepare('INSERT INTO native_objects VALUES(?,?,?)').bind(key,file.sha256,file.type).run();
+    }
+  }};
   do {
     pageResult = await pullMutations(db,cursor,true);
-    for (const change of pageResult.changes.filter(entry=>entry.operationId.startsWith('workspace:'))) {
-      const replay = JSON.stringify({epoch,change});
-      assert.equal((await reply(await restoreFleetWorkspaceChange({DB:androidDb},replay),200)).status,'applied');
-      assert.equal((await reply(await restoreFleetWorkspaceChange({DB:androidDb},replay),200)).reused,true);
+    for (const change of pageResult.changes) {
+      if (change.operationId.startsWith('workspace:')) {
+        const replay = JSON.stringify({epoch,change});
+        assert.equal((await reply(await restoreFleetWorkspaceChange({DB:androidDb},replay),200)).status,'applied');
+        assert.equal((await reply(await restoreFleetWorkspaceChange({DB:androidDb},replay),200)).reused,true);
+      }
+      if (change.data?.documentOnly) {
+        const document=change.data;
+        const bytes=document.contentType==='image/jpeg'?photo:rawPdf;
+        const file={__file:true,...document,type:document.contentType,
+          slice:(start,end)=>new Blob([bytes.subarray(start,end)])};
+        const saved=await reply(await restoreFleetCloudDocument(native,epoch,change,file),200);
+        assert.equal(saved.document.entryId,change.serviceId);
+        assert.equal((await reply(await restoreFleetCloudDocument(native,epoch,change,file),200)).reused,true);
+      }
     }
     cursor = pageResult.nextCursor;
   } while (pageResult.hasMore);
@@ -350,7 +424,9 @@ try {
   assert.deepEqual(android.serviceAppointments,cloud.serviceAppointments);
   assert.equal(android.history.find(entry=>entry.id===donePlan.entryId).appointmentId,planned.id);
   assert.deepEqual(android.nextServiceNotes,cloud.nextServiceNotes);
-  console.log('PASS maintenance projections: compatible Android runtime applied each appointment, service and reminder change once.');
+  assert.equal(storedDocuments.size,process.argv.includes('--worker-only')?1:2);
+  assert.equal(android.history.find(entry=>entry.id===initialId).attachments[0].name,originalPhoto.attachment.name);
+  console.log('PASS Android replay: original attachments, appointments and reminders apply once with their original service links.');
 
   const archivedId = randomUUID(), trashId = randomUUID(), restoredId = randomUUID();
   const originalBytes = Buffer.from('%PDF-1.4\nOriginal synthetic file\n%%EOF');

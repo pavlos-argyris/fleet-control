@@ -5,6 +5,10 @@ import { fleetError, validFleetRecordId } from './ledger.js';
 const machineWhere = "kind='machine' AND machine_id=record_id AND deleted=0";
 const head = 'SELECT COALESCE(MAX(cursor),0) AS version FROM fleet_mutations';
 const visibleHistory = "kind IN ('service','mileage') AND deleted=0";
+export const classicVisibleInvoice = `(NOT COALESCE(json_extract(i.data,'$.documentOnly'),0) OR NOT EXISTS(
+  SELECT 1 FROM fleet_records c WHERE c.kind='invoice' AND c.machine_id=i.machine_id AND c.deleted=0
+    AND c.service_id=i.service_id AND json_extract(c.data,'$.sourceSha256')=json_extract(i.data,'$.sha256')
+))`;
 const byMachine = (db, sql, id) => db.prepare(sql).bind(id);
 
 export function requireClassicId(value) {
@@ -33,12 +37,14 @@ function documentKey(machineId, serviceId, source, id) {
 
 export function invoiceFile(machineId, row, preview) {
   const invoice = JSON.parse(row.data);
+  const key = documentKey(machineId, row.service_id, 'invoice', row.record_id);
+  if (invoice.documentOnly) return {id:row.record_id,key,name:invoice.name,originalName:invoice.name,
+    size:invoice.size,contentType:invoice.contentType,uploadedAt:invoice.uploadedAt,uploadId:invoice.uploadId};
   const { portalTables, sourcePhotoKey, attachmentKey, sourceSha256, ...ocr } = invoice;
   if (preview && ocr.rawText) {
     delete ocr.rawText;
     ocr.hasRawText = true;
   }
-  const key = documentKey(machineId, row.service_id, 'invoice', row.record_id);
   ocr.confirmedAt = invoice.reviewedAt;
   ocr.reviewStatus = 'confirmed';
   ocr.reviewDocumentKey = key;
@@ -81,7 +87,8 @@ export async function fleetClassicBike(db, id, preview = false) {
     byMachine(db, `SELECT record_id,revision,data FROM fleet_records WHERE ${machineWhere} AND machine_id=?`, id),
     byMachine(db, `SELECT record_id,revision,kind,data FROM fleet_records WHERE ${visibleHistory}
       AND machine_id=? ORDER BY json_extract(data,'$.date') DESC,record_id DESC LIMIT 501`, id),
-    byMachine(db, "SELECT record_id,service_id,data FROM fleet_records WHERE kind='invoice' AND deleted=0 AND machine_id=? LIMIT 5001", id),
+    byMachine(db, `SELECT i.record_id,i.service_id,i.data FROM fleet_records i WHERE i.kind='invoice' AND i.deleted=0
+      AND i.machine_id=? AND ${classicVisibleInvoice} LIMIT 5001`, id),
     byMachine(db, `SELECT d.record_id,d.start_byte,d.end_byte,d.digest,l.service_id FROM fleet_baseline_document_links l
       JOIN fleet_baseline_rows d ON d.kind='document' AND d.machine_id='' AND d.record_id=l.file_key
       JOIN fleet_records s ON s.kind='service' AND s.machine_id=l.machine_id AND s.record_id=l.service_id AND s.deleted=0
@@ -168,7 +175,8 @@ export async function fleetClassicInvoiceList(db, cursor) {
       FROM fleet_records i JOIN fleet_records b ON b.machine_id=i.machine_id AND b.kind='machine'
         AND b.record_id=b.machine_id AND b.deleted=0
       JOIN fleet_records s ON s.machine_id=i.machine_id AND s.kind='service' AND s.record_id=i.service_id AND s.deleted=0
-      WHERE i.kind='invoice' AND i.deleted=0 ORDER BY i.machine_id,i.record_id LIMIT 33 OFFSET ?`).bind(offset),
+      WHERE i.kind='invoice' AND i.deleted=0 AND ${classicVisibleInvoice}
+      ORDER BY i.machine_id,i.record_id LIMIT 33 OFFSET ?`).bind(offset),
     db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.input,
       json_extract(b.data,'$.name') AS bike_name,json_extract(s.data,'$.date') AS service_date,
       json_extract(s.data,'$.km') AS service_km FROM fleet_invoice_jobs j
@@ -183,8 +191,8 @@ export async function fleetClassicInvoiceList(db, cursor) {
   const documents = invoiceRows.results.slice(0,32).map(row => {
     const file = invoiceFile(row.machine_id,row,true);
     return { ...file, id:file.key, bikeId:row.machine_id, bikeName:row.bike_name, entryId:row.service_id,
-      serviceDate:row.service_date, serviceKm:row.service_km, status:'confirmed', invoiceData:file.ocr,
-      invoiceDate:file.ocr.invoiceDate };
+      serviceDate:row.service_date, serviceKm:row.service_km, status:file.ocr?'confirmed':'review', invoiceData:file.ocr,
+      invoiceDate:file.ocr?.invoiceDate };
   });
   for (const job of jobs.results) {
     documents.push({ id:job.operation_id, jobId:job.operation_id, bikeId:job.machine_id, bikeName:job.bike_name,

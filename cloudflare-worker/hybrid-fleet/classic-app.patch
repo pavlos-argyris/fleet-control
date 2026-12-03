@@ -1,5 +1,5 @@
 diff --git a/app.js b/app.js
-index 5d679db..25e55c7 100644
+index 5d679db..63156db 100644
 --- a/app.js
 +++ b/app.js
 @@ -1,6 +1,11 @@
@@ -210,7 +210,44 @@ index 5d679db..25e55c7 100644
      try { sessionStorage.setItem("fleet-control-return-to-fleet", "1"); } catch (error) {}
      returnToPortal(false);
    }
-@@ -4608,7 +4663,12 @@
+@@ -3039,7 +3094,8 @@
+     body.append("file", file, file.name || "invoice");
+     if(file.fleetUploadId)body.append("uploadId",file.fleetUploadId);
+     const headers = {};
+-    if (webToken) headers.Authorization = "Bearer " + webToken;
++    if (cloudSession) headers["X-Fleet-CSRF"] = webToken;
++    else if (webToken) headers.Authorization = "Bearer " + webToken;
+     const response = await fetch(apiBase + "/api/service-documents", {
+       method: "POST", headers: headers, body: body, cache: "no-store"
+     });
+@@ -3047,13 +3103,15 @@
+     if (!response.ok) throw new Error(data.error || "Η επισύναψη του τιμολογίου απέτυχε.");
+     const attachment = data.attachment || null;
+     if (!attachment) return null;
+-    if(qrValue&&String(attachment.contentType||'').startsWith('image/')){
+-      const imported=await importQrDocument(bikeId,entryId,qrValue,false,attachment.key);
++    const photo=String(attachment.contentType||'').startsWith('image/');
++    if(qrValue&&(photo||cloudSession)){
++      const imported=await importQrDocument(bikeId,entryId,qrValue,false,photo?attachment.key:"");
+       if(imported?.attachment)return imported.attachment;
+       if(imported?.queued&&imported.jobId){attachment.pendingPdfJobId=imported.jobId;updateQrProcessingLocal(bikeId,entryId,{jobId:imported.jobId,status:'processing',progress:5,stage:'Η φωτογραφία και το QR αποθηκεύτηκαν · δημιουργείται το ηλεκτρονικό PDF',qrUrl:normalizeQrUrl(qrValue)});return attachment;}
+       attachment.pendingPdfError='Η φωτογραφία αποθηκεύτηκε, αλλά το ηλεκτρονικό PDF δεν ξεκίνησε: '+(imported?.error||'Χρειάζεται επανάληψη.');
+       attachment.ocrError=attachment.pendingPdfError;updateQrProcessingLocal(bikeId,entryId,{status:'error',progress:5,stage:'Το PDF δεν ξεκίνησε',error:attachment.pendingPdfError,qrUrl:normalizeQrUrl(qrValue)});
+     }
++    if (cloudSession) return attachment;
+     if (qrValue) {
+       attachment.qrValue = qrValue;
+       attachment.qrUrl = normalizeQrUrl(qrValue);
+@@ -3095,7 +3153,7 @@
+         saveBikes(false);
+       }
+     }
+-    if (normalizedQr && !(file && options.preferFile)) {
++    if (normalizedQr && !(file && (options.preferFile || cloudSession))) {
+       const imported = await importQrDocument(bikeId, entryId, normalizedQr);
+       if (imported && imported.attachment) {
+         attachment = imported.attachment;
+@@ -4608,7 +4666,12 @@
      if(!window.FleetOperations||!window.FleetOperationsModel)return true;
      const scope=serviceStorageScope(),formWasOpen=elements.historyEntryDialog.open;let data;
      try{
@@ -224,7 +261,7 @@ index 5d679db..25e55c7 100644
      else data=await window.FleetFollowupAdapter.api('/api/admin/service-impact',{method:'POST',body:{bikeId:bike.id,entryId:entry.id,action,changes:payload}});
      if(scope!==serviceStorageScope()||formWasOpen&&!elements.historyEntryDialog.open)return false;
      if(!await window.FleetOperations.confirmImpact(data.impact,action==='delete'?'Πριν μεταφέρεις στον κάδο':'Πριν αποθηκεύσεις τις αλλαγές'))return false;
-@@ -4686,7 +4746,8 @@
+@@ -4686,7 +4749,8 @@
      }
    }
    async function queueServiceDocuments(bikeId,entryId,files,qr) {
@@ -234,7 +271,7 @@ index 5d679db..25e55c7 100644
      await window.FleetServiceStorage.put(serviceStorageScope(),'outbox',entryId,{bikeId,entryId,items,authorityGeneration:window.FleetPrimary?.generation(new URL(apiBase||location.href).origin)||''});
    }
    async function queueExistingServiceQr(bike, entry, value) {
-@@ -4860,7 +4921,7 @@
+@@ -4860,7 +4924,7 @@
      localDiagnostics:async()=>({outbox:(await window.FleetServiceStorage?.list(serviceStorageScope(),'outbox')||[]).length,failedSaves:Array.from(backgroundHistorySaves.values()).filter(j=>j.status==='error').length}),
      saveWorkbook:async(blob,name)=>{if(window.AndroidFleet?.exportHistoryExcel){window.AndroidFleet.exportHistoryExcel(await blobToBase64(blob),name);return;}const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),60000);},
      saveDiagnosticReport:report=>{if(window.AndroidFleet?.exportDiagnosticReport)window.AndroidFleet.exportDiagnosticReport(JSON.stringify(report));else{const u=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=u;a.download='Fleet_Diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),60000);}},
@@ -243,7 +280,7 @@ index 5d679db..25e55c7 100644
      applyBike:bike=>{mergeBackgroundBike(bike);saveBikes();renderHome();if(activeBikeId===bike.id)renderDetail();},
      edit:(bikeId,entryId,purpose)=>withBikeRecord(bikeId,()=>{openDetail(bikeId);openHistoryEntryDialog(entryId);if(purpose==='invoice'){elements.historyEntryReason.value='Προσθήκη τιμολογίου σε υπάρχον service';elements.historyEntryInvoiceQrValue.focus();elements.historyEntryInvoiceQrValue.scrollIntoView({block:'nearest'});}}),
      review:record=>withBikeRecord(record.bikeId,()=>{openDetail(record.bikeId);return reviewStoredServiceDocument(record.entryId,record.key);}),
-@@ -5188,7 +5249,7 @@
+@@ -5188,7 +5252,7 @@
      elements.installButton.classList.add("is-hidden");
    }
 
