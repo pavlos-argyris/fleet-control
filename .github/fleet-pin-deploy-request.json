@@ -2,5 +2,9 @@
   "schemaVersion": 1,
   "pullRequest": 142,
   "mergedCommit": "37dc01281c3adf44d2a0de91f755a2bea00b1fb4",
-  "deploymentRequest": "pin-only-2026-12-09"
+  "deploymentRequest": "pin-only-2026-12-09",
+  "status": "completed",
+  "workerVersion": "ee531755-757f-4d81-848a-06d23781c8b0",
+  "d1Migration": "0017_web_pin_sessions.sql",
+  "d1RecoveryBookmark": "00000037-00000094-0000513b-264fbd5041119f04e46fd4d6b821d036"
 }
