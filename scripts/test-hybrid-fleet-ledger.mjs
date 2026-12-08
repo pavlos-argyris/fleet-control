@@ -148,7 +148,7 @@ try {
   const getSession=cookie=>call(web+'/session',{headers:{Cookie:cookie},token:null});
   const findCookie=(response,name)=>{
     const value=response.cookies.find(cookie=>cookie.startsWith(name+'='));
-    assert.match(value,/; Path=\\/; Secure; HttpOnly; SameSite=Strict$/);
+    assert.match(value,/; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
     return value.split(';')[0];
   };
   expect(await webPost('login',{pin:'5812'}),401);
@@ -181,10 +181,10 @@ try {
   // Owner recovery rotates the generation and revokes all previously issued Web sessions.
   expect(await webPost('enroll',{pin:'4321',recoveryCredential:recovery,recover:true}),200);
   expect(await getSession(secondCookies),401);
-  const wrongAttempts=await Promise.all(Array.from({length:5},()=>webPost('login',{pin:'0001'})));
+  const wrongAttempts=await Promise.all(Array.from({length:10},()=>webPost('login',{pin:'0001'})));
   for (const response of wrongAttempts) expect(response,401);
   expect(await webPost('login',{pin:'4321'}),429);
-  assert.equal((await db.prepare("SELECT attempts FROM fleet_pin_windows WHERE bucket='global'").first()).attempts,5);
+  assert.equal((await db.prepare("SELECT attempts FROM fleet_pin_windows WHERE bucket='global'").first()).attempts,10);
   const newPinHash=(await db.prepare('SELECT pin_hash FROM fleet_pin_owner').first()).pin_hash;
   assert.match(newPinHash,/^[a-f0-9]{64}$/);
   assert.notEqual(newPinHash,await sha256('4321'));
