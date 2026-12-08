@@ -13,8 +13,7 @@ const page='<!doctype html><html lang="el"><head><meta charset="utf-8">' +
   '<form id="login" hidden><label>PIN <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required></label> <button>Σύνδεση</button></form>' +
   '<section id="owner" hidden><form id="pair" hidden><p>Επιβεβαίωσε ότι ο κωδικός που εμφανίζεται στις ρυθμίσεις του Server είναι <strong id="code"></strong>.</p>' +
   '<label><input name="verified" type="checkbox" required> Ο κωδικός συμφωνεί</label> <button>Έγκριση Server</button></form>' +
-  '<div id="devices"></div><button type="button" id="revoke-trust">Αφαίρεση εμπιστοσύνης από αυτόν τον browser</button>' +
-  ' <button type="button" id="logout">Αποσύνδεση</button><form id="change"><h2>Αλλαγή PIN</h2>' +
+  '<div id="devices"></div><button type="button" id="logout">Αποσύνδεση</button><form id="change"><h2>Αλλαγή PIN</h2>' +
   '<label>Τρέχον PIN <input name="currentPin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required></label> ' +
   '<label>Νέο PIN <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required></label> ' +
   '<label>Επιβεβαίωση <input name="confirmation" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required></label> ' +
@@ -38,7 +37,7 @@ function setupScript() {
     const value=await result.json();
     if (!result.ok) {
       const messages={invalid_pin:'Το PIN δεν είναι σωστό.',pin_temporarily_blocked:'Η σύνδεση είναι προσωρινά αποκλεισμένη.',
-        sync_device_approval_conflict:'Η έγκριση δεν συμφωνεί με την τρέχουσα συσκευή.',trusted_device_required:'Απαιτείται έμπιστη συσκευή.'};
+        sync_device_approval_conflict:'Η έγκριση δεν συμφωνεί με την τρέχουσα συσκευή.'};
       throw new Error(messages[value.error]||'Η ενέργεια δεν επιβεβαιώθηκε.');
     }
     return value;
@@ -89,7 +88,7 @@ function setupScript() {
     recoveryCredential='';
     byId('initial').hidden=true;
     byId('login').hidden=false;
-    display('Το PIN αποθηκεύτηκε. Συνδέσου για την έγκριση της συσκευής.');
+    display('Το PIN αποθηκεύτηκε. Συνδέσου για να συνεχίσεις.');
   });
   submit('login',async ({pin})=>authorized(await apiCall('/login',{pin})));
   submit('pair',async ()=>{
@@ -106,15 +105,13 @@ function setupScript() {
     csrf='';
     display('Το PIN άλλαξε. Συνδέσου με το νέο PIN.');
   });
-  for (const id of ['logout','revoke-trust']) byId(id).onclick=async()=>{
-    const revoke=id==='revoke-trust';
-    if (revoke&&!window.confirm('Αφαίρεση εμπιστοσύνης από αυτόν τον browser;')) return;
+  byId('logout').onclick=async()=>{
     try {
-      await apiCall(revoke?'/revoke-device':'/logout',{});
+      await apiCall('/logout',{});
       byId('owner').hidden=true;
-      byId('login').hidden=revoke;
+      byId('login').hidden=false;
       csrf='';
-      display(revoke?'Η εμπιστοσύνη αφαιρέθηκε.':'Η συνεδρία τερματίστηκε.');
+      display('Η συνεδρία τερματίστηκε.');
     } catch (error) { display(error.message); }
   };
   apiCall('/session').then(authorized).catch(()=>{

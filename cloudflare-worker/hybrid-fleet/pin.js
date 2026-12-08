@@ -1,7 +1,6 @@
 import { fleetError, readBody, sha256 } from './ledger.js';
 
 const SESSION_SECONDS=8*60*60;
-const DEVICE_SECONDS=90*24*60*60;
 const DEVICE='__Host-fleetDevice';
 const SESSION='__Host-fleetSession';
 const START='/api/fleet-web/v1';
@@ -10,7 +9,7 @@ const PIN=/^\d{4}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const routes=new Map([
   [START+'/enroll','POST'],[START+'/login','POST'],[START+'/session','GET'],
-  [START+'/logout','POST'],[START+'/revoke-device','POST'],[START+'/change-pin','POST'],
+  [START+'/logout','POST'],[START+'/change-pin','POST'],
   [START+'/sync-device','GET']
 ]);
 const SYNC_DEVICE=START+'/sync-device';
@@ -54,83 +53,75 @@ async function enroll(request, env, respond) {
   if (typeof pin!=='string'||!PIN.test(pin)||typeof recover!=='boolean') throw fleetError(400,'invalid_pin');
   const db=env.FLEET_DB;
   const old=await db.prepare('SELECT pin_hash,generation FROM fleet_pin_owner WHERE id=1').first();
-  const secret=token(), hash=await sha256(secret), generation=old&&!recover?old.generation:crypto.randomUUID();
-  const now=Date.now(), pinHash=await mac(env,'pin',generation+':'+pin);
+  const generation=old&&!recover?old.generation:crypto.randomUUID();
+  const pinHash=await mac(env,'pin',generation+':'+pin);
   if (old && !recover && !same(old.pin_hash,pinHash)) throw fleetError(401,'invalid_pin');
   const statements=[];
   if (recover) {
-    // Only an explicit owner recovery rotates the generation and revokes all devices.
+    // Owner recovery rotates the generation and invalidates every existing Web session.
     statements.push(
-      db.prepare("INSERT INTO fleet_pin_owner(id,pin_hash,generation) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET pin_hash=excluded.pin_hash,generation=excluded.generation").bind(pinHash,generation),
+      db.prepare("INSERT INTO fleet_pin_owner(id,pin_hash,generation) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET pin_hash=excluded.pin_hash,generation=excluded.generation,pin_change_id=NULL").bind(pinHash,generation),
       db.prepare('DELETE FROM fleet_web_sessions'),
-      db.prepare('DELETE FROM fleet_trusted_devices'),
       db.prepare('DELETE FROM fleet_pin_windows')
     );
   } else if (!old) {
     statements.push(db.prepare('INSERT INTO fleet_pin_owner(id,pin_hash,generation) VALUES(1,?,?) ON CONFLICT(id) DO NOTHING').bind(pinHash,generation));
   }
-  statements.push(db.prepare(`INSERT INTO fleet_trusted_devices(device_hash,owner_generation,expires_at)
-    SELECT ?,generation,? FROM fleet_pin_owner WHERE id=1 AND generation=? AND pin_hash=?`)
-    .bind(hash,now+DEVICE_SECONDS*1000,generation,pinHash));
-  const results=await db.batch(statements);
-  if (!results.at(-1).meta.changes) throw fleetError(409,'owner_generation_changed');
+  if (statements.length) await db.batch(statements);
+  const saved=await db.prepare('SELECT pin_hash,generation FROM fleet_pin_owner WHERE id=1').first();
+  if (!saved||saved.generation!==generation||!same(saved.pin_hash,pinHash)) throw fleetError(409,'owner_generation_changed');
   const response=respond({enrolled:true});
-  response.headers.append('Set-Cookie',cookie(DEVICE,secret,DEVICE_SECONDS));
+  // Remove the obsolete trusted-browser cookie from browsers that used the previous flow.
+  response.headers.append('Set-Cookie',cookie(DEVICE,'',0));
   response.headers.append('Set-Cookie',cookie(SESSION,'',0));
   return response;
 }
 
-async function claimAttempt(db, period, device, ip) {
-  const result=await db.prepare(`WITH windows(bucket,cap) AS (VALUES (?,5),(?,10),('global',30))
+async function claimAttempt(db, period, ip) {
+  const result=await db.prepare(`WITH windows(bucket,cap) AS (VALUES (?,10),('global',30))
     INSERT INTO fleet_pin_windows(bucket,period,attempts)
     SELECT window.bucket,?,1 FROM windows AS window
     WHERE NOT EXISTS (SELECT 1 FROM fleet_pin_windows AS p JOIN windows AS w ON p.bucket=w.bucket
       WHERE p.period=? AND p.attempts>=w.cap)
     ON CONFLICT(bucket) DO UPDATE SET attempts=CASE WHEN period=excluded.period THEN attempts+1 ELSE 1 END,
-      period=excluded.period`).bind('device:'+device,'ip:'+ip,period,period).run();
-  return result.meta.changes===3;
+      period=excluded.period`).bind('ip:'+ip,period,period).run();
+  return result.meta.changes===2;
 }
 
 async function login(request, env, respond) {
-  const device=getCookie(request,DEVICE);
-  if (!device) throw fleetError(401,'trusted_device_required');
-  const db=env.FLEET_DB, now=Date.now(), deviceHash=await sha256(device);
-  const owner=await db.prepare(`SELECT p.pin_hash,p.generation FROM fleet_pin_owner p
-    JOIN fleet_trusted_devices d ON d.owner_generation=p.generation
-    WHERE d.device_hash=? AND d.revoked_at IS NULL AND d.expires_at>?`).bind(deviceHash,now).first();
-  if (!owner) throw fleetError(401,'trusted_device_required');
+  const db=env.FLEET_DB, now=Date.now();
+  const owner=await db.prepare('SELECT pin_hash,generation FROM fleet_pin_owner WHERE id=1').first();
+  if (!owner) throw fleetError(401,'invalid_pin');
   const {pin}=await readBody(request)||{};
   const period=Math.floor(now/(15*60*1000));
   const ip=await mac(env,'ip',request.headers.get('CF-Connecting-IP')||'unknown');
-  if (!await claimAttempt(db,period,deviceHash,ip)) throw fleetError(429,'pin_temporarily_blocked');
+  if (!await claimAttempt(db,period,ip)) throw fleetError(429,'pin_temporarily_blocked');
   if (typeof pin!=='string'||!PIN.test(pin) || !same(owner.pin_hash,await mac(env,'pin',owner.generation+':'+pin))) {
     throw fleetError(401,'invalid_pin');
   }
   const secret=token(), sessionHash=await sha256(secret);
   const results=await db.batch([
-    db.prepare('DELETE FROM fleet_web_sessions WHERE device_hash=? AND expires_at<=?').bind(deviceHash,now),
-    db.prepare(`INSERT INTO fleet_web_sessions(session_hash,device_hash,expires_at)
-      SELECT ?,d.device_hash,? FROM fleet_trusted_devices d JOIN fleet_pin_owner p ON p.generation=d.owner_generation
-      WHERE d.device_hash=? AND d.expires_at>? AND d.revoked_at IS NULL AND p.generation=?`)
-      .bind(sessionHash,now+SESSION_SECONDS*1000,deviceHash,now,owner.generation)
+    db.prepare('DELETE FROM fleet_web_sessions WHERE expires_at<=?').bind(now),
+    db.prepare(`INSERT INTO fleet_web_sessions(session_hash,owner_generation,expires_at)
+      SELECT ?,generation,? FROM fleet_pin_owner WHERE id=1 AND generation=? AND pin_hash=?`)
+      .bind(sessionHash,now+SESSION_SECONDS*1000,owner.generation,owner.pin_hash)
   ]);
-  if (!results[1].meta.changes) throw fleetError(401,'trusted_device_required');
+  if (!results[1].meta.changes) throw fleetError(409,'owner_generation_changed');
   const response=respond({authenticated:true,csrf:await mac(env,'csrf',secret)});
+  response.headers.append('Set-Cookie',cookie(DEVICE,'',0));
   response.headers.append('Set-Cookie',cookie(SESSION,secret,SESSION_SECONDS));
   return response;
 }
 
 export async function fleetWebSession(request, env) {
-  const device=getCookie(request,DEVICE), secret=getCookie(request,SESSION);
-  if (!device || !secret) throw fleetError(401,'session_required');
-  const db=env.FLEET_DB, now=Date.now(), [deviceHash,sessionHash]=await Promise.all([sha256(device),sha256(secret)]);
+  const secret=getCookie(request,SESSION);
+  if (!secret) throw fleetError(401,'session_required');
+  const db=env.FLEET_DB, now=Date.now(), sessionHash=await sha256(secret);
   const found=await db.prepare(`SELECT s.expires_at FROM fleet_web_sessions s
-    JOIN fleet_trusted_devices d ON d.device_hash=s.device_hash
-    JOIN fleet_pin_owner p ON p.generation=d.owner_generation
-    WHERE s.session_hash=? AND d.device_hash=? AND s.expires_at>? AND d.expires_at>? AND d.revoked_at IS NULL`)
-    .bind(sessionHash,deviceHash,now,now).first();
+    JOIN fleet_pin_owner p ON p.generation=s.owner_generation
+    WHERE s.session_hash=? AND s.expires_at>?`).bind(sessionHash,now).first();
   if (!found) throw fleetError(401,'session_required');
-  return {deviceHash,sessionHash,expiresAt:found.expires_at,csrf:await mac(env,'csrf',secret)};
+  return {sessionHash,expiresAt:found.expires_at,csrf:await mac(env,'csrf',secret)};
 }
 
 export async function fleetWebWriteSession(request,env) {
@@ -141,9 +132,8 @@ export async function fleetWebWriteSession(request,env) {
 }
 
 export const fleetWebWriteGrant=`EXISTS(SELECT 1 FROM fleet_web_sessions s
-  JOIN fleet_trusted_devices d ON d.device_hash=s.device_hash
-  JOIN fleet_pin_owner p ON p.generation=d.owner_generation
-  WHERE s.session_hash=? AND d.device_hash=? AND s.expires_at>? AND d.expires_at>? AND d.revoked_at IS NULL)`;
+  JOIN fleet_pin_owner p ON p.generation=s.owner_generation
+  WHERE s.session_hash=? AND s.expires_at>?)`;
 
 async function changePin(request,env,auth,respond) {
   const {currentPin,pin,confirmation}=await readBody(request)||{};
@@ -152,15 +142,15 @@ async function changePin(request,env,auth,respond) {
   }
   const db=env.FLEET_DB,now=Date.now();
   const ip=await mac(env,'ip',request.headers.get('CF-Connecting-IP')||'unknown');
-  if (!await claimAttempt(db,Math.floor(now/(15*60*1000)),auth.deviceHash,ip)) throw fleetError(429,'pin_temporarily_blocked');
+  if (!await claimAttempt(db,Math.floor(now/(15*60*1000)),ip)) throw fleetError(429,'pin_temporarily_blocked');
   const owner=await db.prepare('SELECT pin_hash,generation FROM fleet_pin_owner WHERE id=1').first();
   if (!owner || !same(owner.pin_hash,await mac(env,'pin',owner.generation+':'+currentPin))) throw fleetError(401,'invalid_pin');
   const next=await mac(env,'pin',owner.generation+':'+pin);
   const changeId=crypto.randomUUID();
   const [saved]=await db.batch([
     db.prepare(`UPDATE fleet_pin_owner SET pin_hash=?,pin_change_id=? WHERE id=1 AND generation=? AND pin_hash=?
-      AND EXISTS (SELECT 1 FROM fleet_web_sessions WHERE session_hash=? AND expires_at>?)`)
-      .bind(next,changeId,owner.generation,owner.pin_hash,auth.sessionHash,now),
+      AND EXISTS (SELECT 1 FROM fleet_web_sessions WHERE session_hash=? AND owner_generation=? AND expires_at>?)`)
+      .bind(next,changeId,owner.generation,owner.pin_hash,auth.sessionHash,owner.generation,now),
     db.prepare('DELETE FROM fleet_web_sessions WHERE EXISTS (SELECT 1 FROM fleet_pin_owner WHERE id=1 AND pin_change_id=?)').bind(changeId)
   ]);
   if (!saved.meta.changes) throw fleetError(409,'owner_generation_changed');
@@ -220,18 +210,8 @@ export async function routePin(request, env, respond) {
   if (!same(request.headers.get('X-Fleet-CSRF'),auth.csrf)) throw fleetError(403,'csrf_required');
   if (url.pathname===START+'/change-pin') return changePin(request,env,auth,respond);
   if (url.pathname===SYNC_DEVICE) return manageSyncDevice(request,env,auth,respond);
-  const db=env.FLEET_DB;
-  const revoke=url.pathname.endsWith('/revoke-device');
-  if (revoke) {
-    await db.batch([
-      db.prepare('UPDATE fleet_trusted_devices SET revoked_at=? WHERE device_hash=? AND revoked_at IS NULL').bind(Date.now(),auth.deviceHash),
-      db.prepare('DELETE FROM fleet_web_sessions WHERE device_hash=?').bind(auth.deviceHash)
-    ]);
-  } else {
-    await db.prepare('DELETE FROM fleet_web_sessions WHERE session_hash=?').bind(auth.sessionHash).run();
-  }
+  await env.FLEET_DB.prepare('DELETE FROM fleet_web_sessions WHERE session_hash=?').bind(auth.sessionHash).run();
   const response=respond({authenticated:false});
   response.headers.append('Set-Cookie',cookie(SESSION,'',0));
-  if (revoke) response.headers.append('Set-Cookie',cookie(DEVICE,'',0));
   return response;
 }

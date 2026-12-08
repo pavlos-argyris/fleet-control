@@ -55,7 +55,7 @@ async function reserveDocument(db,auth,machine,service,sha,size,limit) {
     db.prepare(`INSERT INTO fleet_initial_media(sha256,size) SELECT ?,?
       WHERE ${target} AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
       AND (SELECT bytes FROM fleet_initial_media_usage WHERE id=1)<=?-?
-      ON CONFLICT(sha256) DO NOTHING`).bind(sha,size,machine,service,auth.sessionHash,auth.deviceHash,now,now,limit,size),
+      ON CONFLICT(sha256) DO NOTHING`).bind(sha,size,machine,service,auth.sessionHash,now,limit,size),
     db.prepare('SELECT size FROM fleet_initial_media WHERE sha256=?').bind(sha)
   ]);
   if (receipt.results[0]?.size!==size) throw fleetError(409,'fleet_upload_capacity');
@@ -106,7 +106,7 @@ export async function uploadClassicDocument(request,env,auth) {
             AND i.machine_id=l.machine_id AND i.service_id=l.service_id
             AND (json_extract(i.data,'$.attachmentKey')=l.file_key OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key))))
       ON CONFLICT(operation_id) DO NOTHING`).bind(operationId,sha,machine,id,service,data,now,
-        machine,service,auth.sessionHash,auth.deviceHash,clock,clock,sha,sha,machine,service,machine,service),
+        machine,service,auth.sessionHash,clock,sha,sha,machine,service,machine,service),
     db.prepare(matchingDocument).bind(machine,service,id)
   ]);
   const row=receipt.results[0];

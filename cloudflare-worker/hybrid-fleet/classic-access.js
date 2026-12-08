@@ -8,7 +8,6 @@
   const button = element('unlockSubmitButton');
   const messages = {
     invalid_pin: 'Το PIN δεν είναι σωστό.',
-    trusted_device_required: 'Αυτός ο browser χρειάζεται έγκριση.',
     pin_temporarily_blocked: 'Οι προσπάθειες σύνδεσης ξεπέρασαν το όριο. Δοκίμασε αργότερα.',
     fleet_data_unverified: 'Η επαλήθευση των νέων καταχωρίσεων εκκρεμεί.'
   };
@@ -35,7 +34,7 @@
     pin.pattern = '[0-9]{4}';
     pin.placeholder = '••••';
     dialog.querySelector('h2').textContent = 'Σύνδεση στο Fleet';
-    dialog.querySelector('.dialog-context').textContent = 'Χρησιμοποίησε το PIN του Fleet από εγκεκριμένο browser.';
+    dialog.querySelector('.dialog-context').textContent = 'Χρησιμοποίησε το PIN του Fleet.';
     for (const control of dialog.querySelectorAll('[data-close-dialog]')) control.hidden = true;
     dialog.addEventListener('cancel', event => event.preventDefault());
     button.textContent = 'Σύνδεση';

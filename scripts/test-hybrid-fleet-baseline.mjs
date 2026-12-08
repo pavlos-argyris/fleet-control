@@ -377,10 +377,10 @@ async function testRegularInitialTransfer() {
   assert.equal((await request(web+'/machines')).status,401,'Sync credentials alone cannot access the PIN web routes');
   const enroll=await ownerRequest('/enroll',{body:{pin,recoveryCredential:recovery}});
   assert.equal(enroll.status,200);
-  let cookie=sessionCookie(enroll);
-  const login=await ownerRequest('/login',{cookie,body:{pin}});
+  const login=await ownerRequest('/login',{body:{pin}});
   assert.equal(login.status,200);
-  cookie+='; '+sessionCookie(login);
+  const cookie=sessionCookie(login);
+  assert.equal(login.headers.getSetCookie().some(value=>/^__Host-fleetDevice=[A-Za-z0-9_-]{43};/.test(value)),false);
   const {csrf}=await login.json();
   const ownerGet=route=>ownerRequest(route,{cookie});
   const ownerPost=(route,body)=>ownerRequest(route,{cookie,csrf,body});

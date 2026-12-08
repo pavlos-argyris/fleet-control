@@ -107,9 +107,9 @@ try {
   assert.equal((await request(api+'admin/employees')).status,404);
   const enrolled = await request(pinApi+'enroll',{body:{pin,recoveryCredential:recovery}});
   assert.equal(enrolled.status,200);
-  const device = cookiesFor(enrolled).join('; ');
-  const login = await request(pinApi+'login',{cookie:device,body:{pin}});
-  const cookie = [device,...cookiesFor(login)].join('; ');
+  const login = await request(pinApi+'login',{body:{pin}});
+  const cookie = cookiesFor(login).join('; ');
+  assert.equal(cookie.startsWith('__Host-fleetSession='),true);
   const { csrf } = await reply(login,200);
   const get = name => request(api+name,{cookie});
   const post = (name,body) => request(api+name,{cookie,csrf,body});
@@ -230,8 +230,7 @@ try {
   if (!process.argv.includes('--worker-only')) {
   browser = await chromium.launch({headless:true,executablePath:process.env.FLEET_CHROMIUM||undefined,args:['--no-sandbox']});
   const context = await browser.newContext({viewport:{width:390,height:900},locale:'el-GR'});
-  const deviceIndex = device.indexOf('=');
-  await context.addCookies([{name:device.slice(0,deviceIndex),value:device.slice(deviceIndex+1),url:base,secure:true,httpOnly:true,sameSite:'Strict'}]);
+  // Fresh browser context: the PIN must be sufficient on first visit.
   const unexpected = [];
   await context.route('**/*',async route=>{
     const req = route.request(), url = new URL(req.url());
