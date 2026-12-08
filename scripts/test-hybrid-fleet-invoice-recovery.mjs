@@ -22,7 +22,7 @@ const recovery='R'.repeat(43);
 const devices=[{id:'device-synthetic-123456789',secret:'Z'.repeat(43)},{id:'device-synthetic-987654321',secret:'Y'.repeat(43)}];
 const token=device=>device.id+'.'+device.secret;
 const base='https://einvoice.impact.gr/p/';
-let runtime, db, reads=0, temporaryReads=0, quotaLimited=false, epoch, auth='', trusted='', csrf='', ticket='';
+let runtime, db, reads=0, temporaryReads=0, quotaLimited=false, epoch, auth='', csrf='', ticket='';
 try {
   const bundle=path.join(dir,'worker.mjs');
   await build({entryPoints:['cloudflare-worker/hybrid-fleet/worker.js'],outfile:bundle,bundle:true,format:'esm',platform:'neutral'});
@@ -59,13 +59,13 @@ try {
   }
   function expect(result,status) { assert.equal(result.status,status,JSON.stringify(result.value)); return result.value; }
   async function owner(url,body,headers={}) {
-    return call(web+url,{method:'POST',body,headers:{Origin:origin,Cookie:auth||trusted,'X-Fleet-CSRF':csrf,...headers},bearer:''});
+    return call(web+url,{method:'POST',body,headers:{Origin:origin,Cookie:auth,'X-Fleet-CSRF':csrf,...headers},bearer:''});
   }
   const cookie=(response,name)=>response.cookies.find(value=>value.startsWith(name+'=')).split(';')[0];
   async function login(pin) {
-    const response=await owner('/login',{pin},{Cookie:trusted});
+    const response=await owner('/login',{pin},{Cookie:''});
     csrf=expect(response,200).csrf;
-    auth=trusted+'; '+cookie(response,'__Host-fleetSession');
+    auth=cookie(response,'__Host-fleetSession');
   }
   await start();
   const setupPage=await runtime.dispatchFetch(origin+'/fleet-cloud/setup');
@@ -88,7 +88,7 @@ try {
   expect(await owner('/sync-device',{action:'approve',id:devices[0].id,secretSha256:await sha256(devices[0].secret)}),401);
   const enrollment=await owner('/enroll',{recoveryCredential:recovery,pin:'0384'});
   expect(enrollment,200);
-  trusted=cookie(enrollment,'__Host-fleetDevice');
+  assert(!enrollment.cookies.some(value=>value.startsWith('__Host-fleetDevice=')));
   await login('0384');
   const approval=async (device,replaceId,headers)=>owner('/sync-device',{
     action:'approve',id:device.id,secretSha256:await sha256(device.secret),replaceId
@@ -244,7 +244,7 @@ try {
   expect(await owner('/change-pin',{currentPin:'0384',pin:'4502',confirmation:'4503'}),400);
   expect(await owner('/change-pin',{currentPin:'0384',pin:'4502',confirmation:'4502'}),200);
   expect(await owner('/sync-device',{action:'revoke',id:devices[1].id}),401);
-  expect(await owner('/login',{pin:'0384'},{Cookie:trusted}),401);
+  expect(await owner('/login',{pin:'0384'},{Cookie:''}),401);
   await login('4502');
   expect(await owner('/sync-device',{action:'revoke',id:devices[1].id}),200);
   expect(await call(sync+'/state'),401);
