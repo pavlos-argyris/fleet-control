@@ -203,7 +203,7 @@ async function rollbackSchema() {
   if (legacy) await d1('DROP TABLE fleet_web_sessions_legacy');
   await d1('CREATE TABLE IF NOT EXISTS fleet_trusted_devices (device_hash TEXT PRIMARY KEY NOT NULL, owner_generation TEXT NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER)');
   await d1('CREATE TABLE fleet_web_sessions (session_hash TEXT PRIMARY KEY NOT NULL, device_hash TEXT NOT NULL REFERENCES fleet_trusted_devices(device_hash), expires_at INTEGER NOT NULL)');
-  await d1('CREATE INDEX fleet_sessions_expiry ON fleet_web_sessions(expires_at)');
+  await d1('CREATE INDEX fleet_sessions_device ON fleet_web_sessions(device_hash)');
   for (const row of oldDevices) {
     await d1('INSERT INTO fleet_trusted_devices(device_hash,owner_generation,expires_at,revoked_at) VALUES (' +
       [row.device_hash,row.owner_generation,row.expires_at,row.revoked_at].map(sqlValue).join(',') + ')');
