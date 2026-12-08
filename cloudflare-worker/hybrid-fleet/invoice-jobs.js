@@ -210,7 +210,7 @@ export async function restartFleetInvoiceJob(env, auth, { operationId, machineId
     AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
     AND (?='' OR NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE ${queuedQr}))
     AND NOT EXISTS(SELECT 1 FROM fleet_invoice_identity WHERE identity='qr:'||?)`)
-    .bind(now,current.operation_id,current.reason,machineId,serviceId,auth.sessionHash,now,now,
+    .bind(now,current.operation_id,current.reason,machineId,serviceId,auth.sessionHash,now,
       current.qr_hash,current.qr_hash,current.qr_hash).run();
   if (!updated.meta.changes) {
     const saved=await db.prepare('SELECT status FROM fleet_invoice_jobs WHERE operation_id=?').bind(current.operation_id).first('status');
