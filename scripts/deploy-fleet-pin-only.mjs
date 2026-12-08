@@ -42,6 +42,29 @@ const pr = await prResponse.json();
 assert.equal(pr.merged, true);
 assert.equal(pr.merge_commit_sha, marker.mergedCommit);
 
+async function waitForSuccessfulSourceCI() {
+  const deadline = Date.now() + 55 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const response = await fetch('https://api.github.com/repos/' + repo +
+      '/actions/runs?head_sha=' + sourceCommit + '&event=push&per_page=100', {
+      headers: { Authorization: 'Bearer ' + githubToken, Accept: 'application/vnd.github+json' }
+    });
+    assert.equal(response.ok, true, 'Could not verify source CI status');
+    const payload = await response.json();
+    const run = (payload.workflow_runs || []).find(item =>
+      item.name === 'Check saved source' && item.head_sha === sourceCommit && item.event === 'push');
+    if (run?.status === 'completed') {
+      assert.equal(run.conclusion, 'success', 'Full source CI did not pass for this exact production source commit');
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 30000));
+  }
+  throw new Error('Timed out waiting for successful full source CI on the exact production source commit');
+}
+await waitForSuccessfulSourceCI();
+assert.equal(execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }).split('\t')[0],
+  sourceCommit, 'A newer main commit appeared while waiting for source CI');
+
 async function cf(method, path, body) {
   const response = await fetch(api + path, {
     method,
