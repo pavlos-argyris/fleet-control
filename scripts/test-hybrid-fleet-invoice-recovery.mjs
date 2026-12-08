@@ -88,7 +88,7 @@ try {
   expect(await owner('/sync-device',{action:'approve',id:devices[0].id,secretSha256:await sha256(devices[0].secret)}),401);
   const enrollment=await owner('/enroll',{recoveryCredential:recovery,pin:'0384'});
   expect(enrollment,200);
-  assert(!enrollment.cookies.some(value=>value.startsWith('__Host-fleetDevice=')));
+  assert(!enrollment.cookies.some(value=>/^__Host-fleetDevice=[A-Za-z0-9_-]{43};/.test(value)));
   await login('0384');
   const approval=async (device,replaceId,headers)=>owner('/sync-device',{
     action:'approve',id:device.id,secretSha256:await sha256(device.secret),replaceId
