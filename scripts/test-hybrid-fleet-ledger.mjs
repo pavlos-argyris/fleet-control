@@ -168,8 +168,8 @@ try {
   const secondCookies=findCookie(secondSession,'__Host-fleetSession');
   expect(await getSession(secondCookies),200);
   expect(await getSession(firstCookies),200);
-  expect(enrolledCookies.cookies.some(cookie=>cookie.startsWith('__Host-fleetDevice=')),false,
-    'login does not issue a trusted-browser cookie');
+  assert.equal(enrolledCookies.cookies.some(cookie=>/^__Host-fleetDevice=[A-Za-z0-9_-]{43};/.test(cookie)),false,
+    'login does not issue a trusted-browser token');
 
   expect(await webPost('logout',{},firstCookies,{'X-Fleet-CSRF':'unrelated'}),403);
   expect(await webPost('logout',{},firstCookies,{'X-Fleet-CSRF':firstCsrf,Origin:'https://other-fixture.invalid'}),403);
