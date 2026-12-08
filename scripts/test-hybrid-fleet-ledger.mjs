@@ -56,6 +56,8 @@ try {
   await db.batch(sql);
   const pinSchema=fs.readFileSync('cloudflare-worker/hybrid-fleet/migrations/0002_pin.sql','utf8');
   await db.batch(pinSchema.split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
+  const syncSchema=fs.readFileSync('cloudflare-worker/hybrid-fleet/migrations/0003_sync_device.sql','utf8');
+  await db.batch(syncSchema.split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
   const webSessionMigration=fs.readFileSync('cloudflare-worker/hybrid-fleet/migrations/0017_web_pin_sessions.sql','utf8');
   await db.batch(webSessionMigration.split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
   const webSessionColumns=(await db.prepare('PRAGMA table_info(fleet_web_sessions)').all()).results.map(row=>row.name);
