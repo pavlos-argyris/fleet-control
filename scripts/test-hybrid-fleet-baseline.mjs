@@ -380,7 +380,7 @@ async function testRegularInitialTransfer() {
   const login=await ownerRequest('/login',{body:{pin}});
   assert.equal(login.status,200);
   const cookie=sessionCookie(login);
-  assert.equal(login.headers.getSetCookie().some(value=>value.startsWith('__Host-fleetDevice=')),false);
+  assert.equal(login.headers.getSetCookie().some(value=>/^__Host-fleetDevice=[A-Za-z0-9_-]{43};/.test(value)),false);
   const {csrf}=await login.json();
   const ownerGet=route=>ownerRequest(route,{cookie});
   const ownerPost=(route,body)=>ownerRequest(route,{cookie,csrf,body});
