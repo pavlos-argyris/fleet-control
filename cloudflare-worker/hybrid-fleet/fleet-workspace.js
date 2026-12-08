@@ -72,7 +72,7 @@ function workspace() {
     if (text) element.textContent=text;
     return element;
   };
-  const messages={invalid_pin:'Το PIN δεν είναι σωστό.',trusted_device_required:'Η συσκευή χρειάζεται έγκριση.',
+  const messages={invalid_pin:'Το PIN δεν είναι σωστό.',
     pin_temporarily_blocked:'Οι προσπάθειες σύνδεσης ξεπέρασαν το όριο. Δοκίμασε αργότερα.',
     fleet_data_unverified:'Η επαλήθευση των νέων καταχωρίσεων εκκρεμεί. Δοκίμασε αργότερα.',
     session_required:'Η συνεδρία έληξε. Συνδέσου ξανά.',
