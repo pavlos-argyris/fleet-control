@@ -33,6 +33,10 @@ const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
 assert.equal(marker.schemaVersion, 1);
 assert.equal(marker.pullRequest, 142);
 assert.equal(marker.mergedCommit, '37dc01281c3adf44d2a0de91f755a2bea00b1fb4');
+if (marker.status === 'completed') {
+  console.log('The one-time production deployment is already complete; refusing to run it again.');
+  process.exit(0);
+}
 
 const prResponse = await fetch('https://api.github.com/repos/' + repo + '/pulls/142', {
   headers: { Authorization: 'Bearer ' + githubToken, Accept: 'application/vnd.github+json' }

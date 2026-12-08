@@ -9,7 +9,7 @@ permissions:
   pull-requests: read
 jobs:
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: false # One-time production deployment completed on 2026-12-09.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     concurrency:
