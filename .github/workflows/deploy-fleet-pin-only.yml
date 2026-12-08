@@ -25,6 +25,8 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 2
       - uses: actions/setup-node@v4
+      - name: Validate deployment script syntax
+        run: node --check scripts/deploy-fleet-pin-only.mjs
         with:
           node-version: '24'
           cache: npm
