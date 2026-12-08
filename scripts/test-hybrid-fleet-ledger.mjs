@@ -56,6 +56,11 @@ try {
   await db.batch(sql);
   const pinSchema=fs.readFileSync('cloudflare-worker/hybrid-fleet/migrations/0002_pin.sql','utf8');
   await db.batch(pinSchema.split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
+  const webSessionMigration=fs.readFileSync('cloudflare-worker/hybrid-fleet/migrations/0017_web_pin_sessions.sql','utf8');
+  await db.batch(webSessionMigration.split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
+  const webSessionColumns=(await db.prepare('PRAGMA table_info(fleet_web_sessions)').all()).results.map(row=>row.name);
+  assert.deepEqual(webSessionColumns,['session_hash','owner_generation','expires_at']);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='fleet_trusted_devices'").first()).n,0);
   for (const [credential,scope] of [[writable,'sync-read-write'],[readonly,'sync-read']]) {
     const [id,secret] = credential.split('.');
     await db.prepare('INSERT INTO fleet_sync_credentials(id,secret_sha256,scope,expires_at) VALUES(?,?,?,?)')
@@ -143,45 +148,48 @@ try {
   const getSession=cookie=>call(web+'/session',{headers:{Cookie:cookie},token:null});
   const findCookie=(response,name)=>{
     const value=response.cookies.find(cookie=>cookie.startsWith(name+'='));
-    assert.match(value,/; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+    assert.match(value,/; Path=\\/; Secure; HttpOnly; SameSite=Strict$/);
     return value.split(';')[0];
   };
   expect(await webPost('login',{pin:'5812'}),401);
-  assert.equal(await sqlCount('fleet_pin_windows'),0,'untrusted requests do not consume the owner allowance');
+  assert.equal(await sqlCount('fleet_pin_windows'),0,'an uninitialized owner does not consume PIN attempts');
   expect(await webPost('enroll',{pin:'5812',recoveryCredential:recovery},'',{Origin:'https://other-fixture.invalid'}),403);
   expect(await webPost('enroll',{pin:'5812',recoveryCredential:'A'.repeat(43)}),401);
-  const newDevice=async (pin='5812',recover=false)=>{
-    const enrolled=await webPost('enroll',{pin,recoveryCredential:recovery,recover});
-    expect(enrolled,200);
-    return findCookie(enrolled,'__Host-fleetDevice');
-  };
-  const firstDevice=await newDevice(), secondDevice=await newDevice();
-  const signedIn=await webPost('login',{pin:'5812'},firstDevice);
-  const csrf=expect(signedIn,200).csrf;
-  const firstCookies=firstDevice+'; '+findCookie(signedIn,'__Host-fleetSession');
+  expect(await webPost('enroll',{pin:'5812',recoveryCredential:recovery}),200);
+  const enrolledCookies=await webPost('login',{pin:'5812'});
+  const firstSessionCookie=findCookie(enrolledCookies,'__Host-fleetSession');
+  const firstCookies=firstSessionCookie;
+  const firstCsrf=expect(enrolledCookies,200).csrf;
   expect(await getSession(firstCookies),200);
-  expect(await getSession(secondDevice+'; '+findCookie(signedIn,'__Host-fleetSession')),401);
-  expect(await webPost('logout',{},firstCookies,{'X-Fleet-CSRF':'unrelated'}),403);
-  expect(await webPost('logout',{},firstCookies,{'X-Fleet-CSRF':csrf,Origin:'https://other-fixture.invalid'}),403);
-  const secondSession=await webPost('login',{pin:'5812'},secondDevice);
+
+  // A second browser and an incognito session authenticate with the PIN alone.
+  const secondSession=await webPost('login',{pin:'5812'});
   expect(secondSession,200);
-  expect(await webPost('logout',{},firstCookies,{'X-Fleet-CSRF':csrf}),200);
-  expect(await getSession(firstCookies),401);
-  const secondCookies=secondDevice+'; '+findCookie(secondSession,'__Host-fleetSession');
+  const secondCookies=findCookie(secondSession,'__Host-fleetSession');
   expect(await getSession(secondCookies),200);
-  expect(await webPost('revoke-device',{},secondCookies,{'X-Fleet-CSRF':secondSession.data.csrf}),200);
-  expect(await webPost('login',{pin:'5812'},secondDevice),401);
-  const thirdDevice=await newDevice('4321',true);
-  expect(await webPost('login',{pin:'5812'},firstDevice),401);
-  const wrongAttempts=await Promise.all(Array.from({length:5},()=>webPost('login',{pin:'0001'},thirdDevice)));
+  expect(await getSession(firstCookies),200);
+  expect(enrolledCookies.cookies.some(cookie=>cookie.startsWith('__Host-fleetDevice=')),false,
+    'login does not issue a trusted-browser cookie');
+
+  expect(await webPost('logout',{},firstCookies,{'X-Fleet-CSRF':'unrelated'}),403);
+  expect(await webPost('logout',{},firstCookies,{'X-Fleet-CSRF':firstCsrf,Origin:'https://other-fixture.invalid'}),403);
+  expect(await webPost('logout',{},firstCookies,{'X-Fleet-CSRF':firstCsrf}),200);
+  expect(await getSession(firstCookies),401);
+  expect(await getSession(secondCookies),200);
+  expect(await webPost('revoke-device',{},secondCookies,{'X-Fleet-CSRF':secondSession.data.csrf}),404);
+
+  // Owner recovery rotates the generation and revokes all previously issued Web sessions.
+  expect(await webPost('enroll',{pin:'4321',recoveryCredential:recovery,recover:true}),200);
+  expect(await getSession(secondCookies),401);
+  const wrongAttempts=await Promise.all(Array.from({length:5},()=>webPost('login',{pin:'0001'})));
   for (const response of wrongAttempts) expect(response,401);
-  expect(await webPost('login',{pin:'4321'},thirdDevice),429);
+  expect(await webPost('login',{pin:'4321'}),429);
   assert.equal((await db.prepare("SELECT attempts FROM fleet_pin_windows WHERE bucket='global'").first()).attempts,5);
   const newPinHash=(await db.prepare('SELECT pin_hash FROM fleet_pin_owner').first()).pin_hash;
   assert.match(newPinHash,/^[a-f0-9]{64}$/);
   assert.notEqual(newPinHash,await sha256('4321'));
   console.log('PASS Workerd/D1 rehearsal ledger, 40 machines, no-op and bounded indexed delta, CAS, tombstones, restart/replay, parent limits and authorization.');
-  console.log('PASS trusted-device enrollment, cookie binding, scoped PIN flow, CSRF, revocation, recovery and atomic rate limit.');
+  console.log('PASS PIN-only login from independent browsers, per-IP/global rate limit, CSRF, logout, recovery and session revocation.');
 } finally {
   if (runtime) await runtime.dispose();
   fs.rmSync(temp,{recursive:true,force:true});
