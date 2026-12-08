@@ -98,6 +98,50 @@ assert.equal(currentBindings.get('FLEET_INITIAL_TRANSFER').text, '1');
 assert.equal(currentBindings.get('FLEET_SOURCE_LEDGER_APPLY').text, '1');
 assert.equal(currentBindings.get('FLEET_WEB_READ_ENABLED').text, '1');
 
+const example = JSON.parse(readFileSync('cloudflare-worker/wrangler.hybrid-transfer.example.jsonc', 'utf8'));
+const service = currentBindings.get('FLEET_INVOICE_READER');
+const config = {
+  name: worker,
+  main: '../cloudflare-worker/hybrid-fleet/worker.js',
+  compatibility_date: settings.compatibility_date,
+  compatibility_flags: settings.compatibility_flags || [],
+  workers_dev: true,
+  preview_urls: false,
+  keep_vars: true,
+  assets: { ...example.assets, directory: './fleet-cloud-ui' },
+  vars: { FLEET_CLASSIC_UI: '1', FLEET_WORKSPACE_MAINTENANCE: '1', FLEET_WORKSPACE_DOCUMENTS: '1' },
+  d1_databases: [{ binding: 'FLEET_DB', database_name: worker, database_id: database }],
+  r2_buckets: [{ binding: 'FLEET_DOCUMENTS', bucket_name: bucket }],
+  services: [{ binding: service.name, service: service.service, environment: service.environment }]
+};
+writeFileSync('.build/fleet-cloud-worker-pin.json', JSON.stringify(config, null, 2) + '\n');
+
+const beforeVersions = await cf('GET', '/accounts/' + account + '/workers/scripts/' + worker + '/versions?per_page=100');
+const beforeIds = new Set((beforeVersions.items || []).map(version => version.id));
+const tag = 'fleet-pin-only-' + sourceCommit;
+execFileSync('npx', [
+  '--no-install', 'wrangler', 'versions', 'upload', '--config', '../.build/fleet-cloud-worker-pin.json',
+  '--keep-vars', '--strict', '--tag', tag, '--message', '#142 PIN-only Fleet Web login ' + sourceCommit
+], { cwd: 'cloudflare-worker', stdio: 'inherit' });
+
+const afterVersions = await cf('GET', '/accounts/' + account + '/workers/scripts/' + worker + '/versions?per_page=100');
+const uploaded = (afterVersions.items || []).filter(version =>
+  !beforeIds.has(version.id) || version.annotations?.['workers/tag'] === tag);
+assert.equal(uploaded.length, 1, 'Could not identify exactly one new Worker version');
+const newVersionId = uploaded[0].id;
+const version = await cf('GET', '/accounts/' + account + '/workers/scripts/' + worker + '/versions/' + newVersionId);
+const versionBindings = new Map((version.resources?.bindings || []).map(binding => [binding.name, binding]));
+for (const [name, old] of currentBindings) {
+  const next = versionBindings.get(name);
+  assert.ok(next, 'Uploaded Worker version lost binding ' + name);
+  assert.equal(next.type, old.type, 'Uploaded Worker version changed binding type ' + name);
+  for (const field of ['text', 'database_id', 'bucket_name', 'service', 'environment']) {
+    if (old[field] !== undefined) assert.equal(next[field], old[field], 'Changed binding ' + name + '.' + field);
+  }
+}
+assert.deepEqual((version.resources?.script?.handlers || []).slice().sort(), ['fetch', 'scheduled']);
+console.log('Verified uploaded Worker version and all production bindings, including secret bindings.');
+
 const oldColumns = await d1('PRAGMA table_info(fleet_web_sessions)');
 const oldNames = oldColumns.map(column => column.name);
 const alreadyMigrated = oldNames.includes('owner_generation') && !oldNames.includes('device_hash') &&
@@ -143,49 +187,7 @@ if (beforeCounts) {
   assert.equal((await one('SELECT generation FROM fleet_pin_owner WHERE id=1'))?.generation, oldGeneration);
 }
 
-const example = JSON.parse(readFileSync('cloudflare-worker/wrangler.hybrid-transfer.example.jsonc', 'utf8'));
-const service = currentBindings.get('FLEET_INVOICE_READER');
-const config = {
-  name: worker,
-  main: '../cloudflare-worker/hybrid-fleet/worker.js',
-  compatibility_date: settings.compatibility_date,
-  compatibility_flags: settings.compatibility_flags || [],
-  workers_dev: true,
-  preview_urls: false,
-  keep_vars: true,
-  assets: { ...example.assets, directory: './fleet-cloud-ui' },
-  vars: { FLEET_CLASSIC_UI: '1', FLEET_WORKSPACE_MAINTENANCE: '1', FLEET_WORKSPACE_DOCUMENTS: '1' },
-  d1_databases: [{ binding: 'FLEET_DB', database_name: worker, database_id: database }],
-  r2_buckets: [{ binding: 'FLEET_DOCUMENTS', bucket_name: bucket }],
-  services: [{ binding: service.name, service: service.service, environment: service.environment }]
-};
-writeFileSync('.build/fleet-cloud-worker-pin.json', JSON.stringify(config, null, 2) + '\n');
 
-const beforeVersions = await cf('GET', '/accounts/' + account + '/workers/scripts/' + worker + '/versions?per_page=100');
-const beforeIds = new Set((beforeVersions.items || []).map(version => version.id));
-const tag = 'fleet-pin-only-' + sourceCommit;
-execFileSync('npx', [
-  '--no-install', 'wrangler', 'versions', 'upload', '--config', '../.build/fleet-cloud-worker-pin.json',
-  '--keep-vars', '--strict', '--tag', tag, '--message', '#142 PIN-only Fleet Web login ' + sourceCommit
-], { cwd: 'cloudflare-worker', stdio: 'inherit' });
-
-const afterVersions = await cf('GET', '/accounts/' + account + '/workers/scripts/' + worker + '/versions?per_page=100');
-const uploaded = (afterVersions.items || []).filter(version =>
-  !beforeIds.has(version.id) || version.annotations?.['workers/tag'] === tag);
-assert.equal(uploaded.length, 1, 'Could not identify exactly one new Worker version');
-const newVersionId = uploaded[0].id;
-const version = await cf('GET', '/accounts/' + account + '/workers/scripts/' + worker + '/versions/' + newVersionId);
-const versionBindings = new Map((version.resources?.bindings || []).map(binding => [binding.name, binding]));
-for (const [name, old] of currentBindings) {
-  const next = versionBindings.get(name);
-  assert.ok(next, 'Uploaded Worker version lost binding ' + name);
-  assert.equal(next.type, old.type, 'Uploaded Worker version changed binding type ' + name);
-  for (const field of ['text', 'database_id', 'bucket_name', 'service', 'environment']) {
-    if (old[field] !== undefined) assert.equal(next[field], old[field], 'Changed binding ' + name + '.' + field);
-  }
-}
-assert.deepEqual((version.resources?.script?.handlers || []).slice().sort(), ['fetch', 'scheduled']);
-console.log('Verified uploaded Worker version and all production bindings, including secret bindings.');
 
 async function deploy(versionId, message) {
   return cf('POST', '/accounts/' + account + '/workers/scripts/' + worker + '/deployments', {
