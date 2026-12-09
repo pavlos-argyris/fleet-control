@@ -12,6 +12,9 @@ const manual = d => Boolean(d.correctedByUserAt || d.correctedBy || d.plateResol
   d.targetedOperationId || d.reviewedBy && d.reviewedBy!=='Fleet Cloudflare' || /^manual/.test(d.confirmationMethod||''));
 const amountFields = ['netAmount','vatAmount','totalAmount'];
 const identityFields = ['supplier','invoiceNumber','invoiceDate','mark','netAmount','vatAmount','totalAmount'];
+const protectedFields = ['plate','odometerKm','currency','comments','lineItems','laborAmount','workPerformed','notes',
+  'sourcePhotoKey','sourceSha256'];
+const hasValue = value => Array.isArray(value)?value.length>0:value!==undefined&&value!==null&&value!=='';
 const key = row => [row.machine_id,row.service_id,row.record_id];
 const elements = row => [row.rawText,row.portalTables,row.attachmentKey,row.sourcePhotoKey,row.comments,row.lineItems];
 
@@ -51,8 +54,14 @@ export function planInvoiceReconciliation(rows,verifiedFiles) {
         records:entries.map(key)});
       continue;
     }
+    const preserving=(manualRows.length?manualRows:entries).filter(candidate=>protectedFields.every(field=>entries.every(row=>
+      !hasValue(row.invoice[field])||JSON.stringify(candidate.invoice[field])===JSON.stringify(row.invoice[field]))));
+    if (!preserving.length) {
+      review.push({reason:'protected_fields_conflict',records:entries.map(key)});
+      continue;
+    }
     const completeness=row=>elements(row.invoice).filter(value=>value?.length).length;
-    const [canonical]=manualRows.length?manualRows:entries.slice().sort((a,b)=>completeness(b)-completeness(a)||a.record_id.localeCompare(b.record_id));
+    const [canonical]=preserving.slice().sort((a,b)=>completeness(b)-completeness(a)||a.record_id.localeCompare(b.record_id));
     for (const duplicate of entries.filter(row=>row!==canonical)) {
       const cents=Object.fromEntries(amountFields.map(field=>[field,invoiceCents(duplicate.invoice[field])]));
       proposed.push({machineId:canonical.machine_id,serviceId:canonical.service_id,

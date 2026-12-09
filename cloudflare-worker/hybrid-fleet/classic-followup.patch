@@ -1,5 +1,4 @@
 diff --git a/service-followup.js b/service-followup.js
-index aa25b44..74a07cd 100644
 --- a/service-followup.js
 +++ b/service-followup.js
 @@ -5,8 +5,10 @@
@@ -14,13 +13,14 @@ index aa25b44..74a07cd 100644
    const pathApi=(path,options)=>A().api(path,options);
    const identity = (bikeId, entryId) => String(bikeId) + ':' + String(entryId);
    async function load(){
-@@ -82,20 +84,39 @@
+@@ -82,20 +84,40 @@
        data.local.forEach((r,i)=>{const remaining=r.row.data.items.filter(v=>!v.done);rows.push(card(r.bike?.name||'Καταχώρηση στη συσκευή',r.entry?date(r.entry.date):'Το service δεν βρέθηκε στην τρέχουσα λίστα',r.row.data.error||'Περιμένουν αποστολή '+remaining.length+' PDF/QR. Τα αρχεία είναι αποθηκευμένα σε αυτή τη συσκευή.',button('outbox','Νέα προσπάθεια αποστολής',i),r.row.data.error?'Αποτυχία αποστολής':'Τοπική ουρά'));});
        data.invoices.forEach((r,i)=>{const busy=['processing','delayed'].includes(r.status),failed=r.status==='error'||r.status==='delayed';let text=r.error||(r.warnings||[]).map(w=>w.message||w.label).join(' · ');
          if(!text)text=(busy||r.historicalQr)?(r.progressStage||r.progress?.stage||r.invoiceData?.qrProcessingStage||'Ο Server διαβάζει το τιμολόγιο. Περιμένουμε ολοκλήρωση.'):'Έλεγξε τα στοιχεία που διαβάστηκαν και επιβεβαίωσέ τα.';
 -        let actions=r.key&&!busy?button('review','Έλεγχος / διόρθωση',i):'';if(failed&&(r.canRestart||r.canRetry))actions+=button('retry','Νέα προσπάθεια ανάλυσης',i);if(r.key)actions+=button('open','Άνοιγμα PDF',i);
 -        rows.push(card(r.bikeName||'Τιμολόγιο',r.name+' · '+date(r.serviceDate),text,actions,r.historicalQr?'QR ιστορικού':busy?'Σε επεξεργασία':failed?'Σφάλμα':'Προς έλεγχο'));
 +        let actions=r.key&&!busy?button('review','Έλεγχος / διόρθωση',i):'';if(A().cloudQueue?Boolean(cloudRetryItem(r)):failed&&(r.canRestart||r.canRetry))actions+=button('retry','Νέα προσπάθεια ανάλυσης',i);if(r.key)actions+=button('open','Άνοιγμα PDF',i);
++        if(A().cloudQueue&&r.jobId)actions+=button('attempts','Ιστορικό προσπαθειών',i);
 +        rows.push(card(r.bikeName||'Τιμολόγιο',r.name+' · '+date(r.serviceDate),text,actions,r.historicalQr?'QR ιστορικού':busy?(r.queueStatus==='queued'?'Στην ουρά':'Σε επεξεργασία'):failed?'Σφάλμα':'Προς έλεγχο'));
        });
      }
@@ -57,7 +57,7 @@ index aa25b44..74a07cd 100644
      try{
        let data=await pathApi('/api/admin/service-documents/reprocess-batch',{forceRead:true});
        if(!d.open||context!==A().context?.())return;
-@@ -108,10 +129,97 @@
+@@ -108,10 +130,97 @@
        render();if(wasActive&&!active)await load();if(active)recoveryTimer=setTimeout(()=>{if(!document.hidden)watchRecovery();},15000);
      }catch(error){if(d.open&&context===A().context?.())d.querySelector('[data-recovery-status]').textContent='Δεν ανανεώθηκε η πρόοδος: '+error.message+' Η αποθηκευμένη ουρά διατηρείται.';}
    }
@@ -157,7 +157,7 @@ index aa25b44..74a07cd 100644
      const mode=await new Promise(resolve=>{
        const choose=U.dialog('Επανάληψη '+records.length+' τιμολογίων','<p>Η λίστα αποθηκεύεται στον Server και διαβάζεται σε μικρές ομάδες, ακόμη κι αν κλείσεις την εφαρμογή. Οι επιβεβαιωμένες διορθώσεις διατηρούνται. Νέες διαφορές παραμένουν προς έλεγχο.</p><div class="service-tools-toolbar"><button class="primary-button" data-recovery-mode="server-first">Server πρώτα</button><button class="secondary-button" data-recovery-mode="workers-ai">Αναγκαστικά Workers AI</button><button class="ghost-button" data-recovery-back>Πίσω</button></div><p class="service-action-help">Server πρώτα: τοπική ανάγνωση και AI μόνο αν χρειαστεί. Workers AI: απαιτεί πρόσβαση στην υπηρεσία AI. QR χωρίς PDF ανακτώνται πρώτα στον Server.</p>');
        let value=null;choose.onclick=e=>{const button=e.target.closest('[data-recovery-mode]');if(button){value=button.dataset.recoveryMode;choose.close();}else if(e.target.closest('[data-recovery-back]'))choose.close();};choose.addEventListener('close',()=>resolve(value),{once:true});
-@@ -124,6 +232,35 @@
+@@ -124,6 +233,35 @@
      }catch(error){recoveryActive=false;if(context===A().context?.()&&d.open)d.querySelector('[data-recovery-status]').textContent='Δεν επιβεβαιώθηκε η αποθήκευση της ουράς: '+error.message+' Πάτησε Ανανέωση για έλεγχο πριν επαναλάβεις.';}
      finally{if(d.open)render();}
    }
@@ -193,16 +193,29 @@ index aa25b44..74a07cd 100644
    async function reason(title,explanation){
      return new Promise(resolve=>{const d=U.dialog(title,'<p>'+esc(explanation)+'</p><form data-reason-form><label class="field"><span>Εξήγηση</span><textarea data-reason required minlength="3" maxlength="500" rows="3"></textarea></label><p data-reason-error role="alert"></p><div class="service-tools-toolbar"><button type="button" class="ghost-button" data-reason-cancel>Ακύρωση</button><button type="submit" class="primary-button">Επιβεβαίωση</button></div></form>');let value=null;d.querySelector('[data-reason-cancel]').onclick=()=>d.close();d.querySelector('form').onsubmit=e=>{e.preventDefault();const text=d.querySelector('textarea').value.trim();if(text.length<3){d.querySelector('[data-reason-error]').textContent='Γράψε μια σύντομη εξήγηση.';return;}value=text;d.close();};d.addEventListener('close',()=>resolve(value),{once:true});});
    }
-@@ -134,7 +271,7 @@
+@@ -134,7 +272,20 @@
      target.disabled=true;
      try{
        if(name==='outbox'){await A().retryOutbox();await load();return;}
 -      if(['review','retry','open'].includes(name)){const r=data.invoices[index];if(name==='review'){dialog.close();await A().review(r);}else if(name==='retry'){await A().retry(r);await load();}else await A().openDocument(r);return;}
++      if(name==='attempts'){
++        const record=data.invoices[index];
++        const {history=[]}=await pathApi('/api/service-documents/jobs/'+encodeURIComponent(record.jobId)+'?history=1',{forceRead:true});
++        if(context!==A().context?.()||!dialog?.open)return;
++        const labels={running:'Σε επεξεργασία',queued:'Στην ουρά',review:'Αποτυχία',completed:'Ολοκληρώθηκε'};
++        const times=new Intl.DateTimeFormat('el-GR',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Athens'});
++        const attempts=history.map(item=>'<li>'+esc(times.format(item.startedAt))+' · '+esc(labels[item.status]||'Προσπάθεια')+
++          (item.message?' · '+esc(item.message):'')+'</li>');
++        const details=U.dialog('Ιστορικό προσπαθειών',attempts.length?'<ol>'+attempts.join('')+'</ol>':'<p>Δεν έχει καταγραφεί προσπάθεια.</p>');
++        details.insertAdjacentHTML('beforeend','<button type="button" class="ghost-button" data-attempts-close>Πίσω</button>');
++        details.querySelector('[data-attempts-close]').onclick=()=>details.close();
++        return;
++      }
 +      if(['review','retry','open'].includes(name)){const r=data.invoices[index];if(name==='review'){dialog.close();await A().review(r);}else if(name==='retry'){if(A().cloudQueue)await submitCloudRetry([r],dialog,context);else{await A().retry(r);await load();}}else await A().openDocument(r);return;}
        const r=name==='expectation'||name==='edit-missing'?data.missing[index]:data.mileage[index];
        if(name.startsWith('edit-')){dialog.close();await A().edit(r.bike.id,r.entry.id,name==='edit-missing'?'invoice':'mileage');return;}
        let text='',body={bikeId:r.bike.id,entryId:r.entry.id,expectedEntryUpdatedAt:String(r.entry.updatedAt||'')};
-@@ -176,19 +313,20 @@
+@@ -176,19 +327,20 @@
      }
      if(dialog?.open){tab=selected||tab;render();await load();if(options?.recover)await recoverAll(options.entryIds);return;}
      tab=selected||'pending';bikes=A().getBikes?.()||[];documents=[];outbox=[];invoiceCoverage=false;

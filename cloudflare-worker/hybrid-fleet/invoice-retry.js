@@ -51,7 +51,8 @@ const reasons = {
 };
 
 export function invoiceReason(reason) {
-  return reason ? reasons[reason] || 'Το παραστατικό χρειάζεται χειροκίνητο έλεγχο.' : '';
+  if (!reason) return '';
+  return Object.hasOwn(reasons,reason)?reasons[reason]:'Το παραστατικό χρειάζεται χειροκίνητο έλεγχο.';
 }
 
 const terminal = new Set(['review','completed','already_confirmed']);

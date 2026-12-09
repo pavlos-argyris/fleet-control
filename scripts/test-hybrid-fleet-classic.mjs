@@ -519,7 +519,7 @@ try {
     bikeId,entryId:initialId,value:'https://invoice.fixture.invalid/batch',targetedOperationId:randomUUID()
   }),200);
   await run();
-  const failed=await reply(await get('service-documents/jobs/'+batchScan.jobId),200);
+  const failed=await reply(await get('service-documents/jobs/'+batchScan.jobId+'?history=1'),200);
   assert.equal(failed.queueStatus,'review');
   assert.equal(failed.history[0].reason,'invoice_reader_needs_review');
   const storedBytes=Buffer.from('%PDF-1.4\nStored batch document\n%%EOF');
@@ -566,6 +566,8 @@ try {
   assert.equal(candidate.proposed[0].cents.totalAmount,12400);
   assert.equal(planInvoiceReconciliation([fiscalRow,{...redundant,service_id:initialId}],inventory).review[0].reason,'target_conflict');
   assert.equal(planInvoiceReconciliation([fiscalRow,redundant],[]).review[0].reason,'file_unverified');
+  const corrected={...redundant,data:JSON.stringify({...JSON.parse(redundant.data),comments:'Χειροκίνητη διόρθωση'})};
+  assert.equal(planInvoiceReconciliation([fiscalRow,corrected],inventory).review[0].reason,'protected_fields_conflict');
   await db.prepare(`INSERT INTO fleet_records(kind,machine_id,service_id,record_id,revision,deleted,data)
     VALUES('invoice',?,?,?,?,0,?)`).bind(redundant.machine_id,redundant.service_id,redundant.record_id,redundant.revision,redundant.data).run();
   const sourceCursor=await db.prepare('SELECT MAX(cursor) AS cursor FROM fleet_mutations').first('cursor');

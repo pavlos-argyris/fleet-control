@@ -27,7 +27,7 @@ async function targetProof(db, params) {
   return { bikeId, entryId, version: row.version };
 }
 
-export async function classicInvoiceJobState(db, id) {
+export async function classicInvoiceJobState(db, id, withHistory=false) {
   const job = await db.prepare(`SELECT j.status,j.reason,j.available_at,j.attempts,j.machine_id,j.service_id,j.invoice_id,j.input,i.data
     FROM fleet_invoice_jobs j LEFT JOIN fleet_records i ON i.kind='invoice' AND i.machine_id=j.machine_id
       AND i.service_id=j.service_id AND i.record_id=j.invoice_id AND i.deleted=0
@@ -46,10 +46,10 @@ export async function classicInvoiceJobState(db, id) {
     }
   }
   const attachment = invoice && invoiceFile(job.machine_id,invoice,false);
-  const {results}=await db.prepare(`SELECT generation,started_at AS startedAt,finished_at AS finishedAt,status,reason
-    FROM fleet_invoice_attempts WHERE operation_id=? ORDER BY generation DESC,started_at DESC LIMIT 20`).bind(id).all();
+  const {results}=withHistory?await db.prepare(`SELECT generation,started_at AS startedAt,finished_at AS finishedAt,status,reason
+    FROM fleet_invoice_attempts WHERE operation_id=? ORDER BY generation DESC,started_at DESC LIMIT 20`).bind(id).all():{results:[]};
   const state={jobId:id,queueStatus:job.status,reason:job.reason,attempts:job.attempts,
-    history:results.map(attempt=>({...attempt,message:invoiceReason(attempt.reason)}))};
+    ...(withHistory?{history:results.map(attempt=>({...attempt,message:invoiceReason(attempt.reason)}))}:{})};
   if (attachment) return {...state,status:'completed',progress:100,attachment};
   if (['review','already_confirmed','completed'].includes(job.status)) {
     return {...state,status:'error',error:invoiceReason(job.reason||'unverified')};
@@ -104,5 +104,5 @@ export async function routeFleetClassicRead(request, env, respond) {
     return respond(classicBikeView(await fleetClassicBike(db, params.get('id'), view !== 'history'), view));
   }
   if (path === 'service-documents/target') return respond(await targetProof(db, params));
-  return respond(await classicInvoiceJobState(db, decode(path.slice((filePrefix + 'jobs/').length))));
+  return respond(await classicInvoiceJobState(db, decode(path.slice((filePrefix + 'jobs/').length)),params.get('history')==='1'));
 }
