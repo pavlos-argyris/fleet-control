@@ -722,7 +722,10 @@ try {
   assert.deepEqual(reason,['invoice_attached_elsewhere','legacy_batch_needs_review','original_attachment_target_conflict','original_attachment_unverified',
     'original_service_not_verified','original_service_not_verified']);
   expect(await post('/invoice-jobs',{jobs:[manual]}),200);
-  await Promise.all([tick(),tick(),tick(),tick()]);
+  await tick();
+  assert.deepEqual(readJobs,[manual.qrValue],'a new scan takes priority on the next scheduled lease');
+  await tick();
+  await tick();
   assert.deepEqual(readJobs.toSorted(),[job.qrValue,invoiceOrigin+'history-only',manual.qrValue].toSorted());
   const status=expect(await request(api+'/invoice-status'),200);
   assert.deepEqual(status.counts,{already_confirmed:1,completed:3,review:6});
