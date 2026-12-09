@@ -5,6 +5,7 @@
   const km=n=>Number(n).toLocaleString('el-GR')+' χλμ.';
   const date=d=>M.date(d)?M.date(d).split('-').reverse().join('/'):'Χωρίς ημερομηνία';
   const A=()=>root.FleetFollowupAdapter;
+  const cloud=()=>Boolean(root.FleetCloudAccess);
   let dialog=null,bikes=[],documents=[],outbox=[],tab='pending',filter={bikeId:'',from:'',to:'',includeExempt:false},attentionKeys=null,request=0,recoveryTimer=0,recoveryActive=false;
   let invoiceCoverage = false, qrAlerts = false;
   const pathApi=(path,options)=>A().api(path,options);
@@ -107,7 +108,9 @@
   }
   function bulkRecoverable(records){return A().cloudQueue?cloudRecoverable(records):recoverable(records);}
 
+  function eligible(records){return cloud()?recoverable(records).filter(r=>['error','delayed'].includes(r.status)&&(r.jobId||r.invoiceData?.qrJobId||r.qrUrl||r.invoiceData?.qrUrl)):recoverable(records);}
   async function watchRecovery(resume=false){
+    if(cloud())return;
     clearTimeout(recoveryTimer);const d=dialog,context=A().context?.();if(!d?.open)return;
     if(A().cloudQueue)return;
     try{
@@ -172,6 +175,23 @@
     const records=bulkRecoverable(classify().invoices).filter(r=>!ids||ids.has(String(r.bikeId)+':'+String(r.entryId)));
     if(!records.length)return A().toast('Δεν υπάρχουν διαθέσιμα αποτυχημένα τιμολόγια για νέα προσπάθεια με αυτά τα φίλτρα.');
     if(A().cloudQueue)return recoverCloudflareAll(records,d,context);
+    if(cloud()){
+      recoveryActive=true;render();
+      let queued=0,completed=0;const failures=[];
+      try{
+        if(!root.confirm('Επανάληψη '+records.length+' τιμολογίων στο Cloudflare;'))return;
+        for(const r of records){
+          if(context!==A().context?.()||!A().canManage())break;
+          try{
+            const result=await pathApi('/api/admin/service-documents/restart',{method:'POST',body:{jobId:r.jobId||r.invoiceData?.qrJobId||'',bikeId:r.bikeId,entryId:r.entryId,qrUrl:r.qrUrl||r.invoiceData?.qrUrl||''}});
+            if(result.queued&&result.jobId)queued++;else if(result.status==='completed'&&result.attachment)completed++;else throw new Error(result.error||'Δεν επιβεβαιώθηκε η υποβολή');
+          }catch(error){failures.push((r.name||r.bikeName||'Τιμολόγιο')+': '+error.message);}
+          if(d.open)d.querySelector('[data-recovery-status]').textContent='Cloudflare · Στην ουρά: '+queued+' · Ολοκληρωμένα: '+completed+' · Αποτυχίες: '+failures.length+' · '+failures.join(' · ');
+        }
+        if(d.open&&context===A().context?.())await load();
+      }finally{recoveryActive=false;if(d.open)render();}
+      return;
+    }
     const mode=await new Promise(resolve=>{
       const choose=U.dialog('Επανάληψη '+records.length+' τιμολογίων','<p>Η λίστα αποθηκεύεται στον Server και διαβάζεται σε μικρές ομάδες, ακόμη κι αν κλείσεις την εφαρμογή. Οι επιβεβαιωμένες διορθώσεις διατηρούνται. Νέες διαφορές παραμένουν προς έλεγχο.</p><div class="service-tools-toolbar"><button class="primary-button" data-recovery-mode="server-first">Server πρώτα</button><button class="secondary-button" data-recovery-mode="workers-ai">Αναγκαστικά Workers AI</button><button class="ghost-button" data-recovery-back>Πίσω</button></div><p class="service-action-help">Server πρώτα: τοπική ανάγνωση και AI μόνο αν χρειαστεί. Workers AI: απαιτεί πρόσβαση στην υπηρεσία AI. QR χωρίς PDF ανακτώνται πρώτα στον Server.</p>');
       let value=null;choose.onclick=e=>{const button=e.target.closest('[data-recovery-mode]');if(button){value=button.dataset.recoveryMode;choose.close();}else if(e.target.closest('[data-recovery-back]'))choose.close();};choose.addEventListener('close',()=>resolve(value),{once:true});
