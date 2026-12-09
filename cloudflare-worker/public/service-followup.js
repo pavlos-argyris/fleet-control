@@ -90,12 +90,26 @@
     dialog.querySelector('h2').textContent=tab==='missing'?'Service χωρίς τιμολόγιο':tab==='mileage'?'Έλεγχος ιστορικού χιλιομέτρων':'Εκκρεμότητες στόλου';
     dialog.querySelector('[data-followup-explanation]').textContent=tab==='missing'?'Εδώ βρίσκεις service χωρίς συνδεδεμένο PDF. Πρόσθεσε QR ή αρχείο στην υπάρχουσα καταχώρηση. Αν δεν πρόκειται να έχει τιμολόγιο, δήλωσέ το με εξήγηση· το service δεν διαγράφεται.':tab==='mileage'?'Εδώ εμφανίζονται καταγραφές με λιγότερα χιλιόμετρα από προηγούμενη ημερομηνία. Με «Έλεγχος καταχώρησης» διορθώνεις τα στοιχεία. Με «Είναι σωστό» κρατάς την ένδειξη και εξηγείς τη διαφορά.':'Εδώ συγκεντρώνονται τιμολόγια προς έλεγχο, αναγνώσεις που καθυστερούν ή απέτυχαν και αρχεία που περιμένουν αποστολή από αυτή τη συσκευή. Η ενέργεια σε κάθε κάρτα δείχνει το επόμενο βήμα.';
     dialog.querySelector('[data-followup-caption]').textContent=tab==='pending'?'Οι τοπικές αποστολές αφορούν αυτή τη συσκευή και τον λογαριασμό σου. Service χωρίς τιμολόγιο και έλεγχοι χιλιομέτρων εμφανίζονται στις διπλανές καρτέλες.':tab==='mileage'?'Συγκρίνονται καταγραφές διαφορετικών ημερών. Η επιβεβαίωση ισχύει μόνο για αυτές τις δύο ημερομηνίες και ενδείξεις. Δεν αλλάζει χιλιόμετρα ή κύκλους service.':'Η περίοδος αφορά την ημερομηνία service. Η εξαίρεση καταγράφει ποιος την έκανε και γιατί.';
-    const bulk=dialog.querySelector('[data-followup-recover]');if(bulk){const count=recoverable(data.invoices).length;bulk.hidden=tab!=='pending'||!count;bulk.disabled=recoveryActive;bulk.textContent='Επανάληψη όλων ('+count+')';}
+    const bulk=dialog.querySelector('[data-followup-recover]');if(bulk){const count=bulkRecoverable(data.invoices).length;bulk.hidden=tab!=='pending'||!count;bulk.disabled=recoveryActive;bulk.textContent='Επανάληψη όλων ('+count+')';}const resume=dialog.querySelector('[data-recovery-resume]');if(resume&&A().cloudQueue)resume.hidden=true;
     dialog.dataset.count=String(rows.length);dialog.followupData=data;
   }
   function recoverable(records){const seen=new Set();return records.filter(r=>!['confirmed','processing'].includes(r.status)&&(r.key||r.jobId||r.qrUrl)&&!seen.has(r.key||r.jobId||r.id)&&seen.add(r.key||r.jobId||r.id));}
+  function cloudRecoverable(records){
+    const seen=new Set();
+    return records.filter(r=>{
+      if(!['error','delayed'].includes(String(r.status)))return false;
+      const job=String(r.jobId||r.invoiceData?.qrJobId||'');
+      const qr=String(r.qrUrl||r.invoiceData?.qrUrl||'');
+      const key=job||qr;
+      if(!key||seen.has(key))return false;
+      seen.add(key);return true;
+    });
+  }
+  function bulkRecoverable(records){return A().cloudQueue?cloudRecoverable(records):recoverable(records);}
+
   async function watchRecovery(resume=false){
     clearTimeout(recoveryTimer);const d=dialog,context=A().context?.();if(!d?.open)return;
+    if(A().cloudQueue)return;
     try{
       let data=await pathApi('/api/admin/service-documents/reprocess-batch',{forceRead:true});
       if(!d.open||context!==A().context?.())return;
@@ -108,10 +122,56 @@
       render();if(wasActive&&!active)await load();if(active)recoveryTimer=setTimeout(()=>{if(!document.hidden)watchRecovery();},15000);
     }catch(error){if(d.open&&context===A().context?.())d.querySelector('[data-recovery-status]').textContent='Δεν ανανεώθηκε η πρόοδος: '+error.message+' Η αποθηκευμένη ουρά διατηρείται.';}
   }
+  async function recoverCloudflareAll(records,d,context){
+    const confirmed=await new Promise(resolve=>{
+      const choice=U.dialog('Επανάληψη '+records.length+' τιμολογίων',
+        '<p>Κάθε αποτυχημένο QR θα υποβληθεί ξεχωριστά στην ουρά Cloudflare. Η D1 αποθηκεύει κάθε νέα προσπάθεια με το υπάρχον αναγνωριστικό της, χωρίς να δημιουργούνται διπλά τιμολόγια. Η ανάγνωση συνεχίζεται αυτόματα από τον Worker, ακόμη κι αν κλείσεις το παράθυρο μετά την υποβολή.</p>'+
+        '<div class="service-tools-toolbar"><button type="button" class="primary-button" data-cloud-recovery-start>Έναρξη επανάληψης</button><button type="button" class="ghost-button" data-cloud-recovery-cancel>Ακύρωση</button></div>'+
+        '<p class="service-action-help">Τα τιμολόγια που είναι ήδη σε επεξεργασία ή ολοκληρωμένα δεν υποβάλλονται ξανά.</p>');
+      let accepted=false;
+      choice.querySelector('[data-cloud-recovery-start]').onclick=()=>{accepted=true;choice.close();};
+      choice.querySelector('[data-cloud-recovery-cancel]').onclick=()=>choice.close();
+      choice.addEventListener('close',()=>resolve(accepted),{once:true});
+    });
+    if(!confirmed||!d.open||context!==A().context?.()||!A().canManage())return;
+    recoveryActive=true;render();
+    let queued=0,completed=0,skipped=0;const failures=[];
+    try{
+      for(let index=0;index<records.length;index++){
+        if(context!==A().context?.()||!A().canManage()){skipped=records.length-index;break;}
+        const r=records[index],name=r.name||('Τιμολόγιο '+(index+1));
+        try{
+          const result=await A().retry({...r,silent:true,qrUrl:r.qrUrl||r.invoiceData?.qrUrl||''});
+          if(result?.queued===true||result?.status==='processing')queued++;
+          else if(result?.attachment||result?.status==='completed')completed++;
+          else throw new Error(result?.error||result?.message||'Το Cloudflare δεν επιβεβαίωσε την καταχώριση στην ουρά.');
+        }catch(error){failures.push({name,error:String(error.message||error).slice(0,400)});}
+        if(d.open&&context===A().context?.()){
+          const node=d.querySelector('[data-recovery-status]');
+          if(node)node.textContent='Cloudflare · Υποβολή '+(index+1)+'/'+records.length+' · Στην ουρά: '+queued+' · Ήδη ολοκληρωμένα: '+completed+' · Αποτυχίες: '+failures.length;
+        }
+      }
+      if(d.open&&context===A().context?.()){
+        const detail=failures.map(item=>item.name+': '+item.error).join(' · ');
+        const node=d.querySelector('[data-recovery-status]');
+        if(node)node.textContent='Cloudflare: στην ουρά '+queued+' · ήδη ολοκληρωμένα '+completed+' · αποτυχίες '+failures.length+
+          (skipped?' · δεν υποβλήθηκαν '+skipped+' λόγω αλλαγής σύνδεσης/δικαιωμάτων':'')+
+          (detail?' · '+detail:'')+' · Η ανάλυση συνεχίζεται στον Worker.';
+        A().toast(failures.length?'Υποβλήθηκαν '+queued+' τιμολόγια. '+failures.length+' χρειάζονται έλεγχο.':
+          'Υποβλήθηκαν '+queued+' τιμολόγια στην ουρά Cloudflare.');
+        await load();
+      }
+    }finally{
+      recoveryActive=false;
+      if(d.open&&context===A().context?.())render();
+    }
+  }
   async function recoverAll(entryIds){
     const d=dialog,context=A().context?.();if(!d?.open||!A().canManage()||recoveryActive)return;
-    const ids=entryIds?new Set(entryIds):null,records=recoverable(classify().invoices).filter(r=>!ids||ids.has(String(r.bikeId)+':'+String(r.entryId)));
-    if(!records.length)return A().toast('Δεν υπάρχουν διαθέσιμα τιμολόγια για νέα προσπάθεια με αυτά τα φίλτρα.');
+    const ids=entryIds?new Set(entryIds):null;
+    const records=bulkRecoverable(classify().invoices).filter(r=>!ids||ids.has(String(r.bikeId)+':'+String(r.entryId)));
+    if(!records.length)return A().toast('Δεν υπάρχουν διαθέσιμα αποτυχημένα τιμολόγια για νέα προσπάθεια με αυτά τα φίλτρα.');
+    if(A().cloudQueue)return recoverCloudflareAll(records,d,context);
     const mode=await new Promise(resolve=>{
       const choose=U.dialog('Επανάληψη '+records.length+' τιμολογίων','<p>Η λίστα αποθηκεύεται στον Server και διαβάζεται σε μικρές ομάδες, ακόμη κι αν κλείσεις την εφαρμογή. Οι επιβεβαιωμένες διορθώσεις διατηρούνται. Νέες διαφορές παραμένουν προς έλεγχο.</p><div class="service-tools-toolbar"><button class="primary-button" data-recovery-mode="server-first">Server πρώτα</button><button class="secondary-button" data-recovery-mode="workers-ai">Αναγκαστικά Workers AI</button><button class="ghost-button" data-recovery-back>Πίσω</button></div><p class="service-action-help">Server πρώτα: τοπική ανάγνωση και AI μόνο αν χρειαστεί. Workers AI: απαιτεί πρόσβαση στην υπηρεσία AI. QR χωρίς PDF ανακτώνται πρώτα στον Server.</p>');
       let value=null;choose.onclick=e=>{const button=e.target.closest('[data-recovery-mode]');if(button){value=button.dataset.recoveryMode;choose.close();}else if(e.target.closest('[data-recovery-back]'))choose.close();};choose.addEventListener('close',()=>resolve(value),{once:true});
