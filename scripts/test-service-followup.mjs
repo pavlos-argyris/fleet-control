@@ -133,7 +133,4 @@ w.FleetFollowup.reset();
 w.FleetFollowupAdapter.cloudQueue=false;
 w.close();
 
-console.log('OK service follow-up: same-day ambiguity excluded, bound chronology acknowledgements, date/plate filters, explicit invoice exemptions, queued/processing exclusions, actual unified DOM actions, legacy recovery preservation, Cloudflare D1 retry-only batch and escaping.');
-w.close();
-
-console.log('OK service follow-up: same-day ambiguity excluded, bound chronology acknowledgements, date/plate filters, explicit invoice exemptions, queued/processing exclusions, actual unified DOM actions and escaping.');
+console.log('OK service follow-up: same-day ambiguity excluded, bound chronology acknowledgements, date/plate filters, explicit invoice exemptions, queued/processing exclusions, actual unified DOM actions, legacy recovery preservation, Cloudflare per-job queue retry and escaping.');
