@@ -35,8 +35,10 @@ for (const name of refs) {
 // Apply only the Cloud transport hooks to the generated bundle. The shared
 // source and versioned Direct release assets retain their published bytes.
 const outputAssets = path.relative(root,path.join(target,'assets','v'+version)).split(path.sep).join('/');
-execFileSync('git',['apply','--no-index','--directory='+outputAssets,
-  path.join(root,'cloudflare-worker/hybrid-fleet/classic-app.patch')],{cwd:root,stdio:'inherit'});
+for (const patch of ['classic-app.patch','classic-followup.patch']) {
+  execFileSync('git',['apply','--no-index','--directory='+outputAssets,
+    path.join(root,'cloudflare-worker/hybrid-fleet',patch)],{cwd:root,stdio:'inherit'});
+}
 
 // Apply the Cloud-only follow-up adapter hooks using exact source anchors.
 // Keeping this separate from the large contextual diff avoids brittle line offsets.

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
@@ -76,6 +77,9 @@ assert.match(qrDialog.querySelector('[data-followup-message]').textContent,/offl
 assert.equal(qrDialog.querySelectorAll('.followup-card').length,62);
 
 w.FleetFollowup.reset();
+execFileSync(process.execPath,['scripts/prepare-fleet-cloud-ui.mjs']);
+const webVersion=JSON.parse(fs.readFileSync('release-config.json','utf8')).web.version;
+w.eval(fs.readFileSync('.build/fleet-cloud-ui/fleet-ui/assets/v'+webVersion+'/service-followup.js','utf8'));
 const cloudDocs=[
  {id:'cloud-job-one',jobId:'cloud-job-one',bikeId:'cloud-bike',entryId:'cloud-service-1',name:'one.pdf',status:'error',canRestart:true},
  {id:'cloud-job-two',bikeId:'cloud-bike',entryId:'cloud-service-2',name:'two.pdf',status:'error',canRestart:false},
