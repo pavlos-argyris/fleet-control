@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
@@ -74,6 +75,66 @@ await new Promise(resolve=>setImmediate(resolve));
 assert.equal(qrDialog.dataset.count,'62','Temporary server failure does not erase known alert cases');
 assert.match(qrDialog.querySelector('[data-followup-message]').textContent,/offline/);
 assert.equal(qrDialog.querySelectorAll('.followup-card').length,62);
+
+w.FleetFollowup.reset();
+execFileSync(process.execPath,['scripts/prepare-fleet-cloud-ui.mjs']);
+const webVersion=JSON.parse(fs.readFileSync('release-config.json','utf8')).web.version;
+w.eval(fs.readFileSync('.build/fleet-cloud-ui/fleet-ui/assets/v'+webVersion+'/service-followup.js','utf8'));
+const cloudDocs=[
+ {id:'cloud-job-one',jobId:'cloud-job-one',bikeId:'cloud-bike',entryId:'cloud-service-1',name:'one.pdf',status:'error',canRestart:true},
+ {id:'cloud-job-two',bikeId:'cloud-bike',entryId:'cloud-service-2',name:'two.pdf',status:'error',canRestart:false},
+ {id:'cloud-queued',jobId:'cloud-queued',bikeId:'cloud-bike',entryId:'cloud-service-3',name:'queued.pdf',status:'processing',queueStatus:'queued'},
+ {id:'cloud-done',bikeId:'cloud-bike',entryId:'cloud-service-4',name:'done.pdf',status:'confirmed',key:'confirmed-key'},
+ {id:'cloud-pdf',bikeId:'cloud-bike',entryId:'cloud-service-5',name:'file-only.pdf',status:'review',key:'cloud-pdf-key',cloudPdfRetry:true}
+];
+w.FleetServiceModel.loadInvoiceDocuments=async()=>({documents:cloudDocs});
+const cloudBike={id:'cloud-bike',name:'ΒΤΟ 756',history:[]};
+const cloudWrites=[],cloudApiPaths=[],cloudToasts=[];
+let savedBatch=null,dropReceipt=true;
+Object.assign(w.FleetFollowupAdapter,{
+ cloudQueue:true,context:()=> 'pin-session-1',getBikes:()=>[cloudBike],loadBikes:async()=>[cloudBike],
+ getOutbox:async()=>[],toast:message=>cloudToasts.push(message),
+ api:async(path,options)=>{
+   cloudApiPaths.push(path);
+   assert.match(path,/^\/api\/admin\/service-documents\/retry-batch/);
+   if(options?.method==='POST'){
+     cloudWrites.push(JSON.parse(JSON.stringify(options.body)));
+     savedBatch={id:options.body.batchId,active:true,total:2,counts:{queued:1,running:1,completed:0,review:0,deferred:0},failures:[]};
+     if(dropReceipt){dropReceipt=false;throw new Error('Συνθετική διακοπή μετά την αποθήκευση');}
+   }
+   return {batch:savedBatch};
+ },
+ retry:async()=>assert.fail('The browser must never fan out Cloudflare jobs')
+});
+await w.FleetFollowup.open('pending');
+const cloudDialog=w.document.querySelector('.followup-dialog');
+const cloudBulk=cloudDialog.querySelector('[data-followup-recover]');
+assert.equal(cloudBulk.hidden,false);
+assert.match(cloudBulk.textContent,/2/);
+const clickCloudConfirm=action=>{
+  const box=[...w.document.querySelectorAll('.service-tools-dialog')].find(node=>node.open&&node.querySelector('[data-cloud-recovery-start]'));
+  assert.ok(box);
+  box.querySelector('[data-cloud-recovery-'+action+']').click();
+};
+cloudBulk.click();
+clickCloudConfirm('cancel');
+await new Promise(resolve=>setTimeout(resolve,10));
+assert.equal(cloudWrites.length,0);
+cloudBulk.click();
+clickCloudConfirm('start');
+await new Promise(resolve=>setTimeout(resolve,10));
+assert.equal(cloudWrites.length,1);
+assert.deepEqual(cloudWrites[0].items,[{jobId:'cloud-job-one'},{key:'cloud-pdf-key'}]);
+cloudBulk.click();
+clickCloudConfirm('start');
+await new Promise(resolve=>setTimeout(resolve,10));
+assert.deepEqual(cloudWrites,[cloudWrites[0],cloudWrites[0]]);
+assert.equal(cloudApiPaths.some(path=>path.includes('reprocess-batch')),false);
+assert.match(cloudDialog.querySelector('[data-recovery-status]').textContent,/Στην ουρά 1 · Σε επεξεργασία 1/);
+assert.match(cloudToasts.at(-1),/Η παρτίδα αποθηκεύτηκε/);
+cloudDialog.querySelector('[data-followup-close]').click();
+w.FleetFollowup.reset();
+w.FleetFollowupAdapter.cloudQueue=false;
 w.close();
 
-console.log('OK service follow-up: same-day ambiguity excluded, bound chronology acknowledgements, date/plate filters, explicit invoice exemptions, queued/processing exclusions, actual unified DOM actions and escaping.');
+console.log('OK service follow-up: same-day ambiguity excluded, bound chronology acknowledgements, date/plate filters, explicit invoice exemptions, queued/processing exclusions, actual unified DOM actions, legacy recovery preservation, Cloudflare atomic QR/PDF retry and escaping.');

@@ -271,15 +271,6 @@ index 5d679db..63156db 100644
      await window.FleetServiceStorage.put(serviceStorageScope(),'outbox',entryId,{bikeId,entryId,items,authorityGeneration:window.FleetPrimary?.generation(new URL(apiBase||location.href).origin)||''});
    }
    async function queueExistingServiceQr(bike, entry, value) {
-@@ -4860,7 +4924,7 @@
-     localDiagnostics:async()=>({outbox:(await window.FleetServiceStorage?.list(serviceStorageScope(),'outbox')||[]).length,failedSaves:Array.from(backgroundHistorySaves.values()).filter(j=>j.status==='error').length}),
-     saveWorkbook:async(blob,name)=>{if(window.AndroidFleet?.exportHistoryExcel){window.AndroidFleet.exportHistoryExcel(await blobToBase64(blob),name);return;}const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),60000);},
-     saveDiagnosticReport:report=>{if(window.AndroidFleet?.exportDiagnosticReport)window.AndroidFleet.exportDiagnosticReport(JSON.stringify(report));else{const u=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=u;a.download='Fleet_Diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),60000);}},
--    api:async(path,options)=>{options=options||{};const response=await fetch(apiBase+path,{method:options.method||'GET',headers:{...requestHeaders(!!options.body),...options.headers},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:options.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||'Δεν ολοκληρώθηκε η ενέργεια.'),{status:response.status,code:data.code,rayId:response.headers.get('cf-ray')||''});return data;},
-+    api:async(path,options)=>{options=options||{};if(cloudSession&&path==='/api/snapshot')return {bikes:await loadFleetRecords()};const response=await fetch(apiBase+path,{method:options.method||'GET',headers:{...requestHeaders(!!options.body),...options.headers},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:options.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||'Δεν ολοκληρώθηκε η ενέργεια.'),{status:response.status,code:data.code,rayId:response.headers.get('cf-ray')||''});return data;},
-     applyBike:bike=>{mergeBackgroundBike(bike);saveBikes();renderHome();if(activeBikeId===bike.id)renderDetail();},
-     edit:(bikeId,entryId,purpose)=>withBikeRecord(bikeId,()=>{openDetail(bikeId);openHistoryEntryDialog(entryId);if(purpose==='invoice'){elements.historyEntryReason.value='Προσθήκη τιμολογίου σε υπάρχον service';elements.historyEntryInvoiceQrValue.focus();elements.historyEntryInvoiceQrValue.scrollIntoView({block:'nearest'});}}),
-     review:record=>withBikeRecord(record.bikeId,()=>{openDetail(record.bikeId);return reviewStoredServiceDocument(record.entryId,record.key);}),
 @@ -5188,7 +5252,7 @@
      elements.installButton.classList.add("is-hidden");
    }

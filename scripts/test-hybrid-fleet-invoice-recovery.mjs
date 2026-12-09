@@ -163,6 +163,7 @@ try {
   assert.equal((await db.prepare('SELECT status FROM fleet_invoice_jobs WHERE operation_id=?').bind(jobs[0].operationId).first()).status,'completed');
   await db.prepare('UPDATE fleet_invoice_jobs SET available_at=0 WHERE operation_id=?').bind(jobs.at(-1).operationId).run();
   await process();
+  await process();
   const queue=expect(await call(sync+'/invoice-status'),200);
   assert.equal(queue.counts.completed,2,JSON.stringify(queue));
   assert.equal(queue.counts.already_confirmed,1);

@@ -1,11 +1,13 @@
 import { fleetCard } from '../src/snapshot-store.js';
 import { readIndexedBaselineRow, verifiedFleetArchiveReader } from './baseline-projection.js';
+import { visibleReconciledInvoice } from './invoice-identity.js';
+import { invoiceReason, retryableInvoiceReasons } from './invoice-retry.js';
 import { fleetError, validFleetRecordId } from './ledger.js';
 
 const machineWhere = "kind='machine' AND machine_id=record_id AND deleted=0";
 const head = 'SELECT COALESCE(MAX(cursor),0) AS version FROM fleet_mutations';
 const visibleHistory = "kind IN ('service','mileage') AND deleted=0";
-export const classicVisibleInvoice = `(NOT COALESCE(json_extract(i.data,'$.documentOnly'),0) OR NOT EXISTS(
+export const classicVisibleInvoice = `(${visibleReconciledInvoice}) AND (NOT COALESCE(json_extract(i.data,'$.documentOnly'),0) OR NOT EXISTS(
   SELECT 1 FROM fleet_records c WHERE c.kind='invoice' AND c.machine_id=i.machine_id AND c.deleted=0
     AND c.service_id=i.service_id AND json_extract(c.data,'$.sourceSha256')=json_extract(i.data,'$.sha256')
 ))`;
@@ -39,7 +41,8 @@ export function invoiceFile(machineId, row, preview) {
   const invoice = JSON.parse(row.data);
   const key = documentKey(machineId, row.service_id, 'invoice', row.record_id);
   if (invoice.documentOnly) return {id:row.record_id,key,name:invoice.name,originalName:invoice.name,
-    size:invoice.size,contentType:invoice.contentType,uploadedAt:invoice.uploadedAt,uploadId:invoice.uploadId};
+    size:invoice.size,contentType:invoice.contentType,uploadedAt:invoice.uploadedAt,uploadId:invoice.uploadId,
+    ...(invoice.contentType==='application/pdf'?{cloudPdfRetry:true}:{})};
   const { portalTables, sourcePhotoKey, attachmentKey, sourceSha256, ...ocr } = invoice;
   if (preview && ocr.rawText) {
     delete ocr.rawText;
@@ -62,7 +65,7 @@ export function invoiceFile(machineId, row, preview) {
       sourcePhoto: {
         key: documentKey(machineId, row.service_id, 'photo', row.record_id),
         name: 'Πρωτότυπο',
-        contentType: 'image/jpeg'
+        contentType: invoice.matchAuthority==='original-service-pdf'?'application/pdf':'image/jpeg'
       }
     } : {})
   };
@@ -74,9 +77,9 @@ function queueInvoiceData(job) {
   return {
     qrJobId: job.operation_id, source: 'qr', qrUrl: incoming.qrUrl || incoming.qrValue,
     qrProcessingStatus: job.status === 'review' ? 'error' : 'processing',
-    qrProcessingError: job.status === 'review' ? 'Το τιμολόγιο χρειάζεται έλεγχο.' : '',
-    qrProcessingStage: job.status === 'running' ? 'Ανάγνωση τιμολογίου' : 'Στην ουρά',
-    qrProcessingProgress: job.status === 'running' ? '35' : '5'
+    qrProcessingError: job.status==='review'?invoiceReason(job.reason||'unverified'):'',
+    qrProcessingStage: invoiceReason(job.reason)||(job.status==='running'?'Ανάγνωση τιμολογίου':'Στην ουρά'),
+    qrProcessingProgress:'0'
   };
 }
 
@@ -96,7 +99,7 @@ export async function fleetClassicBike(db, id, preview = false) {
          AND i.machine_id=l.machine_id AND i.service_id=l.service_id
          AND (json_extract(i.data,'$.attachmentKey')=l.file_key OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key))
       ORDER BY d.start_byte LIMIT 5001`, id),
-    byMachine(db, `SELECT operation_id,service_id,status,input FROM fleet_invoice_jobs
+    byMachine(db, `SELECT operation_id,service_id,status,reason,input FROM fleet_invoice_jobs
       WHERE machine_id=? AND status IN ('queued','running','review')
       ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, available_at DESC LIMIT 501`, id)
   ]);
@@ -116,7 +119,8 @@ export async function fleetClassicBike(db, id, preview = false) {
     const read = await verifiedFleetArchiveReader(db);
     for (const doc of documents.results) {
       const { name, contentType, size } = await readIndexedBaselineRow(read,doc);
-      attach(doc.service_id,{ name,contentType,size,id:doc.record_id,key:documentKey(id,doc.service_id,'original',doc.record_id) });
+      attach(doc.service_id,{ name,contentType,size,id:doc.record_id,key:documentKey(id,doc.service_id,'original',doc.record_id),
+        ...(contentType==='application/pdf'?{cloudPdfRetry:true}:{}) });
     }
   }
   for (const job of jobs.results) if (!pending.has(job.service_id)) pending.set(job.service_id, queueInvoiceData(job));
@@ -153,7 +157,7 @@ export function classicBikeView(result, view) {
 }
 
 export async function fleetClassicQueue(db) {
-  const { results } = await db.prepare(`SELECT j.machine_id,j.service_id,j.status,j.operation_id,j.input
+  const { results } = await db.prepare(`SELECT j.machine_id,j.service_id,j.status,j.reason,j.operation_id,j.input
     FROM fleet_invoice_jobs j WHERE j.status IN ('queued','running','review')
     AND EXISTS(SELECT 1 FROM fleet_records s WHERE s.kind='service' AND s.machine_id=j.machine_id
       AND s.record_id=j.service_id AND s.deleted=0)
@@ -166,7 +170,7 @@ export async function fleetClassicQueue(db) {
 export async function fleetClassicInvoiceList(db, cursor) {
   if (cursor && !/^\d{1,16}:\d{1,5}$/.test(cursor)) throw fleetError(400, 'invalid_fleet_target');
   const [basis, offset = 0] = (cursor || '').split(':').map(Number);
-  const [stamp, invoiceRows, jobs] = await db.batch([
+  const [stamp, invoiceRows, jobs, files] = await db.batch([
     db.prepare(head),
     db.prepare(`SELECT i.record_id,i.machine_id,i.service_id,
       json_remove(i.data,'$.rawText','$.portalTables') AS data,
@@ -177,13 +181,23 @@ export async function fleetClassicInvoiceList(db, cursor) {
       JOIN fleet_records s ON s.machine_id=i.machine_id AND s.kind='service' AND s.record_id=i.service_id AND s.deleted=0
       WHERE i.kind='invoice' AND i.deleted=0 AND ${classicVisibleInvoice}
       ORDER BY i.machine_id,i.record_id LIMIT 33 OFFSET ?`).bind(offset),
-    db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.input,
+    db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.reason,j.input,
       json_extract(b.data,'$.name') AS bike_name,json_extract(s.data,'$.date') AS service_date,
       json_extract(s.data,'$.km') AS service_km FROM fleet_invoice_jobs j
       LEFT JOIN fleet_records b ON b.machine_id=j.machine_id AND b.kind='machine' AND b.record_id=b.machine_id AND b.deleted=0
       LEFT JOIN fleet_records s ON s.machine_id=j.machine_id AND s.kind='service' AND s.record_id=j.service_id AND s.deleted=0
       WHERE ?=0 AND j.status IN ('queued','running','review')
-      ORDER BY j.available_at,j.operation_id LIMIT 501`).bind(offset)
+      ORDER BY j.available_at,j.operation_id LIMIT 501`).bind(offset),
+    db.prepare(`SELECT l.file_key,l.machine_id,l.service_id,d.details,
+      json_extract(b.data,'$.name') AS bike_name,json_extract(s.data,'$.date') AS service_date
+      FROM fleet_baseline_document_links l JOIN fleet_baseline_rows d ON d.kind='document' AND d.machine_id='' AND d.record_id=l.file_key
+      JOIN fleet_records b ON b.kind='machine' AND b.machine_id=l.machine_id AND b.record_id=b.machine_id AND b.deleted=0
+      JOIN fleet_records s ON s.kind='service' AND s.machine_id=l.machine_id AND s.record_id=l.service_id AND s.deleted=0
+      WHERE ?=0 AND (json_extract(d.details,'$.contentType')='application/pdf'
+        OR (json_extract(d.details,'$.contentType') IS NULL AND lower(l.file_key) LIKE '%.pdf'))
+      AND NOT EXISTS(SELECT 1 FROM fleet_records i WHERE i.kind='invoice' AND i.deleted=0
+        AND i.machine_id=l.machine_id AND (json_extract(i.data,'$.attachmentKey')=l.file_key
+          OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key)) LIMIT 501`).bind(offset)
   ]);
   const version = stamp.results[0].version;
   if (cursor && basis !== version) throw fleetError(409, 'invoice_list_changed');
@@ -194,12 +208,25 @@ export async function fleetClassicInvoiceList(db, cursor) {
       serviceDate:row.service_date, serviceKm:row.service_km, status:file.ocr?'confirmed':'review', invoiceData:file.ocr,
       invoiceDate:file.ocr?.invoiceDate };
   });
+  const retrySourceKeys=new Set();
   for (const job of jobs.results) {
+    const source=JSON.parse(job.input);
+    const key=source.source==='stored-pdf'?documentKey(job.machine_id,job.service_id,source.sourceRevision?'invoice':'original',source.sourceId):'';
+    if (key) retrySourceKeys.add(key);
     documents.push({ id:job.operation_id, jobId:job.operation_id, bikeId:job.machine_id, bikeName:job.bike_name,
       entryId:job.service_id, serviceDate:job.service_date, serviceKm:job.service_km,
-      status:job.status==='review'?'error':'pending', invoiceData:queueInvoiceData(job),
-      ...(job.status==='review'?{error:'Το τιμολόγιο χρειάζεται έλεγχο.'}:{}) });
+      name:source.name||'Τιμολόγιο QR', key, queueStatus:job.status,
+      status:job.status==='review'?'error':'processing', invoiceData:queueInvoiceData(job),
+      canRestart:job.status==='review'&&retryableInvoiceReasons.includes(job.reason),
+      ...(job.status==='review'?{error:invoiceReason(job.reason||'unverified')}:{}) });
+  }
+  if (files.results.length>500) throw fleetError(409,'fleet_history_edit_limit');
+  for (const row of files.results) {
+    const data=JSON.parse(row.details);
+    const key=documentKey(row.machine_id,row.service_id,'original',row.file_key);
+    documents.push({id:key,key,name:data.name||row.file_key.split('/').at(-1),contentType:'application/pdf',size:data.size,
+      bikeId:row.machine_id,bikeName:row.bike_name,entryId:row.service_id,serviceDate:row.service_date,status:'review',cloudPdfRetry:true});
   }
   const hasMore=invoiceRows.results.length>32;
-  return { documents, serverVersion:version, hasMore, nextCursor:hasMore?version+':'+(offset+32):'' };
+  return { documents:documents.filter(item=>item.jobId||!retrySourceKeys.has(item.key)), serverVersion:version, hasMore, nextCursor:hasMore?version+':'+(offset+32):'' };
 }

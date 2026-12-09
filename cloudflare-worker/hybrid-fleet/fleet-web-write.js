@@ -172,12 +172,13 @@ export async function routeFleetWebWrite(request,env,respond,source) {
   if (env.FLEET_INVOICE_PROCESSING!=='1'||!env.FLEET_INVOICE_READER||!env.FLEET_DOCUMENTS)
     throw fleetError(503,'invoice_reader_unavailable');
   const {operationId,machineId,serviceId,qrValue}=input??{};
-  if (!uuid.test(operationId||'')||!validFleetRecordId(machineId)||!validFleetRecordId(serviceId)||
+  const automatic=machineId===''&&serviceId===''&&!source;
+  if (!uuid.test(operationId||'')||(!automatic&&(!validFleetRecordId(machineId)||!validFleetRecordId(serviceId)))||
       typeof qrValue!=='string'||qrValue.length>4096||Object.keys(input).some(k=>!['operationId','machineId','serviceId','qrValue'].includes(k)))
     throw invalid();
   const epoch=await currentEpoch(env.FLEET_DB);
   return respond(await stageInvoiceJobs(env,{...auth,scope:'fleet-web'},epoch,{jobs:[{
     operationId,machineId,serviceId,qrValue:qrValue.trim(),sourceKey:source?.key || '',sourceSha256:source?.sha256 || '',
-    explicitId:operationId,source:'targeted-scan',sourceId:operationId
+    explicitId:automatic?'':operationId,source:automatic?'automatic-scan':'targeted-scan',sourceId:operationId
   }]}));
 }

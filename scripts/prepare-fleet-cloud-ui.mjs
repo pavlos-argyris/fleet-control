@@ -35,13 +35,44 @@ for (const name of refs) {
 // Apply only the Cloud transport hooks to the generated bundle. The shared
 // source and versioned Direct release assets retain their published bytes.
 const outputAssets = path.relative(root,path.join(target,'assets','v'+version)).split(path.sep).join('/');
-execFileSync('git',['apply','--no-index','--directory='+outputAssets,
-  path.join(root,'cloudflare-worker/hybrid-fleet/classic-app.patch')],{cwd:root,stdio:'inherit'});
+for (const patch of ['classic-app.patch','classic-followup.patch']) {
+  execFileSync('git',['apply','--no-index','--directory='+outputAssets,
+    path.join(root,'cloudflare-worker/hybrid-fleet',patch)],{cwd:root,stdio:'inherit'});
+}
+
+// Apply the Cloud-only follow-up adapter hooks using exact source anchors.
+// Keeping this separate from the large contextual diff avoids brittle line offsets.
+const cloudAppPath = path.join(target,'assets','v'+version,'app.js');
+let cloudApp = readFileSync(cloudAppPath,'utf8');
+const oldApi = "    api:async(path,options)=>{options=options||{};const response=await fetch(apiBase+path,{method:options.method||'GET',headers:{...requestHeaders(!!options.body),...options.headers},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:options.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||'Δεν ολοκληρώθηκε η ενέργεια.'),{status:response.status,code:data.code,rayId:response.headers.get('cf-ray')||''});return data;},";
+const newApi = "    api:async(path,options)=>{options=options||{};if(cloudSession&&path==='/api/snapshot')return {bikes:await loadFleetRecords()};const response=await fetch(apiBase+path,{method:options.method||'GET',headers:{...requestHeaders(!!options.body),...options.headers},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:options.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||'Δεν ολοκληρώθηκε η ενέργεια.'),{status:response.status,code:data.code,rayId:response.headers.get('cf-ray')||''});return data;},";
+const oldRetry = "    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl}});showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}";
+const newRetry = "    cloudQueue:Boolean(cloudSession),\n    scanQr:callback=>{window.FleetCloudQrCapture=callback;return openQrScanner('cloud-invoice');},\n    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl||record.invoiceData?.qrUrl||''}});if(!record.silent)showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}";
+const scannerContext = 'qrScannerContext = context === "history" ? "history" : "service";';
+const scannerValue = '        setInvoiceQrStatus(qrScannerContext, value);';
+const manualPicker = '  function openManualInvoicePicker() {';
+for (const [label,oldValue] of [['api',oldApi],['retry',oldRetry],['scanner context',scannerContext],['scanner result',scannerValue],['scanner fallback',manualPicker]]) {
+ if (cloudApp.split(oldValue).length!==2) throw new Error('Expected exactly one app.js '+label+' anchor');
+}
+cloudApp=cloudApp.replace(oldApi,newApi).replace(oldRetry,newRetry)
+  .replace(scannerContext,'qrScannerContext = context === "cloud-invoice" ? context : context === "history" ? "history" : "service";')
+  .replace(scannerValue,`        if(qrScannerContext === 'cloud-invoice') {
+          const captured=window.FleetCloudQrCapture;
+          stopQrScanner(true);
+          captured?.(value);
+          return;
+        }
+${scannerValue}`)
+  .replace(manualPicker,manualPicker+"\n    if(qrScannerContext==='cloud-invoice'){stopQrScanner(true);return;}");
+writeFileSync(cloudAppPath,cloudApp);
 const sharedApp = `<script src="./assets/v${version}/app.js" defer></script>`;
 if (!page.includes(sharedApp) || !page.includes('<div class="app-shell">')) throw new Error('Original Fleet UI entry point changed');
 page = page.replace('<div class="app-shell">', '<div class="app-shell is-hidden" id="cloudFleetShell">');
 page = page.replace(sharedApp, '<script src="./cloud-access.js" defer></script>\n  ' + sharedApp);
 page = page.replace(/(?:src|href)="\.\//g, match => match.replace('./', '/fleet-ui/'));
+const buildId = execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+if (!/^[0-9a-f]{40}$/.test(buildId)) throw new Error('Invalid Fleet Cloud UI build identity');
+page = page.replace(/((?:src|href)="\/fleet-ui\/assets\/[^"?]+)(?=")/g, (_, url) => url + '?build=' + buildId);
 writeFileSync(path.join(target, 'index.html'), page);
 copyFileSync(path.join(root, 'cloudflare-worker/hybrid-fleet/classic-access.js'), path.join(target, 'cloud-access.js'));
 console.log('Packaged the original Fleet markup and ' + refs.size + ' shared assets.');
