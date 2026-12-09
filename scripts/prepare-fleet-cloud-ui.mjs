@@ -37,6 +37,20 @@ for (const name of refs) {
 const outputAssets = path.relative(root,path.join(target,'assets','v'+version)).split(path.sep).join('/');
 execFileSync('git',['apply','--no-index','--directory='+outputAssets,
   path.join(root,'cloudflare-worker/hybrid-fleet/classic-app.patch')],{cwd:root,stdio:'inherit'});
+
+// Apply the Cloud-only follow-up adapter hooks using exact source anchors.
+// Keeping this separate from the large contextual diff avoids brittle line offsets.
+const cloudAppPath = path.join(target,'assets','v'+version,'app.js');
+let cloudApp = readFileSync(cloudAppPath,'utf8');
+const oldApi = "    api:async(path,options)=>{options=options||{};const response=await fetch(apiBase+path,{method:options.method||'GET',headers:{...requestHeaders(!!options.body),...options.headers},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:options.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||'Δεν ολοκληρώθηκε η ενέργεια.'),{status:response.status,code:data.code,rayId:response.headers.get('cf-ray')||''});return data;},";
+const newApi = "    api:async(path,options)=>{options=options||{};if(cloudSession&&path==='/api/snapshot')return {bikes:await loadFleetRecords()};const response=await fetch(apiBase+path,{method:options.method||'GET',headers:{...requestHeaders(!!options.body),...options.headers},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:options.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||'Δεν ολοκληρώθηκε η ενέργεια.'),{status:response.status,code:data.code,rayId:response.headers.get('cf-ray')||''});return data;},";
+const oldRetry = "    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl}});showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}";
+const newRetry = "    cloudQueue:Boolean(cloudSession),\n    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl||record.invoiceData?.qrUrl||''}});if(!record.silent)showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}";
+for (const [label,oldValue] of [['api',oldApi],['retry',oldRetry]]) {
+ if (cloudApp.split(oldValue).length!==2) throw new Error('Expected exactly one app.js '+label+' anchor');
+}
+cloudApp=cloudApp.replace(oldApi,newApi).replace(oldRetry,newRetry);
+writeFileSync(cloudAppPath,cloudApp);
 const sharedApp = `<script src="./assets/v${version}/app.js" defer></script>`;
 if (!page.includes(sharedApp) || !page.includes('<div class="app-shell">')) throw new Error('Original Fleet UI entry point changed');
 page = page.replace('<div class="app-shell">', '<div class="app-shell is-hidden" id="cloudFleetShell">');
