@@ -42,6 +42,9 @@ if (!page.includes(sharedApp) || !page.includes('<div class="app-shell">')) thro
 page = page.replace('<div class="app-shell">', '<div class="app-shell is-hidden" id="cloudFleetShell">');
 page = page.replace(sharedApp, '<script src="./cloud-access.js" defer></script>\n  ' + sharedApp);
 page = page.replace(/(?:src|href)="\.\//g, match => match.replace('./', '/fleet-ui/'));
+const buildId = execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+if (!/^[0-9a-f]{40}$/.test(buildId)) throw new Error('Invalid Fleet Cloud UI build identity');
+page = page.replace(/((?:src|href)="\/fleet-ui\/assets\/[^"?]+)(?=")/g, (_, url) => url + '?build=' + buildId);
 writeFileSync(path.join(target, 'index.html'), page);
 copyFileSync(path.join(root, 'cloudflare-worker/hybrid-fleet/classic-access.js'), path.join(target, 'cloud-access.js'));
 console.log('Packaged the original Fleet markup and ' + refs.size + ' shared assets.');
