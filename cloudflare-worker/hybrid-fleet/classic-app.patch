@@ -280,6 +280,11 @@ index 5d679db..63156db 100644
      applyBike:bike=>{mergeBackgroundBike(bike);saveBikes();renderHome();if(activeBikeId===bike.id)renderDetail();},
      edit:(bikeId,entryId,purpose)=>withBikeRecord(bikeId,()=>{openDetail(bikeId);openHistoryEntryDialog(entryId);if(purpose==='invoice'){elements.historyEntryReason.value='Προσθήκη τιμολογίου σε υπάρχον service';elements.historyEntryInvoiceQrValue.focus();elements.historyEntryInvoiceQrValue.scrollIntoView({block:'nearest'});}}),
      review:record=>withBikeRecord(record.bikeId,()=>{openDetail(record.bikeId);return reviewStoredServiceDocument(record.entryId,record.key);}),
+@@ -4867,2 +4931,3 @@
+     openDocument:record=>openServiceDocument(record),
+-    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl}});showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}
++    cloudQueue:Boolean(cloudSession),
++    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl||record.invoiceData?.qrUrl||''}});if(!record.silent)showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}
 @@ -5188,7 +5252,7 @@
      elements.installButton.classList.add("is-hidden");
    }
