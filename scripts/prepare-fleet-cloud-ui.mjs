@@ -45,11 +45,23 @@ let cloudApp = readFileSync(cloudAppPath,'utf8');
 const oldApi = "    api:async(path,options)=>{options=options||{};const response=await fetch(apiBase+path,{method:options.method||'GET',headers:{...requestHeaders(!!options.body),...options.headers},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:options.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||'Δεν ολοκληρώθηκε η ενέργεια.'),{status:response.status,code:data.code,rayId:response.headers.get('cf-ray')||''});return data;},";
 const newApi = "    api:async(path,options)=>{options=options||{};if(cloudSession&&path==='/api/snapshot')return {bikes:await loadFleetRecords()};const response=await fetch(apiBase+path,{method:options.method||'GET',headers:{...requestHeaders(!!options.body),...options.headers},body:options.body?JSON.stringify(options.body):undefined,cache:'no-store',signal:options.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||'Δεν ολοκληρώθηκε η ενέργεια.'),{status:response.status,code:data.code,rayId:response.headers.get('cf-ray')||''});return data;},";
 const oldRetry = "    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl}});showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}";
-const newRetry = "    cloudQueue:Boolean(cloudSession),\n    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl||record.invoiceData?.qrUrl||''}});if(!record.silent)showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}";
-for (const [label,oldValue] of [['api',oldApi],['retry',oldRetry]]) {
+const newRetry = "    cloudQueue:Boolean(cloudSession),\n    scanQr:callback=>{window.FleetCloudQrCapture=callback;return openQrScanner('cloud-invoice');},\n    retry:async record=>{const data=await window.FleetFollowupAdapter.api(record.key&&record.error?'/api/admin/service-documents/reprocess':'/api/admin/service-documents/restart',{method:'POST',body:record.key&&record.error?{key:record.key}:{jobId:record.jobId||record.invoiceData?.qrJobId||'',bikeId:record.bikeId,entryId:record.entryId,qrUrl:record.qrUrl||record.invoiceData?.qrUrl||''}});if(!record.silent)showToast('Η νέα προσπάθεια καταχωρήθηκε.');return data;}";
+const scannerContext = 'qrScannerContext = context === "history" ? "history" : "service";';
+const scannerValue = '        setInvoiceQrStatus(qrScannerContext, value);';
+const manualPicker = '  function openManualInvoicePicker() {';
+for (const [label,oldValue] of [['api',oldApi],['retry',oldRetry],['scanner context',scannerContext],['scanner result',scannerValue],['scanner fallback',manualPicker]]) {
  if (cloudApp.split(oldValue).length!==2) throw new Error('Expected exactly one app.js '+label+' anchor');
 }
-cloudApp=cloudApp.replace(oldApi,newApi).replace(oldRetry,newRetry);
+cloudApp=cloudApp.replace(oldApi,newApi).replace(oldRetry,newRetry)
+  .replace(scannerContext,'qrScannerContext = context === "cloud-invoice" ? context : context === "history" ? "history" : "service";')
+  .replace(scannerValue,`        if(qrScannerContext === 'cloud-invoice') {
+          const captured=window.FleetCloudQrCapture;
+          stopQrScanner(true);
+          captured?.(value);
+          return;
+        }
+${scannerValue}`)
+  .replace(manualPicker,manualPicker+"\n    if(qrScannerContext==='cloud-invoice'){stopQrScanner(true);return;}");
 writeFileSync(cloudAppPath,cloudApp);
 const sharedApp = `<script src="./assets/v${version}/app.js" defer></script>`;
 if (!page.includes(sharedApp) || !page.includes('<div class="app-shell">')) throw new Error('Original Fleet UI entry point changed');

@@ -8,9 +8,10 @@ import { baselineInvoiceLinks, fiscalIdentities, invoiceNumberParts } from './in
 import { impactPdfProof } from './impact-layout.js';
 import { fleetWebWriteGrant } from './pin.js';
 import { workspaceAuthoritySql } from './workspace-authority.js';
+import { invoiceReason, retryableInvoiceReasons, resumeRecoverableInvoiceJobs } from './invoice-retry.js';
 
 const proofId = /^[a-f0-9]{64}$/;
-const sourceKinds = ['legacy-operation','legacy-draft','service-history','client-outbox','targeted-scan'];
+const sourceKinds = ['legacy-operation','legacy-draft','service-history','client-outbox','targeted-scan','automatic-scan'];
 const backupSources = new Set(['legacy-operation','legacy-draft','service-history']);
 const fields = ['operationId','machineId','serviceId','qrValue','sourceKey','sourceSha256','explicitId','source','sourceId'];
 const importedReasons = ['invoice_attached_elsewhere','original_service_not_verified','original_target_conflict',
@@ -18,7 +19,7 @@ const importedReasons = ['invoice_attached_elsewhere','original_service_not_veri
 const PDF_CAP = 8 * 1024 * 1024;
 const REPORT_CAP = Math.ceil(PDF_CAP / 3) * 4 + 1024 * 1024;
 const MAX_ATTEMPTS = 8;
-const retryableReview = new Set(['invoice_reader_needs_review','invoice_attempts_exhausted']);
+const retryableReview = new Set(retryableInvoiceReasons);
 
 function safeQr(value, hosts) {
   try {
@@ -63,6 +64,7 @@ const BASELINE_IMPORTING = `EXISTS (SELECT 1 FROM fleet_baseline_invoice_import 
 const importAuthority=(credential,epoch,now)=>credential
   ?[credential.id,credential.hash,now,epoch]:[epoch];
 const queuedQr="qr_hash=? AND status IN ('queued','running','completed','already_confirmed')";
+const reservedWebQr="qr_hash=? AND status IN ('queued','running','completed','already_confirmed','review')";
 const ACTIVE_TARGET = `EXISTS (SELECT 1 FROM fleet_records s JOIN fleet_records b ON b.kind='machine'
   AND b.machine_id=s.machine_id AND b.record_id=s.machine_id AND b.deleted=0
   WHERE s.kind='service' AND s.machine_id=? AND s.record_id=? AND s.deleted=0)`;
@@ -88,8 +90,9 @@ export async function stageInvoiceJobs(env,credential,epoch,input) {
   }
   const jobs=await Promise.all(input.jobs.map(normalizeJob));
   if (!await baselineReadyForQueue(env)) throw fleetError(409,'baseline_projection_unverified');
+  if (!web&&jobs.some(({job})=>job.source==='automatic-scan')) throw fleetError(403,'fleet_web_session_required');
   if (!credential&&jobs.some(({job})=>!backupSources.has(job.source))) throw fleetError(403,'baseline_invoice_source_required');
-  if (verifyingBaseline&&credential&&jobs.some(({job})=>job.source!=='targeted-scan')) {
+  if (verifyingBaseline&&credential&&jobs.some(({job})=>job.source!=='targeted-scan'&&!(web&&job.source==='automatic-scan'))) {
     throw fleetError(409,'baseline_invoice_import_automatic');
   }
   const hostnames=(env.FLEET_INVOICE_HOSTS||'').split(',').map(host=>host.trim().toLowerCase()).filter(Boolean);
@@ -97,8 +100,19 @@ export async function stageInvoiceJobs(env,credential,epoch,input) {
   const receipts=[];
   for (const {job,input,fingerprint} of jobs) {
     const qr=safeQr(job.qrValue,hostnames),qrHash=qr?await sha256(qr):'';
+    const automaticScan=web&&job.source==='automatic-scan';
     const manual=job.source==='targeted-scan';
-    if (manual && (!qr || !validFleetRecordId(job.machineId) || !validFleetRecordId(job.serviceId))) throw fleetError(422,'invalid_targeted_scan');
+    const live=manual||automaticScan;
+    if (web) {
+      const alias=await db.prepare(`SELECT a.fingerprint,j.operation_id,j.status,j.reason FROM fleet_invoice_job_operations a
+        JOIN fleet_invoice_jobs j ON j.operation_id=a.job_id WHERE a.operation_id=?`).bind(job.operationId).first();
+      if (alias) {
+        if (alias.fingerprint!==fingerprint) throw fleetError(409,'invoice_operation_conflict');
+        receipts.push({operationId:alias.operation_id,status:alias.status,reason:alias.reason,replayed:true});
+        continue;
+      }
+    }
+    if ((live&&!qr)||(manual&&(!validFleetRecordId(job.machineId)||!validFleetRecordId(job.serviceId)))) throw fleetError(422,'invalid_targeted_scan');
     const source=job.sourceSha256 ? await env.FLEET_DOCUMENTS?.head('sha256/'+job.sourceSha256) : null;
     const previous=verifyingBaseline?await baselineInvoiceLinks(db,[...(qrHash?['qr:'+qrHash]:[]),
       ...(job.sourceSha256?['pdf:'+job.sourceSha256]:[]),...(job.sourceKey?['file:'+await sha256(job.sourceKey)]:[])]):[];
@@ -110,11 +124,11 @@ export async function stageInvoiceJobs(env,credential,epoch,input) {
     if (job.reviewReason) {
       status='review'; reason=job.reviewReason;
     } else if (previous.length) {
-      status=previous.every(item=>item.machine_id===job.machineId&&item.service_id===job.serviceId)?'already_confirmed':'review';
+      status=(!automaticScan&&previous.every(item=>item.machine_id===job.machineId&&item.service_id===job.serviceId))?'already_confirmed':'review';
       reason=status==='review'?'invoice_attached_elsewhere':'';
     } else if (baselineProblem) {
       status='review'; reason=baselineProblem;
-    } else if (!await db.prepare('SELECT '+ACTIVE_TARGET+' AS found').bind(job.machineId,job.serviceId).first('found')) {
+    } else if (!automaticScan&&!await db.prepare('SELECT '+ACTIVE_TARGET+' AS found').bind(job.machineId,job.serviceId).first('found')) {
       if (manual) throw fleetError(404,'invoice_target_missing');
       status='review'; reason='original_service_not_verified';
     } else if (job.sourceKey && (!source || source.checksums?.toJSON()?.sha256!==job.sourceSha256)) {
@@ -129,19 +143,48 @@ export async function stageInvoiceJobs(env,credential,epoch,input) {
       db.prepare(`INSERT INTO fleet_invoice_jobs(operation_id,fingerprint,machine_id,service_id,qr_hash,input,status,reason,available_at,initial_import)
         SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${grant}
         AND ?=(CASE WHEN EXISTS(SELECT 1 FROM fleet_invoice_stage WHERE id=1) THEN 0 ELSE 1 END)
-        AND (?=0 OR ${ACTIVE_TARGET})${web?" AND NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE "+queuedQr+")":""}
+        AND (?=0 OR ${ACTIVE_TARGET})${web?" AND NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE "+reservedWebQr+")":""}
         ON CONFLICT(operation_id) DO NOTHING`).bind(
-        job.operationId,fingerprint,job.machineId,job.serviceId,qrHash,input,status,reason,now,manual?0:1,
-        ...auth,manual?0:1,manual?1:0,job.machineId,job.serviceId,...(web?[qrHash]:[])),
+        job.operationId,fingerprint,job.machineId,job.serviceId,qrHash,input,status,reason,now,live?0:1,
+        ...auth,live?0:1,manual?1:0,job.machineId,job.serviceId,...(web?[qrHash]:[])),
       db.prepare('SELECT fingerprint,status,reason FROM fleet_invoice_jobs WHERE operation_id=?').bind(job.operationId)
     ]);
     const saved=receipt.results[0];
     if (!saved&&web) {
-      const duplicate=await db.prepare("SELECT operation_id,machine_id,service_id,status FROM fleet_invoice_jobs WHERE "+queuedQr+
-        " ORDER BY operation_id LIMIT 1").bind(qrHash).first();
+      const duplicate=await db.prepare("SELECT operation_id,machine_id,service_id,status,reason FROM fleet_invoice_jobs WHERE "+reservedWebQr+
+        " ORDER BY CASE status WHEN 'completed' THEN 0 WHEN 'already_confirmed' THEN 1 WHEN 'running' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END,operation_id LIMIT 1").bind(qrHash).first();
       if (duplicate) {
-        if (duplicate.machine_id!==job.machineId||duplicate.service_id!==job.serviceId) throw fleetError(409,'invoice_attached_elsewhere');
-        receipts.push({operationId:duplicate.operation_id,status:duplicate.status,reason:'',replayed:true});
+        if (!automaticScan&&(duplicate.machine_id!==job.machineId||duplicate.service_id!==job.serviceId)) {
+          if (manual&&duplicate.machine_id===''&&duplicate.service_id==='') {
+            const [claimed]=await db.batch([
+              db.prepare(`UPDATE fleet_invoice_jobs SET machine_id=?,service_id=?,input=?,
+                status='queued',lease_token=NULL,lease_until=NULL,available_at=?,reason='',attempts=0
+                WHERE operation_id=? AND machine_id='' AND service_id='' AND status IN ('queued','running','review')
+                AND ${ACTIVE_TARGET} AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
+                AND NOT EXISTS(SELECT 1 FROM fleet_invoice_job_operations WHERE operation_id=?)`)
+                .bind(job.machineId,job.serviceId,stableReviewJson({...job,operationId:duplicate.operation_id}),
+                  now,duplicate.operation_id,job.machineId,job.serviceId,credential.sessionHash,now,job.operationId),
+              db.prepare(`INSERT INTO fleet_invoice_job_operations(operation_id,fingerprint,job_id)
+                SELECT ?,?,operation_id FROM fleet_invoice_jobs WHERE operation_id=? AND json_extract(input,'$.explicitId')=?
+                ON CONFLICT(operation_id) DO NOTHING`).bind(job.operationId,fingerprint,duplicate.operation_id,job.explicitId)
+            ]);
+            if (claimed.meta.changes) {
+              receipts.push({operationId:duplicate.operation_id,status:'queued',reason:'',replayed:false});
+              continue;
+            }
+          }
+          throw fleetError(409,'invoice_attached_elsewhere');
+        }
+        const [aliasWrite,aliasRead]=await db.batch([
+          db.prepare(`INSERT INTO fleet_invoice_job_operations(operation_id,fingerprint,job_id)
+            SELECT ?,?,? WHERE ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
+            AND NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE operation_id=?) ON CONFLICT(operation_id) DO NOTHING`)
+            .bind(job.operationId,fingerprint,duplicate.operation_id,credential.sessionHash,now,job.operationId),
+          db.prepare('SELECT fingerprint,job_id FROM fleet_invoice_job_operations WHERE operation_id=?').bind(job.operationId)
+        ]);
+        if (!aliasWrite.meta.changes&&(aliasRead.results[0]?.fingerprint!==fingerprint||
+            aliasRead.results[0]?.job_id!==duplicate.operation_id)) throw fleetError(409,'invoice_operation_conflict');
+        receipts.push({operationId:duplicate.operation_id,status:duplicate.status,reason:duplicate.reason,replayed:true});
         continue;
       }
     }
@@ -205,7 +248,7 @@ export async function restartFleetInvoiceJob(env, auth, { operationId, machineId
   if (current.status !== 'review') return current.operation_id;
   if (!retryableReview.has(current.reason)) throw fleetError(409,'invoice_review_target_unverified');
   const now=Date.now();
-  const updated=await db.prepare(`UPDATE fleet_invoice_jobs SET status='queued',reason='',attempts=0,available_at=?,
+  const updated=await db.prepare(`UPDATE fleet_invoice_jobs SET status='queued',reason='',attempts=0,generation=generation+1,recovery_checked=1,available_at=?,
     lease_token=NULL,lease_until=NULL WHERE operation_id=? AND status='review' AND reason=? AND ${ACTIVE_TARGET}
     AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
     AND (?='' OR NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE ${queuedQr}))
@@ -253,8 +296,13 @@ async function readDocument(env,job) {
     if (report?.error==='invoice_browser_quota_deferred') throw fleetError(429,'invoice_browser_quota_deferred');
     throw fleetError(503,'invoice_reader_temporarily_unavailable');
   }
-  if (!result.ok) throw result.status===408||result.status>=500
-    ? fleetError(503,'invoice_reader_temporarily_unavailable') : fleetError(422,'invoice_reader_needs_review');
+  if (!result.ok) {
+    const report=await boundedReport(result).catch(()=>null);
+    const code=report?.error;
+    const known=typeof code==='string'&&invoiceReason(code)!==invoiceReason('unknown');
+    const temporary=result.status===408||result.status>=500;
+    throw fleetError(temporary?503:422,known?code:temporary?'invoice_reader_temporarily_unavailable':'invoice_reader_needs_review');
+  }
   const {pdfBase64,rawText,documentOrigin,portalTables}=await boundedReport(result)||{};
   if (documentOrigin!==undefined&&!['provider-pdf','provider-portal-render','stored-pdf'].includes(documentOrigin))
     throw fleetError(422,'invalid_invoice_read');
@@ -291,16 +339,54 @@ async function preservedLegacyLink(env,job,qrUrl) {
     Boolean(await findVerifiedBaselineService(env.FLEET_DB,await currentEpoch(env.FLEET_DB),job.machineId,job.serviceId));
 }
 
+const targetQuery=`SELECT s.data AS service,s.revision,s.record_id AS service_id,
+  b.data AS machine,b.machine_id,b.revision AS machine_revision FROM fleet_records s JOIN fleet_records b ON b.kind='machine'
+  AND b.machine_id=s.machine_id AND b.record_id=s.machine_id AND b.deleted=0
+  WHERE s.kind='service' AND s.deleted=0`;
+
+async function automaticTarget(db,invoice) {
+  const plate=invoicePlate(invoice.plate), km=Number(invoice.odometerKm), date=invoice.invoiceDate;
+  if (!plate||!invoice.odometerKm||!Number.isSafeInteger(km)||!/^\d{4}-\d{2}-\d{2}$/.test(date||'')) {
+    throw fleetError(422,'invoice_matching_ambiguous');
+  }
+  const {results}=await db.prepare(targetQuery+` AND json_extract(b.data,'$.plateKey')=?
+    AND json_extract(s.data,'$.km')=? AND json_extract(s.data,'$.date')=? LIMIT 2`).bind(plate,km,date).all();
+  if (results.length!==1) throw fleetError(422,'invoice_matching_ambiguous');
+  return results[0];
+}
+
+// The current Android journal uses a UUID to verify the identity of live
+// acquisitions. Keep the actual link authority separately in the evidence.
+async function journalOperationId(value) {
+  if (validTargetedOperationId(value)) return value;
+  const hash=await sha256(value);
+  return hash.slice(0,8)+'-'+hash.slice(8,12)+'-4'+hash.slice(13,16)+'-a'+hash.slice(17,20)+'-'+hash.slice(20,32);
+}
+
+const sourcePdfRecord=`kind='invoice' AND machine_id=? AND service_id=? AND record_id=?
+  AND deleted=0 AND revision=? AND json_extract(data,'$.documentOnly')=1 AND json_extract(data,'$.sha256')=?`;
+const sourcePdfExists=`SELECT 1 FROM fleet_records WHERE ${sourcePdfRecord} UNION ALL
+  SELECT 1 FROM fleet_baseline_document_links l JOIN fleet_baseline_rows d ON d.kind='document' AND d.machine_id=''
+    AND d.record_id=l.file_key WHERE l.machine_id=? AND l.service_id=? AND l.file_key=? AND ?=0
+    AND json_extract(d.details,'$.sha256')=?`;
+const sourcePdfProof=job=>[job.machineId,job.serviceId,job.sourceId,job.sourceRevision||0,job.sourceSha256];
+
 async function applyInvoice(env,row,job,target,read) {
   const {qrUrl,pdf,rawText,documentOrigin,portalTables}=read;
   const proof=documentOrigin==='provider-portal-render'?impactPdfProof(portalTables,rawText):parseInvoiceText(rawText);
   if(proof.ok===false)throw fleetError(422,'invoice_portal_pdf_disagreement');
   const now=new Date().toISOString(),invoice={...proof.data,rawText,qrUrl};
   if(portalTables)invoice.portalTables=portalTables;
+  const storedPdf=job.source==='stored-pdf', automated=job.source==='automatic-scan';
+  const db=env.FLEET_DB;
+  if (automated) {
+    target=await automaticTarget(db,invoice);
+    job={...job,machineId:target.machine_id,serviceId:target.service_id};
+  }
   const service=JSON.parse(target.service),bike=JSON.parse(target.machine);
   const preserved=await preservedLegacyLink(env,job,qrUrl);
   if(preserved)invoice.linkAuthority='verified-original-qr-link';
-  if (job.explicitId||preserved) {
+  if (job.explicitId||preserved||storedPdf) {
     const issues=checkTargetedInvoiceRead(invoice,{bike,entry:service,proof});
     if (issues.length) throw fleetError(422,'invoice_read_incomplete');
   } else {
@@ -315,45 +401,55 @@ async function applyInvoice(env,row,job,target,read) {
   if (!number || (!issuer && !mark) || invoiceCents(invoice.totalAmount)===null) throw fleetError(422,'invoice_identity_unverified');
   const sha=Array.from(new Uint8Array(await binaryHash),byte=>byte.toString(16).padStart(2,'0')).join('');
   const identity=await fiscalIdentities({issuer,number,mark},sha,row.qr_hash);
-  const db=env.FLEET_DB,invoiceId='pdf:'+sha,opId='invoice:'+await sha256(row.operation_id);
-  if (env.FLEET_BASELINE_TRANSFER==='1'&&(await baselineInvoiceLinks(db,identity)).length) throw fleetError(409,'possible_duplicate_invoice');
-  const exists=await db.prepare(`SELECT 1 AS found FROM fleet_records WHERE kind='invoice' AND deleted=0 AND (
+  if (storedPdf&&sha!==job.sourceSha256) throw fleetError(422,'invoice_source_hash_mismatch');
+  const sourceProof=sourcePdfProof(job);
+  const compatibleLive=automated||storedPdf;
+  const targetedId=compatibleLive?await journalOperationId(row.operation_id):job.explicitId;
+  const invoiceId='pdf:'+sha,opId='invoice:'+await sha256(compatibleLive||job.source==='targeted-scan'?targetedId:row.operation_id);
+  const duplicateMatch=`kind='invoice' AND deleted=0 AND (
     json_extract(data,'$.sha256')=? OR (?<>'' AND json_extract(data,'$.qrUrl')=?) OR
-    (?<>'' AND json_extract(data,'$.mark')=?) OR (?<>'' AND lower(trim(json_extract(data,'$.supplier')))=? AND upper(trim(json_extract(data,'$.invoiceNumber')))=?)) LIMIT 1`)
-    .bind(sha,qrUrl,qrUrl,mark,mark,issuer,issuer,number).first();
+    (?<>'' AND json_extract(data,'$.mark')=?) OR (?<>'' AND lower(trim(json_extract(data,'$.supplier')))=? AND upper(trim(json_extract(data,'$.invoiceNumber')))=?))
+    AND (?=0 OR NOT (${sourcePdfRecord}))`;
+  const duplicateArgs=[sha,qrUrl,qrUrl,mark,mark,issuer,issuer,number,storedPdf?1:0,...sourceProof];
+  if (env.FLEET_BASELINE_TRANSFER==='1'&&(await baselineInvoiceLinks(db,identity)).length) throw fleetError(409,'possible_duplicate_invoice');
+  const exists=await db.prepare('SELECT 1 AS found FROM fleet_records WHERE '+duplicateMatch+' LIMIT 1').bind(...duplicateArgs).first();
   if (exists) throw fleetError(409,'possible_duplicate_invoice');
-  const object=await env.FLEET_DOCUMENTS.put('sha256/'+sha,pdf,{
-    sha256:sha,onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/pdf'}
-  });
-  const stored=object||await env.FLEET_DOCUMENTS.head('sha256/'+sha);
+  const stored=storedPdf?await env.FLEET_DOCUMENTS.head('sha256/'+sha):
+    await env.FLEET_DOCUMENTS.put('sha256/'+sha,pdf,{
+      sha256:sha,onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/pdf'}
+    })||await env.FLEET_DOCUMENTS.head('sha256/'+sha);
   if (!stored || stored.checksums?.toJSON()?.sha256!==sha || stored.size!==pdf.length) throw fleetError(503,'invoice_document_not_durable');
   // Appending the mutation, projecting it, claiming the fiscal identities,
   // and completing the lease all happen in a single transaction.
-  const data=stableReviewJson({...invoice,qrValue:job.qrValue,name:number+'.pdf',contentType:'application/pdf',
+  const data=stableReviewJson({...invoice,qrValue:job.qrValue,name:storedPdf?job.name:number+'.pdf',contentType:'application/pdf',
     size:pdf.length,sha256:sha,...(documentOrigin?{documentOrigin}:{}),sourcePhotoKey:job.sourceKey,sourceSha256:job.sourceSha256,reviewedAt:now,
-    targetedOperationId:job.explicitId,legacyOperationId:job.sourceId,legacySource:job.source});
+    targetedOperationId:targetedId,legacyOperationId:storedPdf?targetedId:job.sourceId,legacySource:compatibleLive?'targeted-scan':job.source,
+    ...(compatibleLive?{matchAuthority:storedPdf?'original-service-pdf':'unique-plate-mileage-date'}:{})});
   if(portalTables&&new TextEncoder().encode(data).length>192*1024)throw fleetError(422,'invoice_evidence_size');
   const identities=JSON.stringify(identity),time=Date.now();
   const [saved]=await db.batch([
     db.prepare(`INSERT INTO fleet_mutations(operation_id,fingerprint,kind,machine_id,record_id,service_id,revision,deleted,data,committed_at)
       SELECT ?,?,'invoice',?,?,?,1,0,?,? WHERE ${ACTIVE_TARGET}
       AND EXISTS (SELECT 1 FROM fleet_records WHERE kind='service' AND machine_id=? AND record_id=? AND revision=?)
+      AND EXISTS (SELECT 1 FROM fleet_records WHERE kind='machine' AND machine_id=? AND record_id=? AND revision=?)
+      AND (?=0 OR 1=(SELECT count(*) FROM (${targetQuery} AND json_extract(b.data,'$.plateKey')=?
+        AND json_extract(s.data,'$.km')=? AND json_extract(s.data,'$.date')=? LIMIT 2)))
       AND EXISTS (SELECT 1 FROM fleet_invoice_jobs WHERE operation_id=? AND status='running' AND lease_token=? AND lease_until>?)
       AND NOT EXISTS (SELECT 1 FROM fleet_invoice_identity WHERE identity IN (SELECT value FROM json_each(?)))
       AND NOT EXISTS (SELECT 1 FROM fleet_records WHERE kind='invoice' AND machine_id=? AND record_id=?)
-      AND NOT EXISTS (SELECT 1 FROM fleet_records WHERE kind='invoice' AND deleted=0 AND (
-        json_extract(data,'$.sha256')=? OR (?<>'' AND json_extract(data,'$.qrUrl')=?) OR (?<>'' AND json_extract(data,'$.mark')=?) OR
-        (?<>'' AND lower(trim(json_extract(data,'$.supplier')))=? AND upper(trim(json_extract(data,'$.invoiceNumber')))=?)))
+      AND NOT EXISTS (SELECT 1 FROM fleet_records WHERE ${duplicateMatch})
+      AND (?=0 OR EXISTS(${sourcePdfExists}))
       ON CONFLICT(operation_id) DO NOTHING`).bind(opId,row.fingerprint,job.machineId,invoiceId,job.serviceId,data,now,
-        job.machineId,job.serviceId,job.machineId,job.serviceId,target.revision,row.operation_id,row.lease_token,time,
-        identities,job.machineId,invoiceId,sha,qrUrl,qrUrl,mark,mark,issuer,issuer,number),
+        job.machineId,job.serviceId,job.machineId,job.serviceId,target.revision,job.machineId,job.machineId,target.machine_revision,
+        automated?1:0,invoicePlate(invoice.plate),Number(invoice.odometerKm||0),invoice.invoiceDate||'',row.operation_id,row.lease_token,time,
+        identities,job.machineId,invoiceId,...duplicateArgs,storedPdf?1:0,...sourceProof,...sourceProof),
     db.prepare(`INSERT INTO fleet_invoice_identity(identity,operation_id) SELECT value,? FROM json_each(?)
       WHERE EXISTS (SELECT 1 FROM fleet_mutations WHERE operation_id=? AND fingerprint=?)`)
       .bind(row.operation_id,identities,opId,row.fingerprint),
-    db.prepare(`UPDATE fleet_invoice_jobs SET status='completed',reason='',invoice_id=?,lease_token=NULL,lease_until=NULL
+    db.prepare(`UPDATE fleet_invoice_jobs SET status='completed',reason='',invoice_id=?,machine_id=?,service_id=?,lease_token=NULL,lease_until=NULL
       WHERE operation_id=? AND status='running' AND lease_token=?
       AND EXISTS (SELECT 1 FROM fleet_mutations WHERE operation_id=? AND fingerprint=?)`)
-      .bind(invoiceId,row.operation_id,row.lease_token,opId,row.fingerprint)
+      .bind(invoiceId,job.machineId,job.serviceId,row.operation_id,row.lease_token,opId,row.fingerprint)
   ]);
   if (!saved.meta.changes) throw fleetError(409,'invoice_target_changed_or_duplicate');
 }
@@ -367,13 +463,18 @@ export function nextInvoiceBrowserDay(now) {
 export async function runInvoiceQueue(env,initialHandoff=false) {
   if (env.FLEET_INVOICE_PROCESSING!=='1' || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) return;
   const db=env.FLEET_DB,now=Date.now();
+  if (!initialHandoff) await resumeRecoverableInvoiceJobs(env);
   const row=await db.prepare(`UPDATE fleet_invoice_jobs SET status='running',lease_token=?,lease_until=?,attempts=attempts+1
-    WHERE operation_id=(SELECT operation_id FROM fleet_invoice_jobs WHERE (?=0 OR initial_import=1)
-    AND ((status='queued' AND available_at<=?) OR (status='running' AND lease_until<=?)) ORDER BY available_at,operation_id LIMIT 1)
+    WHERE operation_id=(SELECT operation_id FROM fleet_invoice_jobs j WHERE (?=0 OR j.initial_import=1)
+    AND ((j.status='queued' AND j.available_at<=?) OR (j.status='running' AND j.lease_until<=?))
+    AND (j.qr_hash='' OR NOT EXISTS (SELECT 1 FROM fleet_invoice_jobs WHERE status='queued'
+      AND reason='invoice_browser_quota_deferred' AND available_at>?))
+    ORDER BY CASE WHEN j.status='running' OR j.available_at<=? THEN 0
+      WHEN j.initial_import=0 AND j.generation=0 AND j.attempts=0 AND j.qr_hash<>'' THEN 1 ELSE 2 END,j.available_at,j.operation_id LIMIT 1)
     AND EXISTS (SELECT 1 FROM fleet_invoice_stage WHERE id=1)
-    AND NOT EXISTS (SELECT 1 FROM fleet_invoice_jobs WHERE status='queued'
-      AND reason='invoice_browser_quota_deferred' AND available_at>?)
-    RETURNING operation_id,fingerprint,input,attempts,lease_token,qr_hash`).bind(crypto.randomUUID(),now+90000,initialHandoff?1:0,now,now,now).first();
+    AND NOT EXISTS (SELECT 1 FROM fleet_invoice_jobs WHERE status='running' AND lease_until>?)
+    RETURNING operation_id,fingerprint,input,attempts,lease_token,qr_hash`)
+    .bind(crypto.randomUUID(),now+90000,initialHandoff?1:0,now,now,now,now-900000,now).first();
   if (!row) return;
   try {
     const job=JSON.parse(row.input);
@@ -382,10 +483,12 @@ export async function runInvoiceQueue(env,initialHandoff=false) {
       const problem=await baselineJobProblem(env,await currentEpoch(db),job);
       if (problem) throw fleetError(422,problem);
     }
-    const target=await db.prepare(`SELECT s.data AS service,s.revision,b.data AS machine FROM fleet_records s JOIN fleet_records b ON b.kind='machine'
-      AND b.machine_id=s.machine_id AND b.record_id=s.machine_id AND b.deleted=0
-      WHERE s.kind='service' AND s.machine_id=? AND s.record_id=? AND s.deleted=0`).bind(job.machineId,job.serviceId).first();
-    if (!target) throw fleetError(422,'original_service_not_verified');
+    const target=job.source==='automatic-scan'?null:await db.prepare(targetQuery+' AND s.machine_id=? AND s.record_id=?')
+      .bind(job.machineId,job.serviceId).first();
+    if (!target&&job.source!=='automatic-scan') throw fleetError(422,'original_service_not_verified');
+    if (job.source==='stored-pdf'&&!await db.prepare(sourcePdfExists).bind(...sourcePdfProof(job),...sourcePdfProof(job)).first()) {
+      throw fleetError(422,'original_attachment_unverified');
+    }
     if (row.qr_hash && await db.prepare(`SELECT 1 AS found FROM fleet_invoice_identity WHERE identity=?`).bind('qr:'+row.qr_hash).first()) {
       throw fleetError(409,'possible_duplicate_invoice');
     }
@@ -401,7 +504,7 @@ export async function runInvoiceQueue(env,initialHandoff=false) {
     const temporary=!error.status||error.status>=500;
     if (temporary && row.attempts<MAX_ATTEMPTS) {
       const retry=Date.now()+Math.min(3600000,30000*2**row.attempts)+Math.floor(Math.random()*15000);
-      await settle(db,row,'queued','invoice_reader_temporarily_unavailable',retry);
+      await settle(db,row,'queued',error.code||'invoice_reader_temporarily_unavailable',retry);
     } else {
       await settle(db,row,'review',temporary?'invoice_attempts_exhausted':error.code);
     }

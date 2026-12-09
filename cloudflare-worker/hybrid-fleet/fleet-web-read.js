@@ -1,4 +1,5 @@
 import { baselineReadyForQueue } from './baseline.js';
+import { visibleReconciledInvoice } from './invoice-identity.js';
 import { readVerifiedFleetFile } from './invoice-files.js';
 import { fleetError, validFleetRecordId } from './ledger.js';
 import { fleetWebSession } from './pin.js';
@@ -88,8 +89,8 @@ export async function routeFleetWebRead(request,env,respond) {
   }
   if (resource==='invoices') {
     if (after) requiredId(after);
-    const {results}=await db.prepare(`SELECT record_id,revision,data FROM fleet_records
-      WHERE kind='invoice' AND machine_id=? AND service_id=? AND record_id>? AND deleted=0
+    const {results}=await db.prepare(`SELECT record_id,revision,data FROM fleet_records i
+      WHERE kind='invoice' AND machine_id=? AND service_id=? AND record_id>? AND deleted=0 AND ${visibleReconciledInvoice}
       ORDER BY record_id LIMIT ?`).bind(machine,service,after,PAGE+1).all();
     return respond(page(results,row=>{
       const {id,revision,data}=record(row);

@@ -1,5 +1,4 @@
 name: Upload Fleet Cloud UI version
-# Deliberate upload request: exact-main full CI must pass before publishing a new inactive UI version.
 on:
   workflow_run:
     workflows: ['Check saved source']

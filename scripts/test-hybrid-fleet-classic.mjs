@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { invoiceReconciliationSql, planInvoiceReconciliation } from './hybrid-fleet-invoice-reconcile.mjs';
 import { invoiceText } from './fixtures/invoice-layout.mjs';
 import { pullMutations } from '../cloudflare-worker/hybrid-fleet/ledger.js';
 import { restoreFleetWorkspaceChange } from '../server-runtime/fleet-cloud-workspace.js';
@@ -34,7 +35,7 @@ const asset = request => {
 };
 execFileSync(process.execPath,['scripts/prepare-fleet-cloud-ui.mjs'],{stdio:'inherit'});
 const code = await build({ entryPoints:['cloudflare-worker/hybrid-fleet/worker.js'], write:false, bundle:true, format:'esm', platform:'neutral' });
-let invoiceReads = 0, retryReads = 0;
+let invoiceReads = 0, retryReads = 0, batchReads = 0, automaticKm='8800';
 const runtime = new Miniflare(convertV4MiniflareOptions({
   modules:true, script:code.outputFiles[0].text, compatibilityDate:'2026-09-05',
   d1Databases:{ FLEET_DB:'classic-ui-fixture', ANDROID_DB:'classic-android-fixture' }, r2Buckets:['FLEET_DOCUMENTS'],
@@ -49,6 +50,21 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
     FLEET_CLASSIC_ASSETS:asset,
     FLEET_INVOICE_READER:async request => {
       const {qrUrl,sourceSha256}=await request.json();
+      if (!qrUrl && sourceSha256) return Response.json({
+        rawText:invoiceText({number:'ΤΔΑ0000180'}).replace('999999999999999','999999999999980'),
+        pdfBase64:Buffer.from('%PDF-1.4\nStored batch document\n%%EOF').toString('base64'),documentOrigin:'stored-pdf'
+      });
+      if(qrUrl.endsWith('/batch')) {
+        if (++batchReads===1) return Response.json({error:'invoice_reader_needs_review'},{status:422});
+        return Response.json({
+          rawText:invoiceText({number:'ΤΔΑ0000181'}).replace('999999999999999','999999999999981'),
+          pdfBase64:Buffer.from('%PDF-1.4\nBatch QR invoice\n%%EOF').toString('base64')
+        });
+      }
+      if(qrUrl.endsWith('/automatic')) return Response.json({
+        rawText:invoiceText({number:'ΤΔΑ0000182',plate:'ΑΑΑ 111',km:automaticKm,date:'02/12/2026'}).replace('999999999999999','999999999999982'),
+        pdfBase64:Buffer.from('%PDF-1.4\nAutomatic QR invoice\n%%EOF').toString('base64')
+      });
       assert.match(qrUrl,/^https:\/\/invoice\.fixture\.invalid\/(one|two|retry|photo)$/);
       invoiceReads++;
       if (qrUrl.endsWith('/photo')) {
@@ -496,6 +512,76 @@ try {
   const differentService = await reply(await get('admin/service-trash?id='+restoredId),200);
   assert.deepEqual(differentService.files,[{name:originalDocument.name,available:false}]);
   console.log('PASS original file names, verified document download, archive and service-trash lists after PIN login.');
+
+  const batchPath='admin/service-documents/retry-batch';
+  const run=async()=>assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
+  const batchScan=await reply(await post('service-documents/import-targeted-qr',{
+    bikeId,entryId:initialId,value:'https://invoice.fixture.invalid/batch',targetedOperationId:randomUUID()
+  }),200);
+  await run();
+  const failed=await reply(await get('service-documents/jobs/'+batchScan.jobId),200);
+  assert.equal(failed.queueStatus,'review');
+  assert.equal(failed.history[0].reason,'invoice_reader_needs_review');
+  const storedBytes=Buffer.from('%PDF-1.4\nStored batch document\n%%EOF');
+  const stored=await reply(await upload(bikeId,serviceId,storedBytes,'application/pdf','Επανάληψη.pdf'),200);
+  const batch={batchId:randomUUID(),items:[{jobId:batchScan.jobId},{key:stored.attachment.key}]};
+  await reply(await request(api+batchPath,{body:batch,cookie}),403);
+  await reply(await post(batchPath,{...batch,items:[...batch.items,{key:'invalid'}]}),400);
+  assert.equal((await reply(await get(batchPath),200)).batch,null);
+  const responses=await Promise.all([post(batchPath,batch),post(batchPath,batch)]);
+  const acceptedBatches=await Promise.all(responses.map(response=>reply(response,200)));
+  assert.deepEqual(acceptedBatches.map(row=>row.batch.counts.queued),[2,2]);
+  assert.equal(acceptedBatches.filter(row=>row.batch.replayed).length,1);
+  await reply(await post(batchPath,{...batch,items:[batch.items[0]]}),409);
+  // No browser or Android fetch runs the work. Invoking only the cron drains both jobs.
+  await Promise.all([run(),run()]);
+  await run();
+  const done=await reply(await get(batchPath+'?id='+batch.batchId),200);
+  assert.deepEqual(done.batch.counts,{queued:0,running:0,completed:2,review:0,deferred:0});
+  assert.equal(done.batch.active,false);
+  assert.equal(batchReads,2);
+  const sameOriginal=await get('service-documents/'+stored.attachment.key.split('/').map(encodeURIComponent).join('/'));
+  assert.deepEqual(Buffer.from(await sameOriginal.arrayBuffer()),storedBytes);
+  const pdfService=(await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===serviceId);
+  assert.equal(pdfService.attachments.filter(file=>file.ocr?.matchAuthority==='original-service-pdf').length,1);
+  assert.equal(pdfService.attachments.filter(file=>file.id===stored.attachment.id).length,0);
+  automaticKm=String(pdfService.km);
+  const automatic=await reply(await post('service-documents/import-qr',{value:'https://invoice.fixture.invalid/automatic'}),200);
+  await run();
+  const matched=await reply(await get('service-documents/jobs/'+automatic.jobId),200);
+  assert.equal(matched.status,'completed',JSON.stringify(matched));
+  assert.equal(matched.attachment.ocr.matchAuthority,'unique-plate-mileage-date');
+  assert.ok(matched.attachment.key.includes('/'+serviceId+'/'));
+  console.log('PASS atomic QR/PDF batch, duplicate ACK replay, CSRF, cron progress, immutable PDF and strict automatic service matching.');
+
+  const fiscalRow=await db.prepare(`SELECT machine_id,service_id,record_id,revision,data FROM fleet_records
+    WHERE kind='invoice' AND machine_id=? AND service_id=? AND record_id=?`)
+    .bind(bikeId,serviceId,'pdf:'+digest(storedBytes)).first();
+  const redundant={...fiscalRow,record_id:'synthetic-duplicate-pdf',data:JSON.stringify({
+    ...JSON.parse(fiscalRow.data),targetedOperationId:'',matchAuthority:''
+  })};
+  const inventory=[{sha256:digest(storedBytes),size:storedBytes.length}];
+  const candidate=planInvoiceReconciliation([fiscalRow,redundant],inventory);
+  assert.equal(candidate.proposed[0].canonicalId,fiscalRow.record_id);
+  assert.equal(candidate.proposed[0].cents.totalAmount,12400);
+  assert.equal(planInvoiceReconciliation([fiscalRow,{...redundant,service_id:initialId}],inventory).review[0].reason,'target_conflict');
+  assert.equal(planInvoiceReconciliation([fiscalRow,redundant],[]).review[0].reason,'file_unverified');
+  await db.prepare(`INSERT INTO fleet_records(kind,machine_id,service_id,record_id,revision,deleted,data)
+    VALUES('invoice',?,?,?,?,0,?)`).bind(redundant.machine_id,redundant.service_id,redundant.record_id,redundant.revision,redundant.data).run();
+  const sourceCursor=await db.prepare('SELECT MAX(cursor) AS cursor FROM fleet_mutations').first('cursor');
+  const plan={...candidate,sourceCursor,planId:'1'.repeat(64),backupSha256:'2'.repeat(64)};
+  assert.equal((await db.prepare(invoiceReconciliationSql({...plan,sourceCursor:sourceCursor-1})).run()).meta.changes,0);
+  assert.equal((await db.prepare(invoiceReconciliationSql(plan)).run()).meta.changes,1);
+  assert.equal((await db.prepare(invoiceReconciliationSql(plan)).run()).meta.changes,0);
+  const visible=async()=>((await reply(await get(historyView),200)).bike.history.find(entry=>entry.id===serviceId)).attachments;
+  assert.equal((await visible()).some(file=>file.id===redundant.record_id),false);
+  assert.equal(await db.prepare("SELECT data FROM fleet_records WHERE kind='invoice' AND record_id=?")
+    .bind(redundant.record_id).first('data'),redundant.data);
+  await db.prepare("UPDATE fleet_invoice_duplicate_audit SET reversed_at='synthetic-reversal' WHERE plan_id=?").bind(plan.planId).run();
+  assert.equal((await visible()).some(file=>file.id===redundant.record_id),true);
+  console.log('PASS financial dry-run, file evidence, conflicting service protection, cursor fence and reversible duplicate visibility.');
+
+
 } finally {
   await browser?.close();
   await runtime.dispose();

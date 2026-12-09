@@ -11,6 +11,7 @@ import {
 import { fleetError, readBody, sha256 } from './ledger.js';
 import { workspaceEnabled } from './workspace-authority.js';
 import { classicInvoiceJobState } from './classic-api.js';
+import { invoiceReason, submitFleetInvoiceRetry } from './invoice-retry.js';
 import { restartFleetInvoiceJob } from './invoice-jobs.js';
 import { classicSourcePhoto, uploadClassicDocument } from './classic-upload.js';
 
@@ -18,6 +19,7 @@ const prefix = '/fleet-ui/api/';
 const invoicePaths = new Set(['service-documents/import-targeted-qr', 'service-documents/import-qr']);
 const appointmentPath = 'admin/service-appointments';
 const restartInvoicePath = 'admin/service-documents/restart';
+const batchInvoicePath = 'admin/service-documents/retry-batch';
 const same = (value, other) => stableReviewJson(value) === stableReviewJson(other);
 const conflict = () => fleetError(409, 'fleet_record_changed');
 const invalid = () => fleetError(400, 'invalid_fleet_edit');
@@ -169,7 +171,10 @@ async function saveAppointment(db,auth,input) {
 }
 
 async function scanInvoice(request,env,respond,input) {
-  const scan = { machineId: requireClassicId(input.bikeId), serviceId: requireClassicId(input.entryId), qrValue: input.value };
+  const automatic = !input.bikeId && !input.entryId && !input.sourcePhotoKey &&
+    new URL(request.url).pathname.endsWith('/import-qr');
+  const scan = { machineId: automatic?'':requireClassicId(input.bikeId),
+    serviceId: automatic?'':requireClassicId(input.entryId), qrValue: input.value };
   const source = input.sourcePhotoKey ? await classicSourcePhoto(env.FLEET_DB,scan.machineId,scan.serviceId,input.sourcePhotoKey) : null;
   const op = { ...scan, operationId: input.targetedOperationId || await operationId(scan) };
   const url = new URL('/api/fleet-web/v1/scan', request.url);
@@ -182,7 +187,7 @@ async function scanInvoice(request,env,respond,input) {
     if (status.attachment) return respond({ ok:true,...status });
     throw fleetError(409,'invoice_review_target_unverified');
   }
-  if (jobs[0].status==='review') throw fleetError(409,'invoice_review_target_unverified');
+  if (jobs[0].status==='review') return respond({error:invoiceReason(jobs[0].reason),code:jobs[0].reason},409);
   return respond({ ok: true, queued: true, jobId: jobs[0].operationId });
 }
 
@@ -200,12 +205,13 @@ export async function routeFleetClassicWrite(request,env,respond) {
     await requireFleetWorkspaceWrite(request,env);
     return scanInvoice(request,env,respond,await readBody(request));
   }
-  if (path !== 'sync/bike' && path !== appointmentPath && path !== restartInvoicePath && !edit) return null;
+  if (path !== 'sync/bike' && path !== appointmentPath && path !== restartInvoicePath && path !== batchInvoicePath && !edit) return null;
   const auth = await requireFleetWorkspaceWrite(request,env), input = await readBody(request), db = env.FLEET_DB;
-  if (path === restartInvoicePath) {
+  if (path === restartInvoicePath || path === batchInvoicePath) {
     if (env.FLEET_INVOICE_PROCESSING!=='1' || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) {
       throw fleetError(503,'invoice_reader_unavailable');
     }
+    if (path === batchInvoicePath) return respond({batch:await submitFleetInvoiceRetry(env,auth,input)});
     if (!input || Object.keys(input).some(field=>!['jobId','bikeId','entryId','qrUrl'].includes(field))) throw invalid();
     const jobId = await restartFleetInvoiceJob(env,auth,{ operationId:input.jobId || '', machineId:input.bikeId,
       serviceId:input.entryId,qrValue:input.qrUrl });

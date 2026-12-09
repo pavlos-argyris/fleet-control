@@ -77,60 +77,60 @@ assert.equal(qrDialog.querySelectorAll('.followup-card').length,62);
 
 w.FleetFollowup.reset();
 const cloudDocs=[
- {id:'cloud-job-one',jobId:'cloud-job-one',bikeId:'cloud-bike',bikeName:'ΒΤΟ 756',entryId:'cloud-service-1',serviceDate:'2026-11-01',name:'one.pdf',status:'error',error:'Reader transient error',invoiceData:{qrJobId:'cloud-job-one',qrUrl:'https://fixture.invalid/one'}},
- {id:'cloud-job-two',bikeId:'cloud-bike',bikeName:'ΒΤΟ 756',entryId:'cloud-service-2',serviceDate:'2026-11-02',name:'two.pdf',status:'error',error:'Reader failed',invoiceData:{qrJobId:'cloud-job-two',qrUrl:'https://fixture.invalid/two'}},
- {id:'cloud-queued',jobId:'cloud-queued',bikeId:'cloud-bike',bikeName:'ΒΤΟ 756',entryId:'cloud-service-3',serviceDate:'2026-11-03',name:'queued.pdf',status:'pending',invoiceData:{qrJobId:'cloud-queued',qrUrl:'https://fixture.invalid/queued'}},
- {id:'cloud-running',jobId:'cloud-running',bikeId:'cloud-bike',bikeName:'ΒΤΟ 756',entryId:'cloud-service-4',serviceDate:'2026-11-04',name:'running.pdf',status:'processing',invoiceData:{qrJobId:'cloud-running'}},
- {id:'cloud-done',bikeId:'cloud-bike',bikeName:'ΒΤΟ 756',entryId:'cloud-service-5',serviceDate:'2026-11-05',name:'done.pdf',status:'confirmed',key:'confirmed-key'},
- {id:'unretryable-file',bikeId:'cloud-bike',bikeName:'ΒΤΟ 756',entryId:'cloud-service-6',serviceDate:'2026-11-06',name:'file-only.pdf',status:'error',key:'file-only-key'}
+ {id:'cloud-job-one',jobId:'cloud-job-one',bikeId:'cloud-bike',entryId:'cloud-service-1',name:'one.pdf',status:'error',canRestart:true},
+ {id:'cloud-job-two',bikeId:'cloud-bike',entryId:'cloud-service-2',name:'two.pdf',status:'error',canRestart:false},
+ {id:'cloud-queued',jobId:'cloud-queued',bikeId:'cloud-bike',entryId:'cloud-service-3',name:'queued.pdf',status:'processing',queueStatus:'queued'},
+ {id:'cloud-done',bikeId:'cloud-bike',entryId:'cloud-service-4',name:'done.pdf',status:'confirmed',key:'confirmed-key'},
+ {id:'cloud-pdf',bikeId:'cloud-bike',entryId:'cloud-service-5',name:'file-only.pdf',status:'review',key:'cloud-pdf-key',cloudPdfRetry:true}
 ];
-const originalInvoiceLoader=w.FleetServiceModel.loadInvoiceDocuments;
 w.FleetServiceModel.loadInvoiceDocuments=async()=>({documents:cloudDocs});
 const cloudBike={id:'cloud-bike',name:'ΒΤΟ 756',history:[]};
-let cloudRetries=[],cloudApiPaths=[],cloudToasts=[];
+const cloudWrites=[],cloudApiPaths=[],cloudToasts=[];
+let savedBatch=null,dropReceipt=true;
 Object.assign(w.FleetFollowupAdapter,{
  cloudQueue:true,context:()=> 'pin-session-1',getBikes:()=>[cloudBike],loadBikes:async()=>[cloudBike],
  getOutbox:async()=>[],toast:message=>cloudToasts.push(message),
- api:async(path)=>{cloudApiPaths.push(path);if(path.includes('reprocess-batch'))throw new Error('Legacy batch API must not be called in Cloudflare mode');throw new Error('Unexpected API '+path);},
- retry:async record=>{
-   cloudRetries.push(record);
-   const id=record.jobId||record.invoiceData?.qrJobId;
-   if(id==='cloud-job-one'){const row=cloudDocs.find(item=>item.id===id);row.status='pending';return {ok:true,queued:true,status:'processing',jobId:id};}
-   if(id==='cloud-job-two')throw Object.assign(new Error('Cloudflare unavailable'),{status:503});
-   throw new Error('Unexpected invoice retry '+id);
- }
+ api:async(path,options)=>{
+   cloudApiPaths.push(path);
+   assert.match(path,/^\/api\/admin\/service-documents\/retry-batch/);
+   if(options?.method==='POST'){
+     cloudWrites.push(JSON.parse(JSON.stringify(options.body)));
+     savedBatch={id:options.body.batchId,active:true,total:2,counts:{queued:1,running:1,completed:0,review:0,deferred:0},failures:[]};
+     if(dropReceipt){dropReceipt=false;throw new Error('Συνθετική διακοπή μετά την αποθήκευση');}
+   }
+   return {batch:savedBatch};
+ },
+ retry:async()=>assert.fail('The browser must never fan out Cloudflare jobs')
 });
 await w.FleetFollowup.open('pending');
 const cloudDialog=w.document.querySelector('.followup-dialog');
 const cloudBulk=cloudDialog.querySelector('[data-followup-recover]');
 assert.equal(cloudBulk.hidden,false);
-assert.match(cloudBulk.textContent,/2/,'Only failed QR jobs should be included; queued/running/completed/files-only must be excluded');
+assert.match(cloudBulk.textContent,/2/);
+const clickCloudConfirm=action=>{
+  const box=[...w.document.querySelectorAll('.service-tools-dialog')].find(node=>node.open&&node.querySelector('[data-cloud-recovery-start]'));
+  assert.ok(box);
+  box.querySelector('[data-cloud-recovery-'+action+']').click();
+};
 cloudBulk.click();
-await new Promise(resolve=>setImmediate(resolve));
-let cloudConfirm=[...w.document.querySelectorAll('.service-tools-dialog')].find(node=>node.querySelector('[data-cloud-recovery-start]'));
-assert.ok(cloudConfirm,'Cloud recovery shows a dedicated confirmation instead of Server/Workers AI modes');
-cloudConfirm.querySelector('[data-cloud-recovery-cancel]').click();
-await new Promise(resolve=>setImmediate(resolve));
-assert.equal(cloudRetries.length,0,'Cancel submits no Cloudflare jobs');
+clickCloudConfirm('cancel');
+await new Promise(resolve=>setTimeout(resolve,10));
+assert.equal(cloudWrites.length,0);
 cloudBulk.click();
-await new Promise(resolve=>setImmediate(resolve));
-cloudConfirm=[...w.document.querySelectorAll('.service-tools-dialog')].find(node=>node.querySelector('[data-cloud-recovery-start]'));
-cloudConfirm.querySelector('[data-cloud-recovery-start]').click();
-await new Promise(resolve=>setImmediate(resolve));
-await new Promise(resolve=>setImmediate(resolve));
-assert.deepEqual(cloudRetries.map(record=>record.jobId||record.invoiceData?.qrJobId),['cloud-job-one','cloud-job-two']);
-assert.ok(cloudRetries.every(record=>record.silent===true),'Bulk calls suppress per-invoice toast spam');
-assert.ok(cloudRetries[1].qrUrl==='https://fixture.invalid/two','QR fallback must preserve the value stored inside invoiceData');
-assert.equal(cloudApiPaths.some(path=>path.includes('reprocess-batch')),false,'Cloudflare mode never calls the unavailable legacy batch endpoint');
-assert.match(cloudDialog.querySelector('[data-recovery-status]').textContent,/Cloudflare: στην ουρά 1 · ήδη ολοκληρωμένα 0 · αποτυχίες 1/);
-assert.match(cloudDialog.querySelector('[data-recovery-status]').textContent,/Cloudflare unavailable/);
-assert.equal(cloudBulk.disabled,false,'The batch guard is released after individual submissions settle');
-assert.match(cloudToasts.at(-1),/1 τιμολόγια|1 χρειάζονται/);
-assert.match(cloudDialog.querySelector('[data-followup-list]').textContent,/queued.pdf|two.pdf/);
-w.FleetServiceModel.loadInvoiceDocuments=originalInvoiceLoader;
+clickCloudConfirm('start');
+await new Promise(resolve=>setTimeout(resolve,10));
+assert.equal(cloudWrites.length,1);
+assert.deepEqual(cloudWrites[0].items,[{jobId:'cloud-job-one'},{key:'cloud-pdf-key'}]);
+cloudBulk.click();
+clickCloudConfirm('start');
+await new Promise(resolve=>setTimeout(resolve,10));
+assert.deepEqual(cloudWrites,[cloudWrites[0],cloudWrites[0]]);
+assert.equal(cloudApiPaths.some(path=>path.includes('reprocess-batch')),false);
+assert.match(cloudDialog.querySelector('[data-recovery-status]').textContent,/Στην ουρά 1 · Σε επεξεργασία 1/);
+assert.match(cloudToasts.at(-1),/Η παρτίδα αποθηκεύτηκε/);
 cloudDialog.querySelector('[data-followup-close]').click();
 w.FleetFollowup.reset();
 w.FleetFollowupAdapter.cloudQueue=false;
 w.close();
 
-console.log('OK service follow-up: same-day ambiguity excluded, bound chronology acknowledgements, date/plate filters, explicit invoice exemptions, queued/processing exclusions, actual unified DOM actions, legacy recovery preservation, Cloudflare per-job queue retry and escaping.');
+console.log('OK service follow-up: same-day ambiguity excluded, bound chronology acknowledgements, date/plate filters, explicit invoice exemptions, queued/processing exclusions, actual unified DOM actions, legacy recovery preservation, Cloudflare atomic QR/PDF retry and escaping.');
