@@ -249,7 +249,7 @@ try {
   const immutableAssetUrls = await page.locator('script[src^="/fleet-ui/assets/"],link[href^="/fleet-ui/assets/"]')
     .evaluateAll(nodes => nodes.map(node => node.getAttribute('src') || node.getAttribute('href')));
   assert.ok(immutableAssetUrls.length > 0);
-  assert.ok(immutableAssetUrls.every(url => /\\?build=[0-9a-f]{40}$/.test(url)),
+  assert.ok(immutableAssetUrls.every(url => /\?build=[0-9a-f]{40}$/.test(url)),
     'Cloudflare UI static assets must use the exact build id to bypass stale immutable browser caches');
   await page.locator('#unlockDialog[open]').waitFor();
   assert(await page.locator('#cloudFleetShell').isHidden());
