@@ -256,6 +256,8 @@ try {
   await page.locator('#unlockPin').fill(pin);
   await page.getByRole('button',{name:'Σύνδεση',exact:true}).click();
   await page.locator('#bikeList .bike-card').waitFor();
+  assert.equal(await page.evaluate(()=>window.FleetFollowupAdapter?.cloudQueue),true,
+    'The packaged independent Cloudflare UI must expose the D1 invoice retry adapter');
   assert.equal(await page.locator('#bikeCount').textContent(),'1');
   assert(await page.getByRole('heading',{name:'Τα μηχανάκια μου'}).isVisible());
   await page.getByRole('button',{name:'Άνοιγμα καρτέλας ΑΑΑ 111'}).click();
