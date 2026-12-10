@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {parseImpactTables,compactImpactEvidence,impactPdfProof,normalizeImpactPdfNumber} from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
-import {fixture,portalFixture,portalWithoutSecondUnit,portalText} from './fixtures/impact-structured-invoice.mjs';
+import {fixture,portalFixture,portalWithoutSecondUnit,portalWithoutCpvOrSecondUnit,portalText} from './fixtures/impact-structured-invoice.mjs';
 const ok=parseImpactTables(fixture());
 assert.equal(ok.ok,true,JSON.stringify(ok));
 assert.equal(ok.data.invoiceNumber,'TEST-1234');
@@ -68,3 +68,12 @@ for(const [mutate,reason] of [
   assert.equal(compactImpactEvidence(tables),null);
 }
 console.log('PASS Impact without second unit: complete rows, unambiguous layout, canonical evidence and PDF totals');
+
+const compactLayout=portalWithoutCpvOrSecondUnit();
+assert.deepEqual(parseImpactTables(compactLayout),parseImpactTables(portalFixture()));
+const compactLayoutEvidence=compactImpactEvidence(compactLayout);
+assert.deepEqual(compactLayoutEvidence[0].rows[1].cells,compatible[0].rows[1].cells);
+assert.equal(impactPdfProof(compactLayoutEvidence,portalText).ok,true);
+compactLayout[0].rows[1].cells=portalWithoutSecondUnit()[0].rows[1].cells;
+assert.deepEqual(parseImpactTables(compactLayout),{ok:false,reason:'incomplete_item_row'});
+assert.equal(compactImpactEvidence(compactLayout),null);
