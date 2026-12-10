@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createInvoiceReader, extractInvoicePdfText } from '../cloudflare-worker/hybrid-fleet/invoice-reader.js';
 import { createRequire } from 'node:module';
-import { portalFixture,portalText,portalHtml } from './fixtures/impact-structured-invoice.mjs';
+import { portalWithoutSecondUnit,portalText,portalHtml } from './fixtures/impact-structured-invoice.mjs';
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
 const {PDFDocument,StandardFonts}=require('pdf-lib');
 const pdfjs=await import('../cloudflare-worker/node_modules/pdfjs-dist/legacy/build/pdf.mjs');
@@ -44,7 +44,8 @@ console.log('OK invoice reader contract: real synthetic PDF text extraction, exa
 const portalPdf=await PDFDocument.create();
 const portalFont=await portalPdf.embedFont(StandardFonts.Helvetica);
 const portalPage=portalPdf.addPage([600,800]);
-for(const [i,line] of portalText.split('\n').entries())portalPage.drawText(line,{x:40,y:740-i*20,font:portalFont,size:12});
+const printedPortalText='Invoice number: TEST0001234\n'+portalText;
+for(const [i,line] of printedPortalText.split('\n').entries())portalPage.drawText(line,{x:40,y:740-i*20,font:portalFont,size:12});
 const portalBytes=await portalPdf.save({useObjectStreams:false});
 let renders=0;
 const browser={quickAction:async(action,options)=>{
@@ -60,7 +61,10 @@ const browser={quickAction:async(action,options)=>{
   assert.ok(!allowed.test('https://einvoice.impact.gr@evil.example/'));
   return new Response(portalBytes,{headers:{'content-type':'application/pdf'}});
 }};
-const portal=createInvoiceReader({pdfjs,fetcher:async()=>new Response(portalHtml(),{headers:{'content-type':'text/html'}}),readPortal:async html=>{assert.equal(html,portalHtml());return portalFixture();}});
+const shortPortalHtml=portalHtml(portalWithoutSecondUnit());
+const portal=createInvoiceReader({pdfjs,fetcher:async()=>new Response(shortPortalHtml,{headers:{'content-type':'text/html'}}),readPortal:async html=>{
+  assert.equal(html,shortPortalHtml);return portalWithoutSecondUnit();
+}});
 const enabled={FLEET_BROWSER_RENDER_ENABLED:'1',FLEET_BROWSER:browser};
 assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),{FLEET_BROWSER:browser})).status,422);
 assert.equal(renders,0);
@@ -69,6 +73,8 @@ assert.equal(rendered.status,200);
 const renderedReport=await rendered.json();
 assert.equal(renderedReport.documentOrigin,'provider-portal-render');
 assert.match(renderedReport.rawText,/MARK: 123456789012345/);
+assert.match(renderedReport.rawText,/Invoice number: TEST1234/);
+assert.doesNotMatch(renderedReport.rawText,/TEST0001234/);
 assert.ok(Array.isArray(renderedReport.portalTables));
 assert.deepEqual(Uint8Array.from(atob(renderedReport.pdfBase64),c=>c.charCodeAt(0)),portalBytes);
 assert.equal(renders,1);
