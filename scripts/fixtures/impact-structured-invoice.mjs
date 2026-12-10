@@ -20,6 +20,11 @@ export function portalWithoutSecondUnit(){
   for(const row of tables[0].rows)row.cells=row.cells.filter((_,index)=>index!==6);
   return tables;
 }
+export function portalWithoutCpvOrSecondUnit(){
+  const tables=portalWithoutSecondUnit();
+  for(const row of tables[0].rows)row.cells=row.cells.slice(1);
+  return tables;
+}
 export const portalText=[
   'Issue date: 28/11/2026','Net amount: 15.00','VAT amount: 3.60',
   'Total amount: 18.60','MARK: 123456789012345','Synthetic oil filter','Synthetic workshop labor'

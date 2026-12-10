@@ -6,8 +6,9 @@ const MAX_HTML=1024*1024,MAX_TABLES=128,MAX_ROWS=4096,MAX_CELL=8192;
 const clean=v=>String(v??'').replace(/[\u00a0\s]+/g,' ').trim();
 const fold=v=>clean(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/:$/,'').trim();
 const HEADERS=['Κωδικός CPV','Κωδικός','Περιγραφή','Ποσότητα','M.M.','Ποσότητα 2','M.M (2)','Μονάδα μέτρησης EN','Τιμή Μονάδας','Εκπτ. 1 %','Έκπτ. 1','Εκπτ. 2 %','Εκπτ. 2','Εκπτ. 3 %','Εκπτ. 3','Καθαρή Αξία','Σύνολο Εκπτώσεων','Κατηγορία Φ.Π.Α','Σύνολο Φ.Π.Α','Τελικό'].map(fold);
-const SECOND_UNIT_COLUMN=6;
-const HEADERS_WITHOUT_SECOND_UNIT=HEADERS.filter((_,index)=>index!==SECOND_UNIT_COLUMN);
+const CPV_COLUMN=0,SECOND_UNIT_COLUMN=6;
+const ITEM_LAYOUTS=[[],[SECOND_UNIT_COLUMN],[CPV_COLUMN,SECOND_UNIT_COLUMN]]
+  .map(omitted=>({omitted,headers:HEADERS.filter((_,index)=>!omitted.includes(index))}));
 class LayoutProblem extends Error {}
 const fail=code=>{throw new LayoutProblem(code);};
 const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
@@ -26,15 +27,15 @@ const canonicalMoney=n=>(n/100).toFixed(2);
 const val=c=>clean(typeof c==='string'?c:c?.text);
 const cells=r=>r.cells.map(val);
 const validRow=r=>!r.nested&&!r.unsafe&&r.cells.every(c=>typeof c==='string'||(c.colspan===1&&c.rowspan===1));
-function itemColumns(row){
+function itemLayout(row){
   if(!validRow(row))return null;
   const header=cells(row).map(fold);
-  return [HEADERS,HEADERS_WITHOUT_SECOND_UNIT].find(columns=>same(header,columns))??null;
+  return ITEM_LAYOUTS.find(layout=>same(header,layout.headers))??null;
 }
 
-function itemCells(row,columns,missingSecondUnit=''){
+function itemCells(row,layout,header=false){
   const values=cells(row);
-  if(columns===HEADERS_WITHOUT_SECOND_UNIT)values.splice(SECOND_UNIT_COLUMN,0,missingSecondUnit);
+  for(const column of layout.omitted)values.splice(column,0,header?HEADERS[column]:'');
   return values;
 }
 
@@ -99,18 +100,18 @@ export function parseImpactTables(tables){
     for(const t of tables){
       // Desktop and responsive tables use different CSS classes. Require the exact unique header, not a cosmetic class.
       for(let i=0;i<t.rows.length;i++){
-        const columns=itemColumns(t.rows[i]);
-        if(columns)candidates.push({table:t,index:i,columns});
+        const layout=itemLayout(t.rows[i]);
+        if(layout)candidates.push({table:t,index:i,layout});
       }
     }
     if(candidates.length!==1)fail('ambiguous_item_table');
-    const {table,index,columns}=candidates[0];
+    const {table,index,layout}=candidates[0];
     const records=table.rows.slice(index+1);
     if(!records.length||records.length>MAX_INVOICE_ITEMS)fail('item_count');
     const lineItems=[];let lineNet=0,lineVat=0,lineGross=0;
     for(const r of records){
-      if(!validRow(r)||r.cells.length!==columns.length)fail('incomplete_item_row');
-      const c=itemCells(r,columns);
+      if(!validRow(r)||r.cells.length!==layout.headers.length)fail('incomplete_item_row');
+      const c=itemCells(r,layout);
       const description=c[2];
       if(!description||description.length>500||!/[\p{L}]/u.test(description)||/[\u0000-\u001f|]/.test(description))fail('invalid_item_description');
       const net=money(c[15]),vat=money(c[18]),gross=money(c[19]);
@@ -208,14 +209,14 @@ export function compactImpactEvidence(tables){
   const labels=new Set(['Σύνολο Καθαρού Ποσού','Σύνολο Καθαρής Αξίας','Σύνολο Φ.Π.Α','Σύνολο ΦΠΑ','Συνολική Αξία','Σειρά Παραστατικού','ΑΑ Παραστατικού','Ημερομηνία Έκδοσης','Μοναδικός Αριθμός Καταχώρησης Παραστατικού','Σχόλια','Παρατηρήσεις'].map(fold));
   const evidence=[];
   for(const t of tables){
-    const header=t.rows.findIndex(itemColumns);
+    const header=t.rows.findIndex(itemLayout);
     if(header>=0){
       // Emit the existing 20-column evidence so deployed verifiers can
       // independently check the same amounts and PDF after a Reader update.
-      const columns=itemColumns(t.rows[header]);
+      const layout=itemLayout(t.rows[header]);
       evidence.push({rows:[
-        {cells:itemCells(t.rows[header],columns,HEADERS[SECOND_UNIT_COLUMN])},
-        ...t.rows.slice(header+1).map(r=>({cells:itemCells(r,columns)}))
+        {cells:itemCells(t.rows[header],layout,true)},
+        ...t.rows.slice(header+1).map(r=>({cells:itemCells(r,layout)}))
       ]});
     }
     const rows=t.rows.filter(r=>validRow(r)&&r.cells.length===2&&
