@@ -82,7 +82,7 @@
 
 ## Μετάβαση μηχανών #128
 
-Το `cloudflare-worker/hybrid-fleet/` καλύπτει την ανεξάρτητη εφαρμογή Fleet, τις συνεδρίες PIN, το ημερολόγιο αλλαγών και την επαλήθευση της ανάληψης. Τα `FleetWorkspaceAuthority.java` και `server-runtime/fleet-cloud-workspace.js` συνδέουν το ημερολόγιο με την ενεργή SQLite του Android. Το `scripts/hybrid-fleet-preflight.mjs` επαληθεύει το ιδιωτικό αντίγραφο και τις αναφορές πληρότητας. Ο οδηγός `HYBRID_FLEET_MIGRATION_GR.md` ορίζει τα σημεία επαλήθευσης και επαναφοράς.
+Ο [χάρτης έργου](../PROJECT_MAP.md) δείχνει τις ενότητες και τις τοπικές οδηγίες του ανεξάρτητου Fleet. Το `cloudflare-worker/hybrid-fleet/` καλύπτει την ανεξάρτητη εφαρμογή Fleet, τις συνεδρίες PIN, το ημερολόγιο αλλαγών και την επαλήθευση της ανάληψης. Τα `FleetWorkspaceAuthority.java` και `server-runtime/fleet-cloud-workspace.js` συνδέουν το ημερολόγιο με την ενεργή SQLite του Android. Το `scripts/hybrid-fleet-preflight.mjs` επαληθεύει το ιδιωτικό αντίγραφο και τις αναφορές πληρότητας. Ο οδηγός `HYBRID_FLEET_MIGRATION_GR.md` ορίζει τα σημεία επαλήθευσης και επαναφοράς.
 
 Το `FleetCloudSourceJournal.java` καταγράφει συναλλακτικά αλλαγές στη βάση Android πριν από την απογραφή. Το `server-runtime/fleet-cloud-invoice.js` εφαρμόζει τα αποτελέσματα τιμολογίων. Το `server-runtime/fleet-cloud-document.js` παραλαμβάνει τα αρχικά συνημμένα. Η δοκιμή `scripts/test-fleet-cloud-replay.mjs` ελέγχει τις συνδέσεις και τις επαναλήψεις σε απομονωμένη βάση με σχήμα Direct.
 
@@ -90,6 +90,6 @@
 
 Το `wrangler.hybrid-transfer.example.jsonc` περιγράφει τον χωριστό παραλήπτη της αρχικής απογραφής του κανονικού Server. Το `initial-transfer.js` ελέγχει τον προορισμό και τα όρια εγγραφών και συνημμένων. Η ενεργοποίηση της καθημερινής λειτουργίας ακολουθεί τους ελέγχους του οδηγού μετάβασης.
 
-Το `scripts/prepare-fleet-cloud-ui.mjs` πακετάρει την υπάρχουσα οθόνη μηχανών και τα κοινά αρχεία εμφάνισης. Τα `hybrid-fleet/classic-*.js` συνδέουν τη συνεδρία PIN, τις προβολές και τις ελεγμένες αλλαγές με την απομονωμένη βάση. Το `scripts/test-hybrid-fleet-classic.mjs` καλύπτει την ίδια οθόνη με ενεργό μόνο τον απομονωμένο Worker.
+Το `scripts/prepare-fleet-cloud-ui.mjs` πακετάρει την υπάρχουσα οθόνη μηχανών και τα κοινά αρχεία εμφάνισης. Τα `hybrid-fleet/ui/classic-*.js` συνδέουν τη συνεδρία PIN, τις προβολές και τις ελεγμένες αλλαγές με την απομονωμένη βάση. Το `scripts/test-hybrid-fleet-classic.mjs` καλύπτει την ίδια οθόνη με ενεργό μόνο τον απομονωμένο Worker.
 
-Στο `hybrid-fleet/invoice-retry.js` καταχωρίζονται οι παρτίδες επανάληψης QR/PDF και τα στάδια από τη D1. Το `invoice-jobs.js` εκτελεί το cron, επαληθεύει την αντιστοίχιση και παραδίδει τις επαληθευμένες εγγραφές μέσω του ημερολογίου. Το `scripts/hybrid-fleet-invoice-reconcile.mjs` υπολογίζει οικονομική συμφιλίωση σε ιδιωτική επαναφορά. Οι μεταβολές και η αναστροφή της προβολής τεκμηριώνονται στο `docs/HYBRID_FLEET_MIGRATION_GR.md`.
+Στο `hybrid-fleet/invoices/invoice-retry.js` καταχωρίζονται οι παρτίδες επανάληψης QR/PDF και τα στάδια από τη D1. Το `invoice-jobs.js` εκτελεί το cron, επαληθεύει την αντιστοίχιση και παραδίδει τις επαληθευμένες εγγραφές μέσω του ημερολογίου. Το `scripts/hybrid-fleet-invoice-reconcile.mjs` υπολογίζει οικονομική συμφιλίωση σε ιδιωτική επαναφορά. Οι μεταβολές και η αναστροφή της προβολής τεκμηριώνονται στο `docs/HYBRID_FLEET_MIGRATION_GR.md`.

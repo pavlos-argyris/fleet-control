@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { invoiceStageProof } from '../cloudflare-worker/hybrid-fleet/invoice-jobs.js';
+import { invoiceStageProof } from '../cloudflare-worker/hybrid-fleet/invoices/invoice-jobs.js';
 
 const PRIVATE_OBJECT=/^[a-f0-9]{64}-[a-f0-9]{64}\.(pdf|png|jpg|webp|bin)$/;
 const SHA=/^[a-f0-9]{64}$/;

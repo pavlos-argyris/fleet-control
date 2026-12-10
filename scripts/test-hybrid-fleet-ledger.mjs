@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { sha256 } from '../cloudflare-worker/hybrid-fleet/ledger.js';
+import { sha256 } from '../cloudflare-worker/hybrid-fleet/shared/protocol.js';
 
 const require = createRequire(new URL('../cloudflare-worker/package.json', import.meta.url));
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');

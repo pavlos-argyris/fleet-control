@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { invoiceReconciliationSql, planInvoiceReconciliation } from './hybrid-fleet-invoice-reconcile.mjs';
 import { invoiceText } from './fixtures/invoice-layout.mjs';
-import { pullMutations } from '../cloudflare-worker/hybrid-fleet/ledger.js';
+import { pullMutations } from '../cloudflare-worker/hybrid-fleet/sync/ledger.js';
 import { restoreFleetWorkspaceChange } from '../server-runtime/fleet-cloud-workspace.js';
 import { restoreFleetCloudDocument } from '../server-runtime/fleet-cloud-document.js';
 
@@ -34,7 +34,15 @@ const asset = request => {
   return new Response(fs.readFileSync(file), {headers:{'Content-Type':format[path.extname(file)]}});
 };
 execFileSync(process.execPath,['scripts/prepare-fleet-cloud-ui.mjs'],{stdio:'inherit'});
-const code = await build({ entryPoints:['cloudflare-worker/hybrid-fleet/worker.js'], write:false, bundle:true, format:'esm', platform:'neutral' });
+const fleetRoot = 'cloudflare-worker/hybrid-fleet/';
+const uiRoot = fleetRoot + 'ui/';
+const entry = fleetRoot + 'worker.js';
+const code = await build({ entryPoints:[entry], metafile:true, write:false, bundle:true, format:'esm', platform:'neutral' });
+for (const [file, module] of Object.entries(code.metafile.inputs)) {
+  if (!file.startsWith(fleetRoot) || file === entry || file.startsWith(uiRoot)) continue;
+  assert.ok(module.imports.every(dependency => !dependency.path.startsWith(uiRoot)),
+    file + ' must access Fleet data through its domain interfaces');
+}
 let invoiceReads = 0, retryReads = 0, batchReads = 0, automaticKm='8800';
 const runtime = new Miniflare(convertV4MiniflareOptions({
   modules:true, script:code.outputFiles[0].text, compatibilityDate:'2026-09-05',

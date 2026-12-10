@@ -56,7 +56,7 @@ try {
   // Run the same HTMLRewriter/structural proof in actual Workerd, not a
   // Node-only DOM substitute. A malformed provider table must remain review.
   const layoutBundle=await build({stdin:{contents:`
-    import {readImpactTables,compactImpactEvidence,impactPdfProof} from './cloudflare-worker/hybrid-fleet/impact-layout.js';
+    import {readImpactTables,compactImpactEvidence,impactPdfProof} from './cloudflare-worker/hybrid-fleet/invoices/impact-layout.js';
     export default {async fetch(request){
       const {html,text}=await request.json();
       const tables=compactImpactEvidence(await readImpactTables(html));

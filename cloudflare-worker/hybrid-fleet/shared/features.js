@@ -1,0 +1,10 @@
+// Existing Worker variables opt in only with the string '1'.
+export const classicUiEnabled = env => env.FLEET_CLASSIC_UI === '1';
+export const fleetWebReadEnabled = env => env.FLEET_WEB_READ_ENABLED === '1';
+export const maintenanceWritesEnabled = env => env.FLEET_WORKSPACE_MAINTENANCE === '1';
+export const documentWritesEnabled = env => env.FLEET_WORKSPACE_DOCUMENTS === '1';
+export const invoiceProcessingEnabled = env => env.FLEET_INVOICE_PROCESSING === '1';
+export const invoiceAutoRecoveryEnabled = env => env.FLEET_INVOICE_AUTO_RECOVERY === '1';
+
+export const workspaceSchema = env => env.FLEET_WORKSPACE_SCHEMA === '1';
+export const workspaceEnabled = env => workspaceSchema(env) && env.FLEET_WORKSPACE_AUTHORITY === '1';

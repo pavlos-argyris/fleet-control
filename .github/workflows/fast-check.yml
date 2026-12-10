@@ -2,6 +2,10 @@ name: Fast source checks
 
 on:
   workflow_dispatch:
+    inputs:
+      fleet_base:
+        description: 'Optional base commit SHA for scoped Fleet tests'
+        type: string
   pull_request:
 
 # Superseded PR revisions cancel only this non-production fast job.
@@ -35,3 +39,45 @@ jobs:
             echo 'Fix the failing check before waiting for the full source suite.'
             echo 'No production deployment was performed.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  fleet-scoped:
+    if: github.event_name == 'workflow_dispatch' && inputs.fleet_base != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: cloudflare-worker/package-lock.json
+      - name: Select Fleet tests from the two source trees
+        id: fleet-plan
+        env:
+          FLEET_BASE: ${{ inputs.fleet_base }}
+        run: |
+          if [[ "$FLEET_BASE" =~ ^[0-9a-f]{40}$ ]] && ! git cat-file -e "$FLEET_BASE^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$FLEET_BASE" || true
+          fi
+          plan=$(node scripts/code-map.mjs --fleet-plan "$FLEET_BASE")
+          echo "mode=$(jq -r .mode <<< "$plan")" >> "$GITHUB_OUTPUT"
+          jq . <<< "$plan"
+      - uses: actions/setup-java@v4
+        if: steps.fleet-plan.outputs.mode != 'docs'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@v4
+        if: steps.fleet-plan.outputs.mode != 'docs'
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-fleet-playwright-${{ hashFiles('cloudflare-worker/package-lock.json') }}
+      - name: Run selected tests with local fixtures
+        if: steps.fleet-plan.outputs.mode != 'docs'
+        env:
+          FLEET_BASE: ${{ inputs.fleet_base }}
+        run: |
+          bash scripts/ci-ubuntu-packages.sh ripgrep poppler-utils
+          npm ci --prefix cloudflare-worker
+          npm exec --prefix cloudflare-worker -- playwright install chromium
+          node scripts/code-map.mjs --fleet-check "$FLEET_BASE"

@@ -7,10 +7,10 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { recordIdentity } from '../cloudflare-worker/hybrid-fleet/baseline-projection.js';
-import { BASELINE_CHUNK_BYTES } from '../cloudflare-worker/hybrid-fleet/baseline.js';
-import { INITIAL_TRANSFER_HOST } from '../cloudflare-worker/hybrid-fleet/initial-transfer.js';
-import { sha256 } from '../cloudflare-worker/hybrid-fleet/ledger.js';
+import { recordIdentity } from '../cloudflare-worker/hybrid-fleet/sync/baseline-projection.js';
+import { BASELINE_CHUNK_BYTES } from '../cloudflare-worker/hybrid-fleet/sync/baseline.js';
+import { INITIAL_TRANSFER_HOST } from '../cloudflare-worker/hybrid-fleet/sync/initial-transfer.js';
+import { sha256 } from '../cloudflare-worker/hybrid-fleet/shared/protocol.js';
 import { invoiceText } from './fixtures/invoice-layout.mjs';
 
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));

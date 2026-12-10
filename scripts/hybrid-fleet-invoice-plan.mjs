@@ -4,9 +4,9 @@ import { pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { inspectNativeFleetBackup } from './hybrid-fleet-preflight.mjs';
-import { invoiceStageProof } from '../cloudflare-worker/hybrid-fleet/invoice-jobs.js';
-import { confirmedAttachment, documentQr as link } from '../cloudflare-worker/hybrid-fleet/invoice-identity.js';
-import { resolveLegacyInvoiceTarget } from '../cloudflare-worker/hybrid-fleet/legacy-invoice-target.js';
+import { invoiceStageProof } from '../cloudflare-worker/hybrid-fleet/invoices/invoice-jobs.js';
+import { confirmedAttachment, documentQr as link } from '../cloudflare-worker/hybrid-fleet/invoices/invoice-identity.js';
+import { resolveLegacyInvoiceTarget } from '../cloudflare-worker/hybrid-fleet/invoices/legacy-invoice-target.js';
 import { validTargetedOperationId } from '../cloudflare-worker/src/targeted-service-qr.js';
 
 const stableId=value=>typeof value==='string'||Number.isSafeInteger(value)?String(value):'';

@@ -787,22 +787,15 @@
     },
     {
       "id": "hybrid-fleet",
-      "title": "D1, PIN και μετάβαση των μηχανών #128",
+      "title": "Σύνθεση Worker και κοινά συμβόλαια Fleet",
       "paths": [
-        "cloudflare-worker/hybrid-fleet/",
-        "cloudflare-worker/src/fleet-major-tracking.js",
-        "cloudflare-worker/src/fleet-workspace-document.js",
+        "cloudflare-worker/hybrid-fleet/worker.js",
+        "cloudflare-worker/hybrid-fleet/shared/",
+        "cloudflare-worker/hybrid-fleet/migrations/",
         "cloudflare-worker/wrangler.hybrid-rehearsal.example.jsonc",
         "cloudflare-worker/wrangler.hybrid-transfer.example.jsonc",
-        "scripts/prepare-fleet-cloud-ui.mjs",
-        "scripts/hybrid-fleet-*.mjs",
-        "scripts/fixtures/FleetCloud*.java.txt",
-        "server-android/assets/www/fleet-cloud-setup.js",
-        "server-runtime/fleet-cloud-invoice.js",
-        "server-runtime/fleet-cloud-document.js",
-        "server-runtime/fleet-cloud-workspace.js",
-        "unified-android/src/gr/argyrismitsos/fleetdirect/FleetWorkspaceAuthority.java",
-        "unified-android/src/gr/argyrismitsos/fleetdirect/FleetCloud*.java"
+        "PROJECT_MAP.md",
+        "docs/FLEET_MODULE_CONTRACTS_GR.md"
       ],
       "tests": [
         "scripts/test-hybrid-fleet-ledger.mjs",
@@ -824,7 +817,195 @@
         "worker-core"
       ],
       "docs": [
+        "PROJECT_MAP.md",
+        "docs/FLEET_MODULE_CONTRACTS_GR.md",
         "docs/HYBRID_FLEET_MIGRATION_GR.md"
+      ]
+    },
+    {
+      "id": "fleet-auth",
+      "title": "Πρόσβαση Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/auth/"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-ledger.mjs",
+        "scripts/test-hybrid-fleet-classic.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/auth/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-machines",
+      "title": "Μηχανές Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/machines/"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-baseline.mjs",
+        "scripts/test-hybrid-fleet-classic.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/machines/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-mileage",
+      "title": "Χιλιόμετρα Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/mileage/"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-classic.mjs",
+        "scripts/test-fleet-cloud-replay.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/mileage/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-maintenance",
+      "title": "Service Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/maintenance/"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-classic.mjs",
+        "scripts/test-fleet-cloud-replay.mjs",
+        "scripts/test-service-followup.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/maintenance/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-invoices",
+      "title": "Τιμολόγια Fleet και ιδιωτικός Reader",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/invoices/",
+        "cloudflare-worker/hybrid-fleet/reader-runtime.js",
+        "cloudflare-worker/wrangler.invoice-reader.example.jsonc",
+        "scripts/hybrid-fleet-invoice-*.mjs",
+        "server-runtime/fleet-cloud-invoice.js"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-classic.mjs",
+        "scripts/test-fleet-cloud-replay.mjs",
+        "scripts/test-hybrid-fleet-invoice-recovery.mjs",
+        "scripts/test-hybrid-fleet-impact-*.mjs",
+        "scripts/test-hybrid-fleet-invoice-reader.mjs",
+        "scripts/test-hybrid-fleet-reader-runtime.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/invoices/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-documents",
+      "title": "Ιδιωτικά έγγραφα Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/documents/",
+        "server-runtime/fleet-cloud-document.js"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-classic.mjs",
+        "scripts/test-hybrid-fleet-baseline.mjs",
+        "scripts/test-fleet-cloud-replay.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/documents/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-database",
+      "title": "Εγγραφές Fleet Workspace",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/database/"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-classic.mjs",
+        "scripts/test-hybrid-fleet-ledger.mjs",
+        "scripts/test-fleet-cloud-replay.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/database/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-sync",
+      "title": "Συγχρονισμός Fleet και Android backup",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/sync/",
+        "server-runtime/fleet-cloud-workspace.js",
+        "server-android/assets/www/fleet-cloud-setup.js",
+        "scripts/hybrid-fleet-preflight.mjs",
+        "scripts/fixtures/FleetCloud*.java.txt",
+        "unified-android/src/gr/argyrismitsos/fleetdirect/FleetWorkspaceAuthority.java",
+        "unified-android/src/gr/argyrismitsos/fleetdirect/FleetCloud*.java"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-classic.mjs",
+        "scripts/test-hybrid-fleet-ledger.mjs",
+        "scripts/test-hybrid-fleet-baseline.mjs",
+        "scripts/test-fleet-cloud-replay.mjs",
+        "scripts/test-hybrid-fleet-preflight.mjs",
+        "scripts/test-hybrid-fleet-invoice-recovery.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/sync/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-ui",
+      "title": "Διεπαφή και συσκευασία Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/ui/",
+        "scripts/prepare-fleet-cloud-ui.mjs"
+      ],
+      "tests": [
+        "scripts/test-hybrid-fleet-classic.mjs",
+        "scripts/test-service-followup.mjs",
+        "scripts/test-ui-system-browser.mjs"
+      ],
+      "related": [
+        "hybrid-fleet"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/ui/AGENTS.md"
       ]
     }
   ]

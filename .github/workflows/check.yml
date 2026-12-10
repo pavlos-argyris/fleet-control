@@ -66,16 +66,6 @@ jobs:
         run: bash scripts/ci-ubuntu-packages.sh ripgrep poppler-utils
       - run: npm ci
         working-directory: cloudflare-worker
-      - run: bash scripts/check-all.sh
-        env:
-          FLEET_READER_EXPORT: '1'
-      - name: Save tested private invoice reader bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: fleet-invoice-reader-bundle
-          path: verification/invoice-reader-bundle/
-          if-no-files-found: error
-          retention-days: 7
       - name: Cache pinned Playwright browser
         uses: actions/cache@v4
         with:
@@ -84,9 +74,19 @@ jobs:
       - name: Install browser for navigation verification
         run: npx playwright install chromium
         working-directory: cloudflare-worker
+      - run: bash scripts/check-all.sh
+        env:
+          FLEET_READER_EXPORT: '1'
+          FLEET_CLASSIC_BROWSER: '1'
+      - name: Save tested private invoice reader bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-invoice-reader-bundle
+          path: verification/invoice-reader-bundle/
+          if-no-files-found: error
+          retention-days: 7
       - run: node scripts/test-unified-server-browser.mjs
       - run: node scripts/test-direct-offline-browser.mjs
-      - run: node scripts/test-hybrid-fleet-classic.mjs
       - run: node scripts/test-direct-unified-browser.mjs
       - run: node scripts/test-primary-transport-browser.mjs
       - run: node scripts/test-native-management-browser.mjs

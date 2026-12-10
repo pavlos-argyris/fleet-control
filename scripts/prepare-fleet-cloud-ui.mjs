@@ -37,7 +37,7 @@ for (const name of refs) {
 const outputAssets = path.relative(root,path.join(target,'assets','v'+version)).split(path.sep).join('/');
 for (const patch of ['classic-app.patch','classic-followup.patch']) {
   execFileSync('git',['apply','--no-index','--directory='+outputAssets,
-    path.join(root,'cloudflare-worker/hybrid-fleet',patch)],{cwd:root,stdio:'inherit'});
+    path.join(root,'cloudflare-worker/hybrid-fleet/ui',patch)],{cwd:root,stdio:'inherit'});
 }
 
 // Apply the Cloud-only follow-up adapter hooks using exact source anchors.
@@ -74,5 +74,5 @@ const buildId = execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(
 if (!/^[0-9a-f]{40}$/.test(buildId)) throw new Error('Invalid Fleet Cloud UI build identity');
 page = page.replace(/((?:src|href)="\/fleet-ui\/assets\/[^"?]+)(?=")/g, (_, url) => url + '?build=' + buildId);
 writeFileSync(path.join(target, 'index.html'), page);
-copyFileSync(path.join(root, 'cloudflare-worker/hybrid-fleet/classic-access.js'), path.join(target, 'cloud-access.js'));
+copyFileSync(path.join(root, 'cloudflare-worker/hybrid-fleet/ui/classic-access.js'), path.join(target, 'cloud-access.js'));
 console.log('Packaged the original Fleet markup and ' + refs.size + ' shared assets.');

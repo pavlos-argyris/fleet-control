@@ -18,7 +18,12 @@ function matches(file, rule) {
   return rule.endsWith('/') ? file.startsWith(rule) : patternRx(rule).test(file);
 }
 function expand(rule) { return inventory.filter(file => matches(file, rule)); }
-function validate() {
+function addTests(tests, module) {
+  for (const rule of module.tests) {
+    for (const file of expand(rule)) tests.add(file);
+  }
+}
+function validate(quiet = false) {
   const errors = [], ids = new Set();
   if (doc.schemaVersion !== 1 || !Array.isArray(doc.modules) || !doc.modules.length) {
     throw Error('Invalid code-map schema');
@@ -35,6 +40,8 @@ function validate() {
     }
     for (const rule of mod.tests || []) {
       if (!rule.startsWith('scripts/test-')) errors.push(mod.id + ': test is not a test script: ' + rule);
+      if (mod.fleetScoped && expand(rule).some(file => !file.endsWith('.mjs')))
+        errors.push(mod.id + ': scoped Fleet tests must be Node scripts: ' + rule);
     }
     for (const file of mod.docs || []) if (!inventorySet.has(file)) errors.push(mod.id + ': missing guide ' + file);
   }
@@ -43,11 +50,51 @@ function validate() {
       errors.push(mod.id + ': invalid related module ' + rel);
   }
   if (errors.length) throw Error('Code map validation failed:\n' + errors.map(s => ' - ' + s).join('\n'));
-  console.log('PASS code map: ' + doc.modules.length + ' modules, source patterns and test references verified.');
+  if (!quiet) console.log('PASS code map: ' + doc.modules.length + ' modules, source patterns and test references verified.');
 }
-validate();
 
 const args = process.argv.slice(2);
+validate(args[0] === '--fleet-plan');
+
+function fleetPlan(base) {
+  const full = reason => ({mode:'full', reason, tests:[]});
+  if (!/^[0-9a-f]{40}$/.test(base || '')) return full('missing or invalid base SHA');
+  let diff;
+  try {
+    diff = execFileSync('git', ['diff', '--name-status', '--no-renames', '-z', base, 'HEAD', '--'],
+      {cwd:root, encoding:'utf8', stdio:['ignore','pipe','pipe']}).split('\0');
+  } catch {
+    return full('base tree or diff unavailable');
+  }
+  const tests = new Set();
+  const scoped = doc.modules.filter(mod => mod.fleetScoped);
+  const shared = doc.modules.filter(mod => !mod.fleetScoped);
+  for (let i = 0; i < diff.length - 1; i += 2) {
+    const status = diff[i], file = diff[i+1];
+    if (!['A','M'].includes(status) || !file) return full('deleted, moved or changed file type');
+    if (file.endsWith('.md') && (file === 'PROJECT_MAP.md' || file === 'AGENTS.md' ||
+        file.startsWith('docs/') || file.startsWith('cloudflare-worker/hybrid-fleet/'))) continue;
+    const affected = scoped.filter(mod => mod.paths.some(rule => matches(file, rule)));
+    if (!affected.length || shared.some(mod => mod.paths.some(rule => matches(file, rule))))
+      return full('shared or unmapped source: ' + file);
+    for (const mod of affected) addTests(tests, mod);
+  }
+  return {mode:tests.size ? 'scoped' : 'docs', tests:[...tests].sort()};
+}
+
+if (args.length === 2 && ['--fleet-check','--fleet-plan'].includes(args[0])) {
+  const plan = fleetPlan(args[1]);
+  if (args[0] === '--fleet-plan') console.log(JSON.stringify(plan));
+  else if (plan.mode === 'full') {
+    console.log('Fleet test selection uses check-all.sh (' + plan.reason + ').');
+    execFileSync('bash', ['scripts/check-all.sh'], {cwd:root, stdio:'inherit'});
+  } else {
+    console.log('Fleet test selection: ' + (plan.tests.join(', ') || 'documentation only'));
+    for (const file of plan.tests) execFileSync(process.execPath, [file], {cwd:root, stdio:'inherit'});
+  }
+  process.exit(0);
+}
+
 if (!args.length || (args.length === 1 && args[0] === '--check')) process.exit(0);
 let changed;
 if (args.length === 2 && args[0] === '--base') {
@@ -58,7 +105,7 @@ if (args.length === 2 && args[0] === '--base') {
 } else if (args[0] === '--paths' && args.length > 1) {
   changed = args.slice(1);
 } else {
-  throw Error('Usage: node scripts/code-map.mjs [--check | --base origin/main | --paths PATH ...]');
+  throw Error('Usage: node scripts/code-map.mjs [--check | --base origin/main | --paths PATH ... | --fleet-plan SHA | --fleet-check SHA]');
 }
 if (!changed.length) { console.log('No changed paths.'); process.exit(0); }
 const affected = doc.modules.filter(mod => changed.some(file => mod.paths.some(rule => matches(file, rule))));
@@ -67,7 +114,7 @@ console.log('Changed paths: ' + changed.length + ' | relevant map sections: ' + 
 const tests = new Set();
 for (const mod of affected) {
   console.log('\n[' + mod.id + '] ' + mod.title);
-  for (const rule of mod.tests) for (const file of expand(rule)) tests.add(file);
+  addTests(tests, mod);
   if (mod.related?.length) console.log('Also inspect interfaces: ' + mod.related.join(', '));
   for (const guide of mod.docs || []) console.log('Guide: ' + guide);
 }

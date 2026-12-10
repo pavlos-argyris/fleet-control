@@ -1,25 +1,28 @@
-import { authorizeSync, currentEpoch, fleetError, pullMutations, pushMutations, readBody } from './ledger.js';
-import { routePin } from './pin.js';
-import { invoiceQueueStatus, runInvoiceQueue, sealInvoiceStage, stageInvoiceJobs } from './invoice-jobs.js';
-import { readInvoiceFile, storeInvoiceFile } from './invoice-files.js';
-import { routeFleetSetup } from './setup.js';
-import { baselineEnabled, baselineOverview, baselineReadyForQueue, routeBaseline } from './baseline.js';
-import { advanceBaselineProjection } from './baseline-projection.js';
-import { advanceBaselineLedger } from './baseline-ledger.js';
-import { advanceBaselineInvoiceImport, baselineInvoiceImportReady } from './baseline-invoice-import.js';
-import { routeSourceDelta, SOURCE_DELTA_ROUTE, sourceDeltaEnabled } from './source-delta.js';
-import { advanceSourceProjection, sourceProjectionStatus } from './source-projection.js';
-import { advanceSourceLedger, sourceLedgerCaughtUp } from './source-ledger.js';
-import { INITIAL_TRANSFER_HOST, initialEnrollmentConfigured, transferMode } from './initial-transfer.js';
+import { invoiceProcessingEnabled, workspaceSchema } from './shared/features.js';
+import { authorizeSync } from './auth/device.js';
+import { currentEpoch, pullMutations, pushMutations } from './sync/ledger.js';
+import { fleetError, readBody } from './shared/protocol.js';
+import { routePin } from './auth/pin.js';
+import { invoiceQueueStatus, runInvoiceQueue, sealInvoiceStage, stageInvoiceJobs } from './invoices/invoice-jobs.js';
+import { readInvoiceFile, storeInvoiceFile } from './documents/invoice-files.js';
+import { routeFleetSetup } from './auth/setup.js';
+import { baselineEnabled, baselineOverview, baselineReadyForQueue, routeBaseline } from './sync/baseline.js';
+import { advanceBaselineProjection } from './sync/baseline-projection.js';
+import { advanceBaselineLedger } from './sync/baseline-ledger.js';
+import { advanceBaselineInvoiceImport, baselineInvoiceImportReady } from './invoices/baseline-invoice-import.js';
+import { routeSourceDelta, SOURCE_DELTA_ROUTE, sourceDeltaEnabled } from './sync/source-delta.js';
+import { advanceSourceProjection, sourceProjectionStatus } from './sync/source-projection.js';
+import { advanceSourceLedger, sourceLedgerCaughtUp } from './sync/source-ledger.js';
+import { INITIAL_TRANSFER_HOST, initialEnrollmentConfigured, transferMode } from './sync/initial-transfer.js';
 import { acceptInvoiceHandoff, INVOICE_HANDOFF_PATH, invoiceHandoffHeld, invoiceHandoffState,
-  permittedInvoiceHandoff } from './invoice-handoff.js';
-import { routeFleetWebRead } from './fleet-web-read.js';
-import { routeFleetWorkspace } from './fleet-workspace.js';
-import { routeFleetClassicPage } from './classic-assets.js';
-import { routeFleetClassicRead } from './classic-api.js';
-import { routeFleetClassicWrite } from './classic-write.js';
-import { routeFleetWebWrite } from './fleet-web-write.js';
-import { acceptFleetWorkspaceAuthority, cloudOwnsWorkspace, fleetWorkspaceAuthority, WORKSPACE_OWNERSHIP, workspaceSchema } from './workspace-authority.js';
+  permittedInvoiceHandoff } from './sync/invoice-handoff.js';
+import { routeFleetWebRead } from './ui/fleet-web-read.js';
+import { routeFleetWorkspace } from './ui/fleet-workspace.js';
+import { routeFleetClassicPage } from './ui/classic-assets.js';
+import { routeFleetClassicRead } from './ui/classic-api.js';
+import { routeFleetClassicWrite } from './ui/classic-write.js';
+import { routeFleetWebWrite } from './ui/fleet-web-write.js';
+import { acceptFleetWorkspaceAuthority, cloudOwnsWorkspace, fleetWorkspaceAuthority, WORKSPACE_OWNERSHIP } from './sync/workspace-authority.js';
 
 const routes = new Map([
   ['/api/fleet-sync/v1/state','GET'],
@@ -64,7 +67,7 @@ export default {
       if (!await baselineInvoiceImportReady(db)) return;
       if (sourceDeltaEnabled(env)&&await advanceSourceProjection(db)) return;
     }
-    if (env.FLEET_INVOICE_PROCESSING==='1'&&await baselineReadyForQueue(env)) {
+    if (invoiceProcessingEnabled(env)&&await baselineReadyForQueue(env)) {
       await runInvoiceQueue(env);
     }
   },
