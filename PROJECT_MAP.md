@@ -1,0 +1,33 @@
+# Χάρτης έργου Fleet Control
+
+Για νέα εργασία διάβασε τις [οδηγίες του repo](AGENTS.md), το σχετικό τμήμα του [handoff](docs/CHATGPT_HANDOFF_GR.md) και τη γραμμή της ενότητας παρακάτω. Οι κανόνες ιδιοκτησίας, οι καταναλωτές των interfaces, η απομονωμένη δοκιμή και η επαναφορά περιγράφονται στον [οδηγό συμβολαίων Fleet](docs/FLEET_MODULE_CONTRACTS_GR.md). Ο [μηχαναγνώσιμος χάρτης](docs/CODE_MAP.json) αντιστοιχίζει διαδρομές σε δοκιμές.
+
+## Σημεία εισόδου
+
+| Επιφάνεια | Πηγή |
+| --- | --- |
+| Ανεξάρτητο Fleet Cloudflare | [Worker](cloudflare-worker/hybrid-fleet/worker.js), [ιδιωτικός Invoice Reader](cloudflare-worker/hybrid-fleet/reader-runtime.js), [ρυθμίσεις](cloudflare-worker/wrangler.hybrid-transfer.example.jsonc) |
+| Συγχρονισμός με Android backup | [Server replay](server-runtime/), [Android FleetCloud και FleetWorkspaceAuthority](unified-android/src/gr/argyrismitsos/fleetdirect/), [οδηγός μετάβασης](docs/HYBRID_FLEET_MIGRATION_GR.md) |
+| Direct Web, Android Client και Android Server | [υπόλοιπος χάρτης κώδικα](docs/CODE_MAP_GR.md) και [οδηγός build](docs/BUILD_AND_HANDOFF_GR.md) |
+| Έλεγχοι και παράδοση | [γρήγοροι έλεγχοι](.github/workflows/fast-check.yml), [Check saved source](.github/workflows/check.yml), [έλεγχοι απομονωμένου Fleet](docs/FLEET_MODULE_CONTRACTS_GR.md#απομονωμένες-δοκιμές) |
+
+## Ενότητες ανεξάρτητου Fleet
+
+| Πεδίο | Διάβασε πρώτα | Ιδιοκτησία |
+| --- | --- | --- |
+| Μηχανές | [machines](cloudflare-worker/hybrid-fleet/machines/AGENTS.md) | Σταθερή ταυτότητα, προβολή καρτών, κανονικοποίηση στοιχείων |
+| Χιλιόμετρα | [mileage](cloudflare-worker/hybrid-fleet/mileage/AGENTS.md) | Ενδείξεις χιλιομέτρων και μετρικές από το ιστορικό |
+| Service | [maintenance](cloudflare-worker/hybrid-fleet/maintenance/AGENTS.md) | Σημειώσεις, ραντεβού, εργασίες και στόχοι service |
+| Τιμολόγια | [invoices](cloudflare-worker/hybrid-fleet/invoices/AGENTS.md) | QRs, PDF, ουρά, επανάληψη, αντιστοίχιση, φορολογική ταυτότητα και συμφιλίωση |
+| Έγγραφα | [documents](cloudflare-worker/hybrid-fleet/documents/AGENTS.md) | Συσχετίσεις, επαλήθευση και μεταφορά ιδιωτικών αρχείων |
+| Πρόσβαση | [auth](cloudflare-worker/hybrid-fleet/auth/AGENTS.md) | PIN, browser sessions, CSRF και credential συσκευής |
+| Συγχρονισμός | [sync](cloudflare-worker/hybrid-fleet/sync/AGENTS.md) | Baseline, source deltas, cloud ledger, ownership και handoff |
+| Βάση και κοινά primitives | [database](cloudflare-worker/hybrid-fleet/database/AGENTS.md), [shared](cloudflare-worker/hybrid-fleet/shared/AGENTS.md) | Συναλλαγές Fleet Workspace, IDs, HTTP, checksum και feature flags |
+| UI | [ui](cloudflare-worker/hybrid-fleet/ui/AGENTS.md) | Προβολές και HTTP adapters, συσκευασία Classic, κοινή εμφάνιση |
+| Ασφάλειες, ΚΤΕΟ, ειδοποιήσεις, οικονομικά | [εξαρτήσεις επόμενων εργασιών](docs/FLEET_MODULE_CONTRACTS_GR.md#επόμενα-modules) | #152, #153, #154, #155 και #156 αξιοποιούν τα κοινά συμβόλαια |
+
+Ο Cloudflare Worker είναι η κύρια πηγή για το Fleet μηχανών. Ο Android Server κρατά το αντίγραφο και εξυπηρετεί τα υπόλοιπα υποσυστήματα μέσω Direct. Κοινές αλλαγές API/schema, merge και release συντονίζονται στο [#158](https://github.com/pavlos-argyris/fleet-control/issues/158), με τη σειρά του [Roadmap #159](https://github.com/pavlos-argyris/fleet-control/issues/159).
+
+## Παράλληλη εργασία
+
+Δήλωσε στο issue base SHA, δικό σου branch/PR, διαδρομές ιδιοκτησίας και τους καταναλωτές που επηρεάζονται. Εργάσου σε ξεχωριστό checkout ή worktree και κράτησε τις αλλαγές σε ένα συμφωνημένο πεδίο. Για κοινά συμβόλαια, migrations, πακέτο UI ή release εργαλεία, κατέγραψε την εξάρτηση στο #158. Ενημέρωσε τον χάρτη και το handoff στο ίδιο PR, με τα αποτελέσματα των στοχευμένων δοκιμών και τον σύνδεσμο του πλήρους CI του ακριβούς κώδικα.

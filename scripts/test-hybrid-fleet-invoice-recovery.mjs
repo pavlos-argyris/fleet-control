@@ -5,11 +5,11 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { Script } from 'node:vm';
-import { invoiceStageProof, nextInvoiceBrowserDay } from '../cloudflare-worker/hybrid-fleet/invoice-jobs.js';
-import { sha256 } from '../cloudflare-worker/hybrid-fleet/ledger.js';
+import { invoiceStageProof, nextInvoiceBrowserDay } from '../cloudflare-worker/hybrid-fleet/invoices/invoice-jobs.js';
+import { sha256 } from '../cloudflare-worker/hybrid-fleet/shared/protocol.js';
 import { invoiceText } from './fixtures/invoice-layout.mjs';
 import { portalFixture,portalText } from './fixtures/impact-structured-invoice.mjs';
-import { compactImpactEvidence } from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
+import { compactImpactEvidence } from '../cloudflare-worker/hybrid-fleet/invoices/impact-layout.js';
 import { stageNativeInvoicePlan } from './hybrid-fleet-invoice-stage.mjs';
 
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));

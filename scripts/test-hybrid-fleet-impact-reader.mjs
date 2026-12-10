@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { fetchImpactPdf, impactUrl, INVOICE_PDF_LIMIT, validateInvoicePdf } from '../cloudflare-worker/hybrid-fleet/impact-reader.js';
+import { fetchImpactPdf, impactUrl, INVOICE_PDF_LIMIT, validateInvoicePdf } from '../cloudflare-worker/hybrid-fleet/invoices/impact-reader.js';
 const host='https://einvoice.impact.gr';
 const pdf=new TextEncoder().encode('%PDF-1.4\nsynthetic transport fixture\n%%EOF\n');
 const response=()=>new Response(pdf,{headers:{'content-type':'application/pdf'}});

@@ -1,8 +1,8 @@
 import { readServiceEntry, fleetRecordId, fleetNames } from '../cloudflare-worker/src/snapshot-store.js';
 import { commitInvoiceReview, readReviewReceipt, stableReviewJson } from '../cloudflare-worker/src/invoice-review-store.js';
-import { documentQr, invoiceNumberParts } from '../cloudflare-worker/hybrid-fleet/invoice-identity.js';
-import { resolveLegacyInvoiceTarget } from '../cloudflare-worker/hybrid-fleet/legacy-invoice-target.js';
-import { impactPdfProof } from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
+import { documentQr, invoiceNumberParts } from '../cloudflare-worker/hybrid-fleet/invoices/invoice-identity.js';
+import { resolveLegacyInvoiceTarget } from '../cloudflare-worker/hybrid-fleet/invoices/legacy-invoice-target.js';
+import { impactPdfProof } from '../cloudflare-worker/hybrid-fleet/invoices/impact-layout.js';
 import { INVOICE_RULES_VERSION, evaluateInvoiceConfirmation, parseInvoiceText } from '../cloudflare-worker/src/invoice-extraction.js';
 import { checkTargetedInvoiceRead, validTargetedOperationId } from '../cloudflare-worker/src/targeted-service-qr.js';
 import { publishChanges } from '../cloudflare-worker/src/change-events.js';

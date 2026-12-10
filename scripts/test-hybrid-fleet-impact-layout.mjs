@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {parseImpactTables,compactImpactEvidence,impactPdfProof,normalizeImpactPdfNumber} from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
+import {parseImpactTables,compactImpactEvidence,impactPdfProof,normalizeImpactPdfNumber} from '../cloudflare-worker/hybrid-fleet/invoices/impact-layout.js';
 import {fixture,portalFixture,portalWithoutSecondUnit,portalWithoutCpvOrSecondUnit,portalText} from './fixtures/impact-structured-invoice.mjs';
 const ok=parseImpactTables(fixture());
 assert.equal(ok.ok,true,JSON.stringify(ok));

@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { invoiceCents } from '../cloudflare-worker/src/invoice-extraction.js';
-import { documentQr, invoiceNumberParts, visibleReconciledInvoice } from '../cloudflare-worker/hybrid-fleet/invoice-identity.js';
+import { documentQr, invoiceNumberParts, visibleReconciledInvoice } from '../cloudflare-worker/hybrid-fleet/invoices/invoice-identity.js';
 
 const hash = /^[a-f0-9]{64}$/;
 const markPattern = /^\d{6,24}$/;

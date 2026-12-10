@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createInvoiceReader, extractInvoicePdfText } from '../cloudflare-worker/hybrid-fleet/invoice-reader.js';
+import { createInvoiceReader, extractInvoicePdfText } from '../cloudflare-worker/hybrid-fleet/invoices/invoice-reader.js';
 import { createRequire } from 'node:module';
 import { portalWithoutSecondUnit,portalText,portalHtml } from './fixtures/impact-structured-invoice.mjs';
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));

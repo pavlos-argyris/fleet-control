@@ -114,7 +114,11 @@ node scripts/test-hybrid-fleet-impact-layout.mjs
 node scripts/test-hybrid-fleet-invoice-reader.mjs
 node scripts/test-hybrid-fleet-reader-runtime.mjs
 node scripts/test-hybrid-fleet-baseline.mjs
-node scripts/test-hybrid-fleet-classic.mjs --worker-only
+if [[ ${FLEET_CLASSIC_BROWSER:-0} == 1 ]]; then
+  node scripts/test-hybrid-fleet-classic.mjs
+else
+  node scripts/test-hybrid-fleet-classic.mjs --worker-only
+fi
 node scripts/test-invoice-recovery-ui.mjs
 node scripts/test-invoice-recovery-d1.mjs
 node scripts/test-invoice-imports.mjs

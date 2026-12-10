@@ -13,6 +13,9 @@ for file in scripts/*.mjs cloudflare-worker/src/*.js client-android/assets/www/a
   [[ -f "$file" ]] || continue
   node --check "$file" >/dev/null
 done
+while IFS= read -r -d '' file; do
+  node --check "$file" >/dev/null
+done < <(git ls-files -z -- 'cloudflare-worker/hybrid-fleet/*.js')
 echo "::endgroup::"
 
 echo "::group::Tracked source and role rules"
