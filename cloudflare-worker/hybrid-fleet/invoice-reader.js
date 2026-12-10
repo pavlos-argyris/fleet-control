@@ -1,6 +1,6 @@
 import { INVOICE_PDF_LIMIT, fetchImpactPdf, renderImpactPortalPdf, validateInvoicePdf } from './impact-reader.js';
 import { MAX_INVOICE_TEXT } from '../src/invoice-extraction.js';
-import { readImpactTables, compactImpactEvidence, impactPdfProof } from './impact-layout.js';
+import { readImpactTables, compactImpactEvidence, impactPdfProof, normalizeImpactPdfNumber } from './impact-layout.js';
 
 const MAX_PAGES=20;
 const MAX_REQUEST=8192;
@@ -119,9 +119,18 @@ export function createInvoiceReader({pdfjs,fetcher=fetch,readPortal=readImpactTa
         bytes=await sourcePdf(env,body.sourceSha256);
         documentOrigin='stored-pdf';
       }
-      const rawText=await extractInvoicePdfText(pdfjs,bytes);
-      if(portalTables&&!impactPdfProof(portalTables,rawText).ok)
-        throw new ReaderProblem('invoice_portal_pdf_disagreement');
+      let rawText=await extractInvoicePdfText(pdfjs,bytes);
+      if(portalTables){
+        let proof=impactPdfProof(portalTables,rawText);
+        if(proof.reason==='pdf_fiscal_mismatch'){
+          const normalized=normalizeImpactPdfNumber(portalTables,rawText);
+          if(normalized!==rawText){
+            rawText=normalized;
+            proof=impactPdfProof(portalTables,rawText);
+          }
+        }
+        if(!proof.ok)throw new ReaderProblem('invoice_portal_pdf_disagreement');
+      }
       return reply({pdfBase64:base64(bytes),rawText,documentOrigin,...(portalTables?{portalTables}:{})});
     } catch(error) {
       const known=typeof error?.code==='string'&&/^invoice_[a-z_]+$|^invalid_invoice_reader_request$/.test(error.code);

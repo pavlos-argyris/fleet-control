@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
-import { portalHtml,portalText } from './fixtures/impact-structured-invoice.mjs';
+import { portalHtml,portalText,portalWithoutSecondUnit } from './fixtures/impact-structured-invoice.mjs';
 const require=createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
 const {build}=require('esbuild');
 const {Miniflare,convertV4MiniflareOptions}=require('miniflare');
@@ -67,6 +67,7 @@ try {
     method:'POST',body:JSON.stringify({html,text}),headers:{'content-type':'application/json'}
   })).json();
   assert.equal((await testLayout(portalHtml(),portalText)).ok,true);
+  assert.equal((await testLayout(portalHtml(portalWithoutSecondUnit()),portalText)).ok,true);
   assert.equal((await testLayout(portalHtml(),portalText.replace('123456789012345','123456789012346'))).ok,false);
   assert.equal((await testLayout(portalHtml().replace('Σύνολο Φ.Π.Α','Μη έγκυρη στήλη'),portalText)).ok,false);
   console.log('PASS actual Workerd HTMLRewriter and PDF corroboration');

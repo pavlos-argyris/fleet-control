@@ -6,6 +6,8 @@ const MAX_HTML=1024*1024,MAX_TABLES=128,MAX_ROWS=4096,MAX_CELL=8192;
 const clean=v=>String(v??'').replace(/[\u00a0\s]+/g,' ').trim();
 const fold=v=>clean(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/:$/,'').trim();
 const HEADERS=['Κωδικός CPV','Κωδικός','Περιγραφή','Ποσότητα','M.M.','Ποσότητα 2','M.M (2)','Μονάδα μέτρησης EN','Τιμή Μονάδας','Εκπτ. 1 %','Έκπτ. 1','Εκπτ. 2 %','Εκπτ. 2','Εκπτ. 3 %','Εκπτ. 3','Καθαρή Αξία','Σύνολο Εκπτώσεων','Κατηγορία Φ.Π.Α','Σύνολο Φ.Π.Α','Τελικό'].map(fold);
+const SECOND_UNIT_COLUMN=6;
+const HEADERS_WITHOUT_SECOND_UNIT=HEADERS.filter((_,index)=>index!==SECOND_UNIT_COLUMN);
 class LayoutProblem extends Error {}
 const fail=code=>{throw new LayoutProblem(code);};
 const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
@@ -24,6 +26,18 @@ const canonicalMoney=n=>(n/100).toFixed(2);
 const val=c=>clean(typeof c==='string'?c:c?.text);
 const cells=r=>r.cells.map(val);
 const validRow=r=>!r.nested&&!r.unsafe&&r.cells.every(c=>typeof c==='string'||(c.colspan===1&&c.rowspan===1));
+function itemColumns(row){
+  if(!validRow(row))return null;
+  const header=cells(row).map(fold);
+  return [HEADERS,HEADERS_WITHOUT_SECOND_UNIT].find(columns=>same(header,columns))??null;
+}
+
+function itemCells(row,columns,missingSecondUnit=''){
+  const values=cells(row);
+  if(columns===HEADERS_WITHOUT_SECOND_UNIT)values.splice(SECOND_UNIT_COLUMN,0,missingSecondUnit);
+  return values;
+}
+
 const uniqueValue=(values,normalize,code,required=true)=>{
   const candidates=values.filter(v=>clean(v)!=='').map(normalize);
   if(candidates.some(v=>v===''||v===null||v===undefined))fail(code);
@@ -85,18 +99,18 @@ export function parseImpactTables(tables){
     for(const t of tables){
       // Desktop and responsive tables use different CSS classes. Require the exact unique header, not a cosmetic class.
       for(let i=0;i<t.rows.length;i++){
-        const r=t.rows[i];
-        if(validRow(r)&&same(cells(r).map(fold),HEADERS))candidates.push({table:t,index:i});
+        const columns=itemColumns(t.rows[i]);
+        if(columns)candidates.push({table:t,index:i,columns});
       }
     }
     if(candidates.length!==1)fail('ambiguous_item_table');
-    const {table,index}=candidates[0];
+    const {table,index,columns}=candidates[0];
     const records=table.rows.slice(index+1);
     if(!records.length||records.length>MAX_INVOICE_ITEMS)fail('item_count');
     const lineItems=[];let lineNet=0,lineVat=0,lineGross=0;
     for(const r of records){
-      const c=cells(r);
-      if(!validRow(r)||c.length!==HEADERS.length)fail('incomplete_item_row');
+      if(!validRow(r)||r.cells.length!==columns.length)fail('incomplete_item_row');
+      const c=itemCells(r,columns);
       const description=c[2];
       if(!description||description.length>500||!/[\p{L}]/u.test(description)||/[\u0000-\u001f|]/.test(description))fail('invalid_item_description');
       const net=money(c[15]),vat=money(c[18]),gross=money(c[19]);
@@ -132,6 +146,20 @@ export function parseImpactTables(tables){
 export async function parseImpactHtml(html,Rewriter){
   try{return parseImpactTables(await readImpactTables(html,Rewriter));}
   catch(e){if(e instanceof LayoutProblem)return {ok:false,reason:e.message};return {ok:false,reason:'html_parse_failed'};}
+}
+
+// Impact prints the same series and ordinal with extra zero padding. Normalize
+// just the matching PDF token so previously shipped verifiers can still use
+// their exact comparison. The PDF itself is kept unchanged.
+export function normalizeImpactPdfNumber(tables,rawText){
+  const parsed=parseImpactTables(tables);
+  if(!parsed.ok)return rawText;
+  const printed=parseInvoiceText(rawText).data.invoiceNumber?.match(/^(\p{L}+)([-/]?)(\d+)$/u);
+  const issued=parsed.data.invoiceNumber.match(/^(\p{L}+)-(\d+)$/u);
+  if(!printed||!issued||printed[1]!==issued[1]||printed[3]===issued[2]||
+     printed[3].replace(/^0+/,'')!==issued[2].replace(/^0+/,''))return rawText;
+  const token=new RegExp('(?<![\\p{L}\\p{N}/-])('+printed[1]+printed[2]+')'+printed[3]+'(?![\\p{L}\\p{N}/-])','giu');
+  return rawText.replace(token,(_,prefix)=>prefix+issued[2]);
 }
 
 // Recompute the structural proof against text extracted from the exact PDF
@@ -180,8 +208,16 @@ export function compactImpactEvidence(tables){
   const labels=new Set(['Σύνολο Καθαρού Ποσού','Σύνολο Καθαρής Αξίας','Σύνολο Φ.Π.Α','Σύνολο ΦΠΑ','Συνολική Αξία','Σειρά Παραστατικού','ΑΑ Παραστατικού','Ημερομηνία Έκδοσης','Μοναδικός Αριθμός Καταχώρησης Παραστατικού','Σχόλια','Παρατηρήσεις'].map(fold));
   const evidence=[];
   for(const t of tables){
-    const header=t.rows.findIndex(r=>validRow(r)&&same(cells(r).map(fold),HEADERS));
-    if(header>=0)evidence.push({rows:t.rows.slice(header).map(r=>({cells:cells(r)}))});
+    const header=t.rows.findIndex(itemColumns);
+    if(header>=0){
+      // Emit the existing 20-column evidence so deployed verifiers can
+      // independently check the same amounts and PDF after a Reader update.
+      const columns=itemColumns(t.rows[header]);
+      evidence.push({rows:[
+        {cells:itemCells(t.rows[header],columns,HEADERS[SECOND_UNIT_COLUMN])},
+        ...t.rows.slice(header+1).map(r=>({cells:itemCells(r,columns)}))
+      ]});
+    }
     const rows=t.rows.filter(r=>validRow(r)&&r.cells.length===2&&
       (labels.has(fold(val(r.cells[0])))||(t.section==='issuer'&&fold(val(r.cells[0]))===fold('Επωνυμία'))))
       .map(r=>({cells:cells(r)}));

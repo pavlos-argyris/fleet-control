@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {parseImpactTables,compactImpactEvidence,impactPdfProof} from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
-import {fixture,portalFixture,portalText} from './fixtures/impact-structured-invoice.mjs';
+import {parseImpactTables,compactImpactEvidence,impactPdfProof,normalizeImpactPdfNumber} from '../cloudflare-worker/hybrid-fleet/impact-layout.js';
+import {fixture,portalFixture,portalWithoutSecondUnit,portalText} from './fixtures/impact-structured-invoice.mjs';
 const ok=parseImpactTables(fixture());
 assert.equal(ok.ok,true,JSON.stringify(ok));
 assert.equal(ok.data.invoiceNumber,'TEST-1234');
@@ -38,3 +38,33 @@ repeated[0].rows[2].cells[2]=repeated[0].rows[1].cells[2];
 assert.equal(impactPdfProof(compactImpactEvidence(repeated),portalText).reason,'pdf_description_mismatch');
 assert.equal(parseImpactTables([{rows:[{cells:[null]}]}]).ok,false);
 console.log('PASS compact portal evidence and PDF identity/date/amount/description corroboration');
+
+const shorter=portalWithoutSecondUnit();
+assert.deepEqual(parseImpactTables(shorter),parseImpactTables(portalFixture()));
+const compatible=compactImpactEvidence(shorter);
+assert.ok(compatible);
+assert.ok(compatible[0].rows.every(row=>row.cells.length===20));
+assert.equal(impactPdfProof(compatible,portalText).ok,true);
+assert.equal(impactPdfProof(compatible,portalText.replace('18.60','19.60')).reason,'pdf_fiscal_mismatch');
+const padded='Invoice number: TEST0001234\n'+portalText;
+const normalized=normalizeImpactPdfNumber(compatible,padded);
+assert.equal(normalized,'Invoice number: TEST1234\n'+portalText);
+assert.equal(impactPdfProof(compatible,normalized).ok,true);
+for(const value of [padded.replace('TEST','OTHER'),padded.replace('1234\n','4321\n')]){
+  assert.equal(normalizeImpactPdfNumber(compatible,value),value);
+  assert.equal(impactPdfProof(compatible,value).reason,'pdf_fiscal_mismatch');
+}
+assert.equal(impactPdfProof(compatible,normalizeImpactPdfNumber(compatible,padded.replace('18.60','19.60'))).reason,'pdf_fiscal_mismatch');
+for(const [mutate,reason] of [
+  [t=>t[0].rows[1].cells.splice(6,0,''),'incomplete_item_row'],
+  [t=>t[0].rows[1].cells.pop(),'incomplete_item_row'],
+  [t=>t.push(portalFixture()[0]),'ambiguous_item_table'],
+  [t=>t[0].rows[0].cells[6]='Unknown column','ambiguous_item_table'],
+  [t=>t[0].rows.pop(),'summary_amount_mismatch']
+]){
+  const tables=portalWithoutSecondUnit();
+  mutate(tables);
+  assert.deepEqual(parseImpactTables(tables),{ok:false,reason});
+  assert.equal(compactImpactEvidence(tables),null);
+}
+console.log('PASS Impact without second unit: complete rows, unambiguous layout, canonical evidence and PDF totals');
