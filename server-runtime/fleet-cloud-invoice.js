@@ -186,7 +186,7 @@ export async function restoreFleetCloudInvoice(env, serialized, pdf) {
     ...(invoice.targetedOperationId||preserved?keepTargetedInvoiceService(bike,entry,proof.data):{})
   });
   const file = {
-    ...(keepPdf?sources[0]:{id:key.split('/').at(-1),name:docName,originalName:docName,uploadedAt:now}), key,
+    ...(keepPdf?{...sources[0],id:change.recordId}:{id:change.recordId,name:docName,originalName:docName,uploadedAt:now}), key,
     contentType:'application/pdf', size:pdf.size, qrValue:invoice.qrValue, qrUrl,
     ...(job?{renderJobId:invoice.legacyOperationId}:{}), ...(photo?{sourcePhoto:photo}:{}), ocr
   };
