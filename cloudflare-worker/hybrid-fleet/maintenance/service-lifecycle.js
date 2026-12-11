@@ -76,8 +76,12 @@ export async function linkedServiceInvoices(db,bikeId,entryId) {
 export function serviceLifecycleView(entry, invoices) {
   const meta=entry.serviceLifecycle;
   const {documents,invoiceTotalCents,invoiceTotalsComplete}=serviceInvoiceFacts(invoices);
-  const invoiceRecordedAt=documents.filter(invoice=>!invoice.reviewRequired).map(invoice=>invoice.recordedAt).sort()[0] || '';
-  const completion=meta?.completion || (invoiceRecordedAt?{source:'invoice',at:invoiceRecordedAt}:null);
+  const verifiedDocuments=documents.filter(invoice=>!invoice.reviewRequired);
+  const invoiceRecordedAt=verifiedDocuments.map(invoice=>invoice.recordedAt).sort()[0] || '';
+  const saved=meta?.completion;
+  const verifiedCompletion=saved?.source==='manual' || saved?.source==='invoice' && verifiedDocuments.some(invoice=>
+    invoice.invoiceId===saved.invoiceId || invoice.relatedInvoiceIds?.includes(saved.invoiceId));
+  const completion=verifiedCompletion ? saved : (invoiceRecordedAt?{source:'invoice',at:invoiceRecordedAt}:null);
   return {lifecycle:completion ? 'completed' : meta?.phase || null,
     workshopPhase:meta?.phase || '', sentOn:meta?.sentOn || '', receivedOn:meta?.receivedOn || '', invoiceRecordedAt,
     ...(completion?{completion}:{}), requestedWork:meta?.requestedWork || [],

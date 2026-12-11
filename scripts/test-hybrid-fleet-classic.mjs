@@ -222,6 +222,10 @@ try {
   assert.equal(disputedView.invoices[0].reviewRequired,true);
   assert.equal(disputedView.lifecycle,'received');
   assert.equal(disputedView.completion,undefined);
+  const previouslyCompleted={phase:'received',completion:{source:'invoice',invoiceId:'disputed-two',at:alleged.reviewedAt}};
+  assert.equal(serviceLifecycleView({serviceLifecycle:previouslyCompleted},disputed).lifecycle,'received');
+  const manuallyCompleted={...previouslyCompleted,completion:{source:'manual',at:alleged.reviewedAt}};
+  assert.equal(serviceLifecycleView({serviceLifecycle:manuallyCompleted},disputed).lifecycle,'completed');
 
   const already = await reply(await post('service-documents/import-targeted-qr',{...scan,targetedOperationId:randomUUID()}),200);
   assert.equal(already.attachment.key,complete.attachment.key);
