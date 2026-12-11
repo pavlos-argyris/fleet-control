@@ -293,7 +293,7 @@ final class FleetCloudSetup {
                     direct.fleetInvoiceFenceActive()||direct.fleetWorkspaceFenceActive())) remote=request(STATE,credential);
             if (remote!=null&&(!epoch.equals(remote.optString("epoch"))||!MODE.equals(remote.optString("mode"))))
                 throw new IOException("Άλλαξε ο προορισμός Fleet.");
-            JSONObject handoff=advanceInvoiceHandoff(direct,remote,credential,epoch,journalId,source,generation,sourceCursor);
+            JSONObject handoff=advanceInvoiceHandoff(direct,remote,replica.getBoolean("sourceDeltas"),credential,epoch,journalId,source,generation,sourceCursor);
             stage[0]="delta";
             progress=FleetCloudReplica.sync(context,epoch,cursor->{
                 stage[0]="delta";
@@ -397,7 +397,7 @@ final class FleetCloudSetup {
         return request(FLEET_OWNERSHIP,credential,epoch,"POST","application/json",body.length,new ByteArrayInputStream(body));
     }
 
-    private static JSONObject advanceInvoiceHandoff(IndependentRuntime direct,JSONObject remote,JSONObject credential,
+    private static JSONObject advanceInvoiceHandoff(IndependentRuntime direct,JSONObject remote,boolean sourceDeltas,JSONObject credential,
             String epoch,String journalId,String source,String generation,long initial) throws Exception {
         if (remote==null) return null;
         JSONObject handoff=remote.optJSONObject("invoiceHandoff");
@@ -407,7 +407,7 @@ final class FleetCloudSetup {
             direct.releaseFleetInvoices(epoch,journalId,source,generation,initial,handoff);
             return handoff;
         }
-        if ("offer".equals(phase)&&replica.getBoolean("sourceDeltas")&&
+        if ("offer".equals(phase)&&sourceDeltas&&
                 direct.holdFleetInvoices(epoch,journalId,source,generation,initial,handoff)) {
             return invoiceHandoff(credential,epoch,handoff,"hold",null);
         }
