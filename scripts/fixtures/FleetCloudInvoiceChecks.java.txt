@@ -290,6 +290,79 @@ final class FleetCloudInvoiceChecks {
         System.out.println("PASS Fleet startup/reconnect wakeups, durable file order, review fence and monotonic ACK prefix.");
     }
 
+    static void replica(File directory)throws Exception {
+        final String epoch="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        final android.content.Context context=new android.content.Context(new File(directory,"replica-fixture").getPath());
+        byte[] bytes="%PDF-1.4\nSynthetic document\n%%EOF".getBytes(StandardCharsets.UTF_8);
+        String sha=BusinessRuntime.sha256(bytes);
+        JSONArray changes=new JSONArray();
+        JSONObject before=null;
+        for (int cursor=1;cursor<=8;cursor++) {
+            boolean document=cursor==2;
+            JSONObject data=document?new JSONObject().put("size",bytes.length).put("sha256",sha):new JSONObject().put("km",cursor);
+            JSONObject change=new JSONObject().put("cursor",cursor).put("kind",document?"invoice":"service").put("machineId",MACHINE)
+                    .put("recordId",document?"fixture-document":SERVICE).put("serviceId",document?SERVICE:"")
+                    .put("revision",cursor<=2?1:cursor-1).put("deleted",false).put("data",data)
+                    .put("operationId",document?"invoice:"+sha:"workspace:"+java.util.UUID.randomUUID()+":0");
+            if (!document) {
+                change.put("before",before==null?JSONObject.NULL:before);
+                before=data;
+            }
+            changes.put(change);
+        }
+        FleetCloudReplica.Pull pull=cursor->{
+            JSONArray page=new JSONArray();
+            if(cursor<changes.length()) page.put(changes.getJSONObject((int)cursor));
+            return new JSONObject().put("epoch",epoch).put("changes",page)
+                    .put("nextCursor",cursor+page.length()).put("hasMore",cursor+page.length()<changes.length());
+        };
+        File checkpoint=new File(context.getNoBackupFilesDir(),"fleet-cloud-replica-"+epoch+".sqlite");
+        try {
+            FleetCloudReplica.sync(context,epoch,cursor->{throw new IOException("offline fixture");},(hash,size,out)->out.write(bytes));
+            throw new AssertionError("offline pull should fail");
+        } catch (IOException expected) { }
+        try {
+            FleetCloudReplica.sync(context,epoch,pull,(hash,size,out)->out.write(new byte[bytes.length]));
+            throw new AssertionError("corrupt document should fail");
+        } catch (IOException expected) { }
+        try (SQLiteDatabase db=SQLiteDatabase.openDatabase(checkpoint.getPath(),null,0)) {
+            check(scalar(db,"SELECT cursor FROM fleet_cloud_checkpoint").equals("1"),"missing or corrupt PDF cannot advance the durable download checkpoint");
+        }
+        java.util.concurrent.atomic.AtomicInteger downloads=new java.util.concurrent.atomic.AtomicInteger();
+        FleetCloudReplica.DocumentPull documents=(hash,size,out)->{downloads.incrementAndGet();out.write(bytes);};
+        JSONObject first=FleetCloudReplica.sync(context,epoch,pull,documents);
+        check(first.getLong("cursor")==7&&first.getBoolean("hasMore"),"a resumed pull stays within its six-page budget");
+        JSONObject second=FleetCloudReplica.sync(context,epoch,pull,documents);
+        check(second.getLong("cursor")==8&&!second.getBoolean("hasMore"),"a new SQLite connection resumes the backlog");
+        check(FleetCloudReplica.sync(context,epoch,pull,documents).getLong("cursor")==8&&downloads.get()==1,"no-op sync does not download existing files");
+        java.util.List<Long> order=new java.util.ArrayList<>();
+        FleetCloudReplica.WorkspaceWriter workspace=message->{
+            JSONObject change=message.getJSONObject("change");order.add(change.getLong("cursor"));
+            return new JSONObject().put("status",200).put("body",new JSONObject().put("status","applied")
+                    .put("operationId",change.getString("operationId")).toString());
+        };
+        java.util.Set<String> receipts=new java.util.HashSet<>();
+        FleetCloudReplica.InvoiceWriter invoice=(message,file)->{
+            check(NativeDatabaseSnapshot.digest(file).equals(sha),"only exact verified file bytes reach native application");
+            JSONObject change=message.getJSONObject("change");
+            if(receipts.add(change.getString("operationId"))) throw new IOException("lost receipt after local application");
+            order.add(change.getLong("cursor"));
+            return new JSONObject().put("status",200).put("body",new JSONObject().put("status","applied").put("document",
+                    new JSONObject().put("bikeId",MACHINE).put("entryId",SERVICE)).toString());
+        };
+        try {
+            FleetCloudReplica.deliverWorkspace(context,epoch,workspace,invoice);
+            throw new AssertionError("missing local receipt should interrupt replay");
+        } catch (IOException expected) { }
+        try (SQLiteDatabase db=SQLiteDatabase.openDatabase(checkpoint.getPath(),null,0)) {
+            check(FleetCloudDelivery.status(db,8).getLong("appliedCursor")==1,"lost file ACK leaves a safe earlier prefix on disk");
+        }
+        check(FleetCloudReplica.deliverWorkspace(context,epoch,workspace,invoice).getLong("appliedCursor")==8&&receipts.size()==1,
+                "restart applies a lost receipt once and advances to the end of the journal");
+        check(order.equals(java.util.Arrays.asList(1L,2L,3L,4L,5L,6L,7L,8L)),"entire mixed backlog is applied in Cloud cursor order");
+        System.out.println("PASS durable replica offline/restart, bounded backlog, corrupt bytes, no-op and lost file receipt replay.");
+    }
+
     private static JSONObject mutation(File pdf,String machine,String source,String sourceId,String targeted,String qr) throws Exception {
         String proof=String.join("\n","Προμηθευτής: "+ISSUER,"Είδος Παραστατικού Αριθμός Ημερομηνία Έκδοσης",
                 "Τιμολόγιο "+NUMBER+" 28/10/2026","Κωδικός Περιγραφή Ποσότητα Τιμή Αξία",
