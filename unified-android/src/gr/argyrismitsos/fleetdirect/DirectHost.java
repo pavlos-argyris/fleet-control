@@ -1,9 +1,15 @@
 package gr.argyrismitsos.fleetdirect;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build;
 import org.json.*;
 import java.io.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import gr.argyrismitsos.fleetserver.BackendMode;
 
 /** Adapts the existing native Server controls to the independent authority. */
@@ -50,6 +56,39 @@ public final class DirectHost {
         if(!c.getSharedPreferences(BackupManager.PREFS,0).edit().putString(BackupManager.KEY_RESTORE_TEST,proof.toString()).commit())throw new IOException("Δεν καταγράφηκε η επαλήθευση του αντιγράφου.");
         return job;
     }
+    static void wakeFleet(Context context,int reason) {
+        if (BackendMode.direct(context)&&BackendMode.approved(context)&&!paused(context)) FleetCloudSetup.schedule(context,reason);
+    }
+
+    static ConnectivityManager.NetworkCallback watchFleetNetwork(Context context,ConnectivityManager connectivity,BooleanSupplier ready) {
+        if (connectivity==null||Build.VERSION.SDK_INT<23) return null;
+        ConnectivityManager.NetworkCallback callback=new ConnectivityManager.NetworkCallback() {
+            private Network validated;
+            @Override public void onCapabilitiesChanged(Network network,NetworkCapabilities capabilities) {
+                if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    onLost(network);
+                    return;
+                }
+                if (network.equals(validated)||Build.VERSION.SDK_INT==23&&!network.equals(connectivity.getActiveNetwork())) return;
+                validated=network;
+                if (ready.getAsBoolean()) wakeFleet(context,FleetCloudWakeup.RECONNECT);
+            }
+            @Override public void onLost(Network network) {
+                if (network.equals(validated)) validated=null;
+            }
+        };
+        try {
+            if (Build.VERSION.SDK_INT>=24) {
+                ConnectivityManager.class.getMethod("registerDefaultNetworkCallback",ConnectivityManager.NetworkCallback.class)
+                        .invoke(connectivity,callback);
+            } else {
+                connectivity.registerNetworkCallback(new NetworkRequest.Builder()
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),callback);
+            }
+        } catch (Exception unavailable) { return null; }
+        return callback;
+    }
+
     static void maintenance(Context c)throws Exception{
         if(NativeColdRuntime.blocked(c)||NativeRecoveryController.replacing()||c.getSharedPreferences(BackupManager.PREFS,0).getBoolean("native_recovery_pending",false))return;
         FleetCloudSetup.schedule(c);

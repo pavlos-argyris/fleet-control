@@ -69,6 +69,7 @@ public class BusinessTest{
        FleetCloudInvoiceChecks.run(direct,isolated,fleetCloudDir,"https://fleet.fixture.invalid");
        FleetCloudSourceJournalChecks.run(isolated,fleetCloudDir);
        FleetCloudInvoiceChecks.workspace(direct,isolated,"https://fleet.fixture.invalid");
+       FleetCloudInvoiceChecks.catchUp(isolated);
    }finally{isolated.close();}
    check(call("/api/admin/employees","GET",null,false,null).getInt("status")==401,"native API preserves login gate");
    JSONObject owner=new JSONObject().put("fullName","Συνθετικός ιδιοκτήτης").put("username","owner.fixture").put("password","Fixture-Secret-2026!").put("deviceId","native-fixture");
@@ -128,12 +129,12 @@ public class BusinessTest{
  write('BusinessFileChecks.java',fs.readFileSync('scripts/fixtures/BusinessFileChecks.java.txt','utf8'));
  write('FleetCloudInvoiceChecks.java',fs.readFileSync('scripts/fixtures/FleetCloudInvoiceChecks.java.txt','utf8'));
  write('FleetCloudSourceJournalChecks.java',fs.readFileSync('scripts/fixtures/FleetCloudSourceJournalChecks.java.txt','utf8'));
- for (const name of ['FleetCloudSourceJournal','FleetInvoiceHandoff','FleetWorkspaceAuthority']) {
+ for (const name of ['FleetCloudSourceJournal','FleetInvoiceHandoff','FleetWorkspaceAuthority','FleetCloudDelivery','FleetCloudWakeup']) {
    write(name+'.java',fs.readFileSync('unified-android/src/gr/argyrismitsos/fleetdirect/'+name+'.java','utf8')
      .replace('package gr.argyrismitsos.fleetdirect;','package gr.argyrismitsos.fleetserver;')
      .replace('org.sqlite.database.sqlite.','android.database.sqlite.'));
  }
- files.push(...['FleetCloudInvoiceChecks','FleetCloudSourceJournalChecks','FleetCloudSourceJournal','FleetInvoiceHandoff','FleetWorkspaceAuthority'].map(name=>path.join(dir,name+'.java')));
+ files.push(...['FleetCloudInvoiceChecks','FleetCloudSourceJournalChecks','FleetCloudSourceJournal','FleetInvoiceHandoff','FleetWorkspaceAuthority','FleetCloudDelivery','FleetCloudWakeup'].map(name=>path.join(dir,name+'.java')));
  write('BusinessPrimaryChecks.java',fs.readFileSync('scripts/fixtures/BusinessPrimaryChecks.java.txt','utf8'));
  write('NativeMigrationFlowTest.java',fs.readFileSync('scripts/fixtures/NativeMigrationFlowTest.java.txt','utf8'));
  write('NativeColdRestoreChecks.java',fs.readFileSync('scripts/fixtures/NativeColdRestoreChecks.java.txt','utf8'));

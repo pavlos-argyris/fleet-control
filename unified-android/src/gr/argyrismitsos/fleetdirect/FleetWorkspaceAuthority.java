@@ -8,6 +8,7 @@ import java.io.IOException;
 /** Persistent local write fence. A lost Cloud acknowledgement keeps the fence in force. */
 final class FleetWorkspaceAuthority {
     private static final String TABLE="fleet_cloud_workspace_authority";
+    private static final String CHECKPOINT="fleet_cloud_backup_checkpoint";
     private static final String FENCED="EXISTS(SELECT 1 FROM "+TABLE+" WHERE id=1 AND replay=0)";
     private static final String BIKE="SELECT CAST(json_extract(b.value,'$.id') AS TEXT),json_remove(b.value,"+
             "'$.history','$.currentKm','$.lastCheckedAt','$.updatedAt') FROM json_each(@.data,'$.bikes') b";
@@ -18,6 +19,8 @@ final class FleetWorkspaceAuthority {
         db.execSQL("CREATE TABLE IF NOT EXISTS "+TABLE+"(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL,"+
                 "source_cursor INTEGER NOT NULL,journal_cursor INTEGER NOT NULL,"+
                 "confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),replay INTEGER NOT NULL CHECK(replay IN (0,1)))");
+        db.execSQL("CREATE TABLE IF NOT EXISTS "+CHECKPOINT+"(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL,"+
+                "cutover_cursor INTEGER NOT NULL,applied_cursor INTEGER NOT NULL CHECK(applied_cursor>=cutover_cursor))");
     }
 
     static boolean held(SQLiteDatabase db) {
@@ -55,6 +58,27 @@ final class FleetWorkspaceAuthority {
         validate(epoch,receipt,"cloud");
         if (!matches(db,epoch,receipt,false)) throw invalid();
         db.execSQL("UPDATE "+TABLE+" SET confirmed=1 WHERE id=1 AND confirmed=0");
+    }
+
+    static long checkpoint(SQLiteDatabase db,String epoch,JSONObject receipt,long cursor)throws Exception {
+        validate(epoch,receipt,"cloud");
+        long cutover=receipt.getLong("journalCursor");
+        if (!position(cursor)||cursor<cutover) throw invalid();
+        db.beginTransaction();
+        try {
+            if (!matches(db,epoch,receipt,true)) throw invalid();
+            db.execSQL("INSERT INTO "+CHECKPOINT+"(id,epoch,cutover_cursor,applied_cursor) VALUES(1,?,?,?) "+
+                    "ON CONFLICT(id) DO UPDATE SET applied_cursor=excluded.applied_cursor WHERE epoch=excluded.epoch "+
+                    "AND cutover_cursor=excluded.cutover_cursor AND applied_cursor<excluded.applied_cursor",new Object[]{epoch,cutover,cursor});
+            Cursor row=db.rawQuery("SELECT applied_cursor FROM "+CHECKPOINT+" WHERE id=1 AND epoch=? AND cutover_cursor=?",
+                    new String[]{epoch,Long.toString(cutover)});
+            try {
+                if (!row.moveToFirst()||row.getLong(0)<cursor) throw invalid();
+                long saved=row.getLong(0);
+                db.setTransactionSuccessful();
+                return saved;
+            } finally { row.close(); }
+        } finally { db.endTransaction(); }
     }
 
     static BusinessRuntime.TransactionHooks replay(SQLiteDatabase db,String epoch,JSONObject receipt) {

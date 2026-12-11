@@ -20,7 +20,7 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.net.SocketTimeoutException;
 
 final class FleetCloudSetup {
     private static final String STORE = "direct.fleet-initial-transfer.device.v1";
@@ -37,7 +37,7 @@ final class FleetCloudSetup {
     private static final int RESPONSE_LIMIT = 4096;
     private static final SecureRandom random = new SecureRandom();
     private static final ExecutorService worker = Executors.newSingleThreadExecutor(command -> new Thread(command,"fleet-cloud-approval"));
-    private static final AtomicBoolean checking = new AtomicBoolean();
+    private static final FleetCloudWakeup wakeups = new FleetCloudWakeup(worker);
 
     private FleetCloudSetup() { }
 
@@ -53,8 +53,12 @@ final class FleetCloudSetup {
             if (minutes != 5 && minutes != 15 && minutes != 30 && minutes != 60 && minutes != 1440) {
                 throw new IOException("Η συχνότητα Fleet δεν αναγνωρίστηκε.");
             }
+            if (minutes<state.optInt("minutes",DEFAULT_MINUTES)&&!state.optString("replayFailure").endsWith(":capacity")) {
+                state.put("nextReplayAt",Math.min(state.optLong("nextReplayAt"),System.currentTimeMillis()+minutes*60000L));
+            }
             state.put("minutes",minutes);
             SealedLocalState.write(context, STORE, KEY, state);
+            schedule(context);
             return status(state);
         }
         if ("settings".equals(action)) {
@@ -101,38 +105,35 @@ final class FleetCloudSetup {
         }
         if ("replay".equals(action)) {
             if (!isStaged(state)) throw new IOException("Εκκρεμεί η αρχική μεταφορά Fleet.");
-            state.put("nextReplayAt",0);
-            SealedLocalState.write(context,STORE,KEY,state);
-            schedule(context);
+            schedule(context,FleetCloudWakeup.MANUAL);
             return status(state);
         }
         if (!"status".equals(action)) throw new IOException("Η ενέργεια Fleet δεν αναγνωρίστηκε.");
-        refresh(context, state, true);
         schedule(context);
         return status(state);
     }
 
-    static void schedule(Context context) {
-        if (!checking.compareAndSet(false,true)) return;
-        worker.execute(() -> {
-            try {
-                if (!DirectHost.paused(context)) {
-                    prepareBaselineIfDue(context);
-                    refreshIfDue(context);
-                    stageBaselineIfDue(context);
-                    replayIfDue(context);
-                }
-            }
-            finally { checking.set(false); }
+    static void schedule(Context context) { schedule(context,FleetCloudWakeup.PERIODIC); }
+
+    static void schedule(Context context,int reason) {
+        wakeups.schedule(reason,trigger -> {
+            if (DirectHost.paused(context)) return;
+            prepareBaselineIfDue(context);
+            JSONObject remote=refreshIfDue(context,trigger);
+            stageBaselineIfDue(context);
+            replayIfDue(context,trigger,remote);
         });
     }
 
-    private static synchronized void refreshIfDue(Context context) {
+    private static synchronized JSONObject refreshIfDue(Context context,int reason) {
         try {
             JSONObject state = stored(context);
-            refresh(context, state, false);
+            long now = System.currentTimeMillis();
+            if (state.optLong("nextCloudContactAt")>now) return null;
+            return refresh(context,state,reason!=FleetCloudWakeup.PERIODIC);
         } catch (Exception unavailable) {
             // Old installations and locked/offline devices keep serving Direct.
+            return null;
         }
     }
 
@@ -161,6 +162,9 @@ final class FleetCloudSetup {
                 DirectHost.paused(context) || !DirectHost.primary(context).optBoolean("ready")) return null;
         String generation=IndependentConfig.read(context).optString("generation");
         if (generation.isEmpty()) return null;
+        JSONObject fleetAuthority=state.optJSONObject("fleetAuthority");
+        if (fleetAuthority!=null&&"cloud".equals(fleetAuthority.optString("phase"))&&
+                !generation.equals(state.optString("sourceGeneration"))) return null;
         String key=journalId+":"+generation;
         String checkpoint=UUID.nameUUIDFromBytes(("fleet-cloud-baseline:"+key).getBytes(StandardCharsets.UTF_8)).toString();
         if (checkpoint.equals(state.optString("backupJob")) &&
@@ -270,10 +274,11 @@ final class FleetCloudSetup {
         return !job.isEmpty()&&job.equals(state.optString("stagedBackupJob"))&&state.optInt("baselineVersion")==1;
     }
 
-    private static void replayIfDue(Context context) {
-        JSONObject replica=null;
+    private static void replayIfDue(Context context,int trigger,JSONObject refreshed) {
+        JSONObject replica=null,progress=null;
+        final String[] stage={"reserve"};
         try {
-            replica=reserveReplay(context);
+            replica=reserveReplay(context,trigger);
             if (replica==null) return;
             String epoch=replica.getString("epoch");
             JSONObject credential=replica.getJSONObject("credential");
@@ -282,15 +287,26 @@ final class FleetCloudSetup {
             long sourceCursor=replica.getLong("sourceCursor");
             String source=replica.getString("source");
             IndependentRuntime direct=IndependentRuntime.get(context);
-            JSONObject handoff=advanceInvoiceHandoff(direct,replica,credential,epoch,journalId,source,generation,sourceCursor);
-            JSONObject progress=FleetCloudReplica.sync(context,epoch,cursor->{
+            stage[0]="authority";
+            JSONObject remote=refreshed;
+            if (remote==null&&(replica.has("fleetAuthority")||replica.has("invoiceHandoff")||
+                    direct.fleetInvoiceFenceActive()||direct.fleetWorkspaceFenceActive())) remote=request(STATE,credential);
+            if (remote!=null&&(!epoch.equals(remote.optString("epoch"))||!MODE.equals(remote.optString("mode"))))
+                throw new IOException("Άλλαξε ο προορισμός Fleet.");
+            JSONObject handoff=advanceInvoiceHandoff(direct,remote,credential,epoch,journalId,source,generation,sourceCursor);
+            stage[0]="delta";
+            progress=FleetCloudReplica.sync(context,epoch,cursor->{
+                stage[0]="delta";
                 if (DirectHost.paused(context)) throw new java.io.InterruptedIOException();
                 return request(DELTA+cursor,credential,epoch,"GET",null,0,null);
             },(sha,size,output)->{
+                stage[0]="document";
                 if (DirectHost.paused(context)) throw new java.io.InterruptedIOException();
                 downloadDocument(credential,epoch,sha,size,output);
             });
-            advanceWorkspace(direct,context,replica,progress,credential,epoch,journalId,source,generation,sourceCursor);
+            stage[0]="local_replay";
+            advanceWorkspace(direct,context,remote,replica,progress,credential,epoch,journalId,source,generation,sourceCursor,stage);
+            stage[0]="source_progress";
             JSONObject sourceProof=new JSONObject().put("verified",false);
             if (direct.fleetInvoiceFenceActive()) {
                 if (handoff!=null&&("processing".equals(handoff.optString("phase"))||"delivering".equals(handoff.optString("phase")))) {
@@ -322,20 +338,23 @@ final class FleetCloudSetup {
                 if (unavailable instanceof CapacityExceeded) sourceProof.put("capacity",true);
             }
             progress.put("sourceJournal",sourceProof).put("invoiceHandoff",handoff);
-            completeReplay(context,epoch,progress);
+            completeReplay(context,epoch,progress,"");
         } catch (Exception failure) {
-            if (replica!=null) try { completeReplay(context,replica.getString("epoch"),null); }
+            String reason=failure instanceof CapacityExceeded||failure instanceof Throttled?"capacity":
+                    failure instanceof Rejected?"authorization":failure instanceof SocketTimeoutException?"timeout":"failed";
+            if (replica!=null) try { completeReplay(context,replica.getString("epoch"),progress,stage[0]+":"+reason); }
             catch (Exception unavailable) { }
         }
     }
 
-    private static void advanceWorkspace(IndependentRuntime direct,Context context,JSONObject replica,JSONObject progress,
-            JSONObject credential,String epoch,String journalId,String source,String generation,long initial)throws Exception {
-        if (!replica.has("fleetAuthority")&&!direct.fleetWorkspaceFenceActive()) return;
-        JSONObject state=request(STATE,credential);
-        if (!epoch.equals(state.optString("epoch"))||!MODE.equals(state.optString("mode"))) throw new IOException("Άλλαξε ο προορισμός Fleet.");
-        JSONObject authority=state.optJSONObject("fleetAuthority");
-        if (authority==null||authority.optInt("version")!=1) return;
+    private static void advanceWorkspace(IndependentRuntime direct,Context context,JSONObject remote,JSONObject replica,JSONObject progress,
+            JSONObject credential,String epoch,String journalId,String source,String generation,long initial,String[] stage)throws Exception {
+        if (remote==null) return;
+        JSONObject authority=remote.optJSONObject("fleetAuthority");
+        if (authority==null||authority.optInt("version")!=1) {
+            if (direct.fleetWorkspaceFenceActive()) throw new IOException("Δεν επιβεβαιώθηκε η κυριότητα Fleet.");
+            return;
+        }
         if ("offer".equals(authority.optString("phase"))&&replica.getBoolean("sourceDeltas")&&
                 !progress.getBoolean("hasMore")&&progress.getLong("cursor")==authority.getLong("journalCursor")&&
                 direct.holdFleetWorkspace(epoch,journalId,source,generation,initial,authority)) {
@@ -344,18 +363,28 @@ final class FleetCloudSetup {
         if ("cloud".equals(authority.optString("phase"))) {
             direct.confirmFleetWorkspace(epoch,generation,authority);
             JSONObject receipt=authority;
-            JSONObject delivery=FleetCloudReplica.deliverWorkspace(context,epoch,mutation->
-                    direct.applyFleetWorkspace(epoch,generation,receipt,mutation));
-            progress.put("workspaceDelivery",delivery).put("workspaceActive",true);
-            if (delivery.optInt("pending")>0&&delivery.optInt("review")==0) progress.put("hasMore",true);
-            if (delivery.optInt("pending")==0&&delivery.optInt("review")==0) {
-                JSONObject invoices=FleetCloudReplica.deliver(context,epoch,(mutation,pdf)->
-                        direct.applyFleetWorkspaceInvoice(epoch,generation,receipt,mutation,pdf));
-                progress.put("replicaPendingInvoices",invoices.optInt("pending"));
-                if (invoices.optInt("pending")>0) progress.put("hasMore",true);
-                long cursor=progress.getLong("cursor");
-                if (!progress.getBoolean("hasMore")&&invoices.optInt("review")==0&&cursor>receipt.optLong("appliedCursor"))
-                    workspaceReceipt(credential,epoch,receipt,"report",cursor);
+            JSONObject delivery=FleetCloudReplica.deliverWorkspace(context,epoch,
+                    mutation->direct.applyFleetWorkspace(epoch,generation,receipt,mutation),
+                    (mutation,pdf)->direct.applyFleetWorkspaceInvoice(epoch,generation,receipt,mutation,pdf));
+            progress.put("workspaceDelivery",delivery).put("workspaceActive",true)
+                    .put("replicaPendingInvoices",delivery.getInt("pendingInvoices"));
+            if (delivery.getBoolean("canContinue")) progress.put("hasMore",true);
+            if (delivery.getInt("review")>0) progress.put("workspaceReview",true);
+            long acknowledged=receipt.getLong("appliedCursor");
+            progress.put("workspaceAcknowledgedCursor",acknowledged);
+            if (delivery.optLong("appliedCursor",-1)>=receipt.getLong("journalCursor")) {
+                long cursor=delivery.getLong("appliedCursor");
+                long saved=direct.recordFleetWorkspaceCheckpoint(epoch,generation,receipt,cursor);
+                progress.put("workspaceAppliedCursor",saved);
+                if (cursor>acknowledged) {
+                    stage[0]="acknowledgement";
+                    JSONObject reported=workspaceReceipt(credential,epoch,receipt,"report",cursor);
+                    if (reported.optInt("version")!=1||!"cloud".equals(reported.optString("phase"))||
+                            reported.getLong("journalCursor")!=receipt.getLong("journalCursor")||
+                            reported.getLong("sourceCursor")!=receipt.getLong("sourceCursor")||reported.getLong("appliedCursor")<cursor)
+                        throw new IOException("Δεν επιβεβαιώθηκε η παραλαβή Fleet.");
+                    progress.put("workspaceAcknowledgedCursor",reported.getLong("appliedCursor"));
+                }
             }
         }
     }
@@ -368,11 +397,9 @@ final class FleetCloudSetup {
         return request(FLEET_OWNERSHIP,credential,epoch,"POST","application/json",body.length,new ByteArrayInputStream(body));
     }
 
-    private static JSONObject advanceInvoiceHandoff(IndependentRuntime direct,JSONObject replica,JSONObject credential,
+    private static JSONObject advanceInvoiceHandoff(IndependentRuntime direct,JSONObject remote,JSONObject credential,
             String epoch,String journalId,String source,String generation,long initial) throws Exception {
-        if (!direct.fleetInvoiceFenceActive()&&!replica.has("invoiceHandoff")) return null;
-        JSONObject remote=request(STATE,credential);
-        if (!epoch.equals(remote.optString("epoch"))||!MODE.equals(remote.optString("mode"))) throw new IOException("Άλλαξε η απογραφή τιμολογίων Fleet.");
+        if (remote==null) return null;
         JSONObject handoff=remote.optJSONObject("invoiceHandoff");
         if (handoff==null||handoff.optInt("version")!=1) return null;
         String phase=handoff.optString("phase");
@@ -396,12 +423,20 @@ final class FleetCloudSetup {
         return request(INVOICE_HANDOFF,credential,epoch,"POST","application/json",bytes.length,new ByteArrayInputStream(bytes));
     }
 
-    private static synchronized JSONObject reserveReplay(Context context) throws Exception {
+    private static synchronized JSONObject reserveReplay(Context context,int trigger) throws Exception {
         JSONObject state=stored(context);
         long now=System.currentTimeMillis();
         if (!isStaged(state)||!state.has("active")||!"approved".equals(state.optString("connection"))||
-                state.has("candidate")||state.optLong("nextReplayAt")>now||DirectHost.paused(context)) return null;
-        state.put("nextReplayAt",now+60000L);
+                state.has("candidate")||state.optLong("nextCloudContactAt")>now||!FleetCloudWakeup.due(now,state.optLong("nextReplayAt"),trigger,
+                        state.optString("replayFailure").endsWith(":capacity"))||DirectHost.paused(context)) return null;
+        if (!IndependentConfig.read(context).optString("generation").equals(state.optString("sourceGeneration"))) {
+            if (!"authority:generation_changed".equals(state.optString("replayFailure"))) {
+                state.put("replayFailure","authority:generation_changed").put("lastReplayFailureAt",now).put("replicaPending",true);
+                SealedLocalState.write(context,STORE,KEY,state);
+            }
+            return null;
+        }
+        state.put("nextReplayAt",now+60000L).put("lastReplayAttemptAt",now);
         SealedLocalState.write(context,STORE,KEY,state);
         return new JSONObject().put("epoch",state.getString("epoch")).put("credential",state.getJSONObject("active"))
                 .put("sourceCursor",state.optLong("sourceCursor",-1)).put("sourceGeneration",state.optString("sourceGeneration"))
@@ -412,12 +447,26 @@ final class FleetCloudSetup {
                 .put("sourceDeltas",state.optInt("sourceDeltaVersion")==1&&state.optBoolean("sourceDeltaPrepared"));
     }
 
-    private static synchronized void completeReplay(Context context,String epoch,JSONObject progress) throws Exception {
+    private static synchronized void completeReplay(Context context,String epoch,JSONObject progress,String failure) throws Exception {
         JSONObject state=stored(context);
         if (!epoch.equals(state.optString("epoch"))||!isStaged(state)) return;
         long now=System.currentTimeMillis();
-        state.put("replicaPending",progress==null||progress.optBoolean("hasMore"));
+        state.put("replicaPending",!failure.isEmpty()||progress==null||progress.optBoolean("hasMore")||progress.optBoolean("workspaceReview"));
+        if (!failure.isEmpty()) {
+            int attempts=Math.min(5,state.optInt("replayFailures")+1);
+            long delay=failure.endsWith(":capacity")?3600000L:Math.min(300000L,15000L<<attempts);
+            state.put("replayFailure",failure).put("lastReplayFailureAt",now).put("replayFailures",attempts)
+                    .put("nextReplayAt",now+delay);
+        } else {
+            state.remove("replayFailure");
+            state.remove("replayFailures");
+        }
         if (progress!=null) {
+            state.put("replicaCursor",progress.getLong("cursor"));
+            if (progress.has("workspaceAppliedCursor")) state.put("workspaceAppliedCursor",progress.getLong("workspaceAppliedCursor"));
+            if (progress.has("workspaceAcknowledgedCursor")) state.put("workspaceAcknowledgedCursor",progress.getLong("workspaceAcknowledgedCursor"));
+        }
+        if (failure.isEmpty()&&progress!=null) {
             JSONObject source=progress.getJSONObject("sourceJournal"),previous=state.optJSONObject("sourceJournal");
             if (source.has("acknowledgedCursor")&&!source.has("lastAcknowledgedAt")&&previous!=null&&
                     previous.optLong("acknowledgedCursor",-1)==source.optLong("acknowledgedCursor")) {
@@ -439,8 +488,8 @@ final class FleetCloudSetup {
         SealedLocalState.write(context,STORE,KEY,state);
     }
 
-    private static void refresh(Context context, JSONObject state, boolean manual) throws Exception {
-        if (!state.has("backupSha256")) return;
+    private static JSONObject refresh(Context context, JSONObject state, boolean manual) throws Exception {
+        if (!state.has("backupSha256")) return null;
         JSONObject candidate = state.optJSONObject("candidate");
         JSONObject active = state.optJSONObject("active"), credential = candidate == null ? active : candidate;
         long interval=state.optInt("minutes", DEFAULT_MINUTES) * 60000L;
@@ -449,7 +498,8 @@ final class FleetCloudSetup {
         boolean preparing=state.optInt("baselineVersion")==1&&
                 (ledger==null||!"ready".equals(ledger.optString("state")));
         if (candidate!=null||preparing||"offline".equals(state.optString("connection"))) interval=Math.min(interval,300000L);
-        if (credential == null || (!manual && System.currentTimeMillis() - state.optLong("lastCheckedAt") < interval)) return;
+        if (credential == null || (!manual && System.currentTimeMillis() - state.optLong("lastCheckedAt") < interval)) return null;
+        JSONObject verified=null;
         long started = System.currentTimeMillis();
         state.put("lastCheckedAt", started);
         try {
@@ -475,13 +525,18 @@ final class FleetCloudSetup {
                         .put("fleetAuthority",remote.optJSONObject("fleetAuthority"))
                         .put("sourceProgress",remote.optJSONObject("sourceProgress"))
                         .put("baselineProgress",remote.optJSONObject("baselineProgress"));
+                verified=remote;
             }
+            state.remove("nextCloudContactAt");
+        } catch (Throttled quota) {
+            state.put("nextCloudContactAt",started+300000L);
         } catch (Rejected unapproved) {
             state.put("connection", candidate == null ? "revoked" : "awaiting_approval");
         } catch (Exception unavailable) {
             state.put("connection",active==null&&candidate!=null?"awaiting_approval":"offline");
         }
         SealedLocalState.write(context, STORE, KEY, state);
+        return verified;
     }
 
     private static JSONObject status(JSONObject state) throws Exception {
@@ -496,6 +551,12 @@ final class FleetCloudSetup {
                 .put("lastReplicaAt",state.optLong("lastReplicaAt")).put("replicaCursor",state.optLong("replicaCursor"))
                 .put("replicaPending",state.optBoolean("replicaPending"))
                 .put("replicaPendingInvoices",state.optInt("replicaPendingInvoices"))
+                .put("lastReplayAttemptAt",state.optLong("lastReplayAttemptAt"))
+                .put("lastReplayFailureAt",state.optLong("lastReplayFailureAt"))
+                .put("replayFailure",state.optString("replayFailure"))
+                .put("nextReplayAt",state.optLong("nextReplayAt"))
+                .put("workspaceAppliedCursor",state.optLong("workspaceAppliedCursor"))
+                .put("workspaceAcknowledgedCursor",state.optLong("workspaceAcknowledgedCursor"))
                 .put("workspaceActive",state.optBoolean("workspaceActive"))
                 .put("workspaceDelivery",state.optJSONObject("workspaceDelivery"))
                 .put("sourceJournal",state.optJSONObject("sourceJournal"))
@@ -536,6 +597,7 @@ final class FleetCloudSetup {
     private static void requireResponse(HttpsURLConnection connection) throws Exception {
         int status=connection.getResponseCode();
         if (status==401||status==403) throw new Rejected();
+        if (status==429) throw new Throttled();
         if (status==409) {
             try (InputStream stream=connection.getErrorStream()) {
                 if (stream!=null) {
@@ -621,5 +683,6 @@ final class FleetCloudSetup {
     }
 
     private static final class Rejected extends IOException { }
+    private static final class Throttled extends IOException { }
     private static final class CapacityExceeded extends IOException { }
 }
