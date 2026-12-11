@@ -108,7 +108,7 @@ export function parseImpactTables(tables){
     const {table,index,layout}=candidates[0];
     const records=table.rows.slice(index+1);
     if(!records.length||records.length>MAX_INVOICE_ITEMS)fail('item_count');
-    const lineItems=[];let lineNet=0,lineVat=0,lineGross=0;
+    const lineItems=[], rows=[];let lineNet=0,lineVat=0,lineGross=0;
     for(const r of records){
       if(!validRow(r)||r.cells.length!==layout.headers.length)fail('incomplete_item_row');
       const c=itemCells(r,layout);
@@ -119,6 +119,8 @@ export function parseImpactTables(tables){
       lineNet+=net;lineVat+=vat;lineGross+=gross;
       if(![lineNet,lineVat,lineGross].every(Number.isSafeInteger))fail('amount_overflow');
       lineItems.push(description);
+      rows.push({description, code:c[1], quantity:c[3], unit:c[4],
+        netAmount:canonicalMoney(net), vatAmount:canonicalMoney(vat), totalAmount:canonicalMoney(gross)});
     }
     const pairs=tables.flatMap(t=>t.rows.filter(r=>validRow(r)&&r.cells.length===2).map(r=>({section:t.section,label:fold(val(r.cells[0])),value:val(r.cells[1])})));
     const all=(...labels)=>pairs.filter(p=>labels.map(fold).includes(p.label)).map(p=>p.value);
@@ -141,7 +143,7 @@ export function parseImpactTables(tables){
       if(parsed.data.odometerKm)data.odometerKm=parsed.data.odometerKm;
       data.comments=comments;
     }
-    return {ok:true,layout:'impact-20-column-v1',data,rowCount:records.length,completeTable:true};
+    return {ok:true,layout:'impact-20-column-v1',data,rows,rowCount:records.length,completeTable:true};
   }catch(e){if(e instanceof LayoutProblem)return {ok:false,reason:e.message};throw e;}
 }
 export async function parseImpactHtml(html,Rewriter){

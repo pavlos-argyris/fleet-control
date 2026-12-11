@@ -21,10 +21,17 @@ const pdf = Buffer.from('%PDF-1.4\nSynthetic fixture\n%%EOF').toString('base64')
 const secondPdf = Buffer.from('%PDF-1.4\nSecond synthetic fixture\n%%EOF').toString('base64');
 const retryPdf = Buffer.from('%PDF-1.4\nRetry synthetic fixture\n%%EOF').toString('base64');
 const photoPdf = Buffer.from('%PDF-1.4\nSynthetic photo QR invoice\n%%EOF').toString('base64');
+const lifecyclePdf=Buffer.from('%PDF-1.4\nSynthetic lifecycle stored source\n%%EOF');
+const lifecycleReport=(name,sequence,options={})=>({
+  rawText:invoiceText({number:'ΤΔΑ00002'+sequence,...options})
+    .replace('999999999999999','9999999999992'+sequence).replace('Εργασία 1',name),
+  pdfBase64:Buffer.from('%PDF-1.4\nSynthetic lifecycle '+sequence+'\n%%EOF').toString('base64')
+});
 const rawPdf = Buffer.from('%PDF-1.4\nSynthetic manual attachment\n%%EOF');
 const photo = Buffer.from([255,216,255,224,0,4,0,0,255,217]);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const api = '/fleet-ui/api/';
+const lifecycleEnabled = !process.argv.includes('--legacy-service');
 const pinApi = '/api/fleet-web/v1/';
 const assets = path.resolve('.build/fleet-cloud-ui');
 const format = { '.css':'text/css', '.js':'application/javascript', '.html':'text/html', '.png':'image/png' };
@@ -43,6 +50,7 @@ for (const [file, module] of Object.entries(code.metafile.inputs)) {
   assert.ok(module.imports.every(dependency => !dependency.path.startsWith(uiRoot)),
     file + ' must access Fleet data through its domain interfaces');
 }
+let lifecycleReaderEntered, lifecycleReaderResume;
 let invoiceReads = 0, retryReads = 0, batchReads = 0, automaticKm='8800';
 const runtime = new Miniflare(convertV4MiniflareOptions({
   modules:true, script:code.outputFiles[0].text, compatibilityDate:'2026-09-05',
@@ -50,7 +58,7 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
   bindings:{
     FLEET_REHEARSAL_ENABLED:'1', FLEET_WEB_READ_ENABLED:'1', FLEET_CLASSIC_UI:'1',
     FLEET_WORKSPACE_SCHEMA:'1', FLEET_WORKSPACE_AUTHORITY:'1', FLEET_WORKSPACE_MAINTENANCE:'1',
-    FLEET_WORKSPACE_DOCUMENTS:'1', FLEET_INITIAL_TRANSFER_MEDIA_BYTES:'64000000',
+    FLEET_WORKSPACE_DOCUMENTS:'1', FLEET_SERVICE_LIFECYCLE:lifecycleEnabled?'1':'0', FLEET_INITIAL_TRANSFER_MEDIA_BYTES:'64000000',
     FLEET_INVOICE_PROCESSING:'1', FLEET_INVOICE_HOSTS:'invoice.fixture.invalid',
     FLEET_RECOVERY_CREDENTIAL_SHA256:digest(recovery), FLEET_PIN_PEPPER:'synthetic-fixture-pepper-'.repeat(3)
   },
@@ -58,6 +66,22 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
     FLEET_CLASSIC_ASSETS:asset,
     FLEET_INVOICE_READER:async request => {
       const {qrUrl,sourceSha256}=await request.json();
+      if (sourceSha256===digest(lifecyclePdf)) {
+        const result=lifecycleReport('Εργασία αλλαγής λαδιών','01');
+        result.rawText=result.rawText.replace('Εργασία 3 1,00','Επισκευή φρένου 2,00')
+          .replace('Εργασία 4 1,00','Επισκευή φρένου 1,00');
+        return Response.json({...result,pdfBase64:lifecyclePdf.toString('base64'),documentOrigin:'stored-pdf'});
+      }
+      if (qrUrl.endsWith('/lifecycle-materials')) {
+        await new Promise(resolve=>{
+          lifecycleReaderResume=resolve;
+          lifecycleReaderEntered();
+        });
+        return Response.json(lifecycleReport('Λάδι κινητήρα','02'));
+      }
+      if (qrUrl.endsWith('/lifecycle-more')) return Response.json(lifecycleReport('Αλλαγή λαδιών','03'));
+      if (qrUrl.endsWith('/lifecycle-ambiguous')) return Response.json(lifecycleReport('Εργασία 1','04',
+        {plate:'ΖΧΖ 555',km:'9130',date:'05/12/2026'}));
       if (!qrUrl && sourceSha256) return Response.json({
         rawText:invoiceText({number:'ΤΔΑ0000180'}).replace('999999999999999','999999999999980'),
         pdfBase64:Buffer.from('%PDF-1.4\nStored batch document\n%%EOF').toString('base64'),documentOrigin:'stored-pdf'
@@ -105,7 +129,7 @@ async function reply(response, expected) {
   return data;
 }
 
-let browser;
+let browser, browserPage, browserCsrf;
 try {
   const db = await runtime.getD1Database('FLEET_DB');
   for (const file of fs.readdirSync('cloudflare-worker/hybrid-fleet/migrations').sort()) {
@@ -266,7 +290,7 @@ try {
       });
     await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
   });
-  const page = await context.newPage();
+  const page = browserPage = await context.newPage();
   const jsErrors = [];
   page.on('pageerror',error=>jsErrors.push(error.message));
   await page.goto(base);
@@ -278,7 +302,9 @@ try {
   await page.locator('#unlockDialog[open]').waitFor();
   assert(await page.locator('#cloudFleetShell').isHidden());
   await page.locator('#unlockPin').fill(pin);
+  const browserLogin=page.waitForResponse(response=>response.url()===base+pinApi+'login');
   await page.getByRole('button',{name:'Σύνδεση',exact:true}).click();
+  browserCsrf=(await (await browserLogin).json()).csrf;
   await page.locator('#bikeList .bike-card').waitFor();
   assert.equal(await page.evaluate(()=>window.FleetFollowupAdapter?.cloudQueue),true,
     'The packaged independent Cloudflare UI must expose the D1 invoice retry adapter');
@@ -372,7 +398,6 @@ try {
   assert.deepEqual(Buffer.from(await raw.arrayBuffer()),rawPdf);
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(jsErrors,[]);
-  await context.close();
   console.log('PASS Chromium original Fleet UI: PIN, mileage, service creation and correction, reminders, targeted QR and attachment links with Android blocked.');
   }
   const retryScan = { ...scan,entryId:initialId,value:'https://invoice.fixture.invalid/retry',targetedOperationId:randomUUID() };
@@ -590,6 +615,191 @@ try {
   await db.prepare("UPDATE fleet_invoice_duplicate_audit SET reversed_at='synthetic-reversal' WHERE plan_id=?").bind(plan.planId).run();
   assert.equal((await visible()).some(file=>file.id===redundant.record_id),true);
   console.log('PASS financial dry-run, file evidence, conflicting service protection, cursor fence and reversible duplicate visibility.');
+
+  if (!lifecycleEnabled) {
+    const disabled=await reply(await post('admin/service-lifecycle',{
+      operationId:randomUUID(),bikeId,entryId:randomUUID(),revision:0,action:'plan',data:{date:'2026-12-05'}
+    }),409);
+    assert.equal(disabled.error,'service_lifecycle_unavailable');
+    assert.equal((await reply(await get(historyView),200)).canWriteServiceLifecycle,false);
+    console.log('PASS the existing Fleet flows and disabled lifecycle writes with the production switch closed.');
+  } else {
+    const lifecyclePath='admin/service-lifecycle', lifecycleBike=randomUUID(), lifecycleId=randomUUID();
+    const addition={...newBike,id:lifecycleBike,name:'ΖΧΖ 555',history:[{...initial,id:randomUUID()}]};
+    await reply(await post('sync/bike',{bike:addition}),200);
+    const lifecycleHistory='sync/bike?view=history&id='+lifecycleBike;
+    const getLifecycle=async id=>{
+      const {bike}=await reply(await get(lifecycleHistory),200);
+      return {bike,entry:bike.history.find(value=>value.id===id)};
+    };
+    const command=(action,entryId,revision,data)=>({action,bikeId:lifecycleBike,entryId,revision,data,operationId:randomUUID()});
+    const lifecycleWrite=async input=>reply(await post(lifecyclePath,input),200);
+    const planService=command('plan',lifecycleId,0,{date:'2026-12-04',requestedWork:['service']});
+    await reply(await request(api+lifecyclePath,{body:planService,cookie}),403);
+    const planned=await lifecycleWrite(planService);
+    assert.equal(planned.entry.lifecycle,'planned');
+    assert.equal(planned.entry.km,null);
+    assert.deepEqual(planned.entry.requestedWork,['service']);
+    assert.deepEqual(planned.entry.confirmedWork,[]);
+    assert.equal((await lifecycleWrite(planService)).replayed,true);
+    const sendService=command('send',lifecycleId,planned.entry.cloudRevision,
+      {date:'2026-12-05',km:9120,requestedWork:['service','Αλλαγή λαδιών']});
+    const sent=await lifecycleWrite(sendService);
+    assert.equal(sent.entry.lifecycle,'in_workshop');
+    assert.equal(sent.entry.receivedOn,'');
+    assert.equal((await getLifecycle(lifecycleId)).bike.lastServiceKm,8000);
+    await reply(await post(lifecyclePath,{...sendService,operationId:randomUUID()}),409);
+
+    const targeted={bikeId:lifecycleBike,entryId:lifecycleId,value:'https://invoice.fixture.invalid/lifecycle-materials',
+      targetedOperationId:randomUUID()};
+    const queuedLifecycle=await reply(await post('service-documents/import-targeted-qr',targeted),200);
+    const state=async id=>reply(await get('service-documents/jobs/'+id),200);
+    assert.equal((await state(queuedLifecycle.jobId)).phase,'pending');
+    assert.equal((await getLifecycle(lifecycleId)).entry.lifecycle,'in_workshop');
+    const started=new Promise(resolve=>lifecycleReaderEntered=resolve);
+    const scheduledRun=run();
+    await started;
+    try {
+      assert.equal((await state(queuedLifecycle.jobId)).phase,'processing');
+      assert.equal((await getLifecycle(lifecycleId)).entry.lifecycle,'in_workshop');
+      await lifecycleWrite(command('edit',lifecycleId,sent.entry.cloudRevision,{km:9130,notes:'Χειροκίνητη σημείωση'}));
+    } finally {
+      lifecycleReaderResume();
+      await scheduledRun;
+    }
+    const committed=await state(queuedLifecycle.jobId);
+    assert.equal(committed.phase,'success');
+    let current=await getLifecycle(lifecycleId);
+    assert.equal(current.entry.lifecycle,'completed');
+    assert.equal(current.entry.workshopPhase,'in_workshop');
+    assert.equal(current.entry.receivedOn,'');
+    assert.equal(current.entry.date,'2026-12-05');
+    assert.equal(current.entry.km,9130);
+    assert.equal(current.entry.notes,'Χειροκίνητη σημείωση');
+    assert.equal(current.entry.manualFields.notes,true);
+    assert.equal(current.entry.invoiceTotalCents,12400);
+    assert.notEqual(current.entry.invoices[0].plate,'ΖΧΖ-555');
+    assert.equal(current.entry.invoices[0].invoiceDate,'2026-10-28');
+    assert.equal(current.entry.invoices[0].odometerKm,'9000');
+    assert.equal(current.entry.invoiceRecordedAt,current.entry.invoices[0].recordedAt);
+    assert.equal(current.bike.lastServiceKm,8000);
+    assert.equal(current.entry.confirmedWork.some(line=>line.label==='Λάδι κινητήρα'),false);
+
+    const confirmedAgain=await reply(await post('service-documents/import-targeted-qr',{...targeted,targetedOperationId:randomUUID()}),200);
+    assert.equal(confirmedAgain.invoiceId,committed.invoiceId);
+    assert.equal(confirmedAgain.documentId,committed.documentId);
+    assert.equal((await getLifecycle(lifecycleId)).entry.invoiceTotalCents,12400);
+    const received=await lifecycleWrite(command('receive',lifecycleId,current.entry.cloudRevision,{date:'2026-12-06'}));
+    assert.equal(received.entry.workshopPhase,'received');
+    assert.equal(received.entry.receivedOn,'2026-12-06');
+    assert.equal(received.entry.lifecycle,'completed');
+
+    const source=await reply(await upload(lifecycleBike,lifecycleId,lifecyclePdf,'application/pdf','Συνθετικό.pdf'),200);
+    const retry={batchId:randomUUID(),items:[{key:source.attachment.key}]};
+    await reply(await post(batchPath,retry),200);
+    await run();
+    assert.equal((await reply(await get(batchPath+'?id='+retry.batchId),200)).batch.counts.completed,1);
+    await reply(await post(batchPath,retry),200);
+    current=await getLifecycle(lifecycleId);
+    assert.equal(current.entry.invoices.length,2);
+    assert.equal(current.entry.invoiceTotalCents,24800);
+    assert.equal(current.bike.lastServiceKm,9130);
+    const brakes=current.entry.confirmedWork.filter(line=>line.label==='Επισκευή φρένου');
+    assert.equal(brakes.length,2);
+    assert.notEqual(brakes[0].id,brakes[1].id);
+    assert.deepEqual(brakes.map(line=>line.provenance[0].quantity),['2,00','1,00']);
+    const oil=current.entry.confirmedWork.find(line=>line.label==='Αλλαγή λαδιών');
+    assert.ok(oil.provenance[0].invoiceId && oil.provenance[0].documentId);
+    const correctionCommand=command('edit',lifecycleId,current.entry.cloudRevision,{
+      km:9140,oilChanged:false,notes:'Επιβεβαιωμένη διόρθωση',tasks:['Χειροκίνητη εργασία'],
+      workCorrections:{[oil.id]:{exclude:true}}
+    });
+    await lifecycleWrite(correctionCommand);
+    const beforeRetry=await getLifecycle(lifecycleId);
+    await db.prepare(`CREATE TRIGGER synthetic_invoice_transaction_failure BEFORE INSERT ON fleet_workspace_journal
+      WHEN NEW.operation_id IN (SELECT m.operation_id FROM fleet_mutations m
+        WHERE m.kind='service' AND m.record_id='${lifecycleId}')
+      BEGIN SELECT RAISE(ABORT,'synthetic workspace journal failure'); END`).run();
+    const more=await reply(await post('service-documents/import-targeted-qr',
+      {...targeted,value:'https://invoice.fixture.invalid/lifecycle-more',targetedOperationId:randomUUID()}),200);
+    await run();
+    assert.equal((await state(more.jobId)).phase,'pending');
+    assert.equal((await getLifecycle(lifecycleId)).entry.invoiceTotalCents,beforeRetry.entry.invoiceTotalCents);
+    assert.equal((await getLifecycle(lifecycleId)).entry.cloudRevision,beforeRetry.entry.cloudRevision);
+    await db.prepare('DROP TRIGGER synthetic_invoice_transaction_failure').run();
+    await db.prepare('UPDATE fleet_invoice_jobs SET available_at=0 WHERE operation_id=?').bind(more.jobId).run();
+    await run();
+    assert.equal((await state(more.jobId)).phase,'success');
+    assert.equal((await lifecycleWrite(correctionCommand)).replayed,true);
+    current=await getLifecycle(lifecycleId);
+    assert.equal(current.entry.km,9140);
+    assert.equal(current.entry.notes,'Επιβεβαιωμένη διόρθωση');
+    assert.equal(current.entry.oilChanged,false);
+    assert.equal(current.bike.lastServiceKm,8000);
+    assert.equal(current.entry.invoiceTotalCents,37200);
+    assert.ok(!current.entry.confirmedWork.some(line=>line.id===oil.id));
+    assert.ok(current.entry.confirmedWork.some(line=>line.label==='Χειροκίνητη εργασία'&&line.manual));
+    assert.equal(current.entry.confirmedWork.filter(line=>line.label==='Αλλαγή λαδιών').length,1);
+
+    const manualId=randomUUID(), otherId=randomUUID();
+    const manual=await lifecycleWrite(command('send',manualId,0,{date:'2026-12-05',km:9130,requestedWork:['Μεγάλο service']}));
+    const waiting=await lifecycleWrite(command('receive',manualId,manual.entry.cloudRevision,{date:'2026-12-06'}));
+    assert.equal(waiting.entry.lifecycle,'received');
+    assert.equal(waiting.entry.invoiceRecordedAt,'');
+    assert.equal((await getLifecycle(manualId)).bike.hasMajorService,false);
+    const manualComplete=await lifecycleWrite(command('complete',manualId,waiting.entry.cloudRevision,{tasks:['Μεγάλο service']}));
+    assert.equal(manualComplete.entry.completion.source,'manual');
+    assert.equal(manualComplete.entry.invoiceRecordedAt,'');
+    assert.equal((await getLifecycle(manualId)).bike.lastMajorServiceKm,9130);
+    await lifecycleWrite(command('send',otherId,0,{date:'2026-12-05',km:9130}));
+    const ambiguous=await reply(await post('service-documents/import-qr',
+      {value:'https://invoice.fixture.invalid/lifecycle-ambiguous'}),200);
+    await run();
+    const unresolved=await state(ambiguous.jobId);
+    assert.equal(unresolved.phase,'failure');
+    assert.equal(unresolved.reason,'invoice_matching_ambiguous');
+    assert.match(unresolved.message,/μοναδικό service/);
+    assert.equal((await getLifecycle(otherId)).entry.lifecycle,'in_workshop');
+
+    const originalSize=current.entry.attachments.find(file=>file.id===committed.invoiceId).size;
+    const originalLifecyclePdf=Buffer.from(lifecycleReport('Λάδι κινητήρα','02').pdfBase64,'base64');
+    await documents.delete('sha256/'+committed.documentId);
+    assert.equal((await state(queuedLifecycle.jobId)).reason,'invoice_document_not_durable');
+    assert.equal((await state(queuedLifecycle.jobId)).phase,'failure');
+    assert.equal(originalLifecyclePdf.length,originalSize);
+    await documents.put('sha256/'+committed.documentId,originalLifecyclePdf,{sha256:committed.documentId,
+      httpMetadata:{contentType:'application/pdf'}});
+
+    const replayedLifecycle=await db.prepare(`SELECT m.revision,m.data,j.before_data FROM fleet_mutations m
+      JOIN fleet_workspace_journal j ON j.operation_id=m.operation_id WHERE m.kind='service' AND m.machine_id=?
+      AND m.record_id=? ORDER BY m.revision`).bind(lifecycleBike,lifecycleId).all();
+    assert.equal(replayedLifecycle.results.length,current.entry.cloudRevision);
+    for (const [index,row] of replayedLifecycle.results.entries()) {
+      assert.equal(row.before_data,index===0?null:replayedLifecycle.results[index-1].data);
+    }
+    console.log('PASS service lifecycle, independent receipt dates, verified invoice completion, multiple PDFs/QRs, manual corrections and maintenance cycles with Android blocked.');
+    if (browserPage) {
+      const untouched=await getLifecycle(otherId);
+      const update=command('edit',otherId,untouched.entry.cloudRevision,{requestedWork:['Έλεγχος μετάδοσης']});
+      const browserResult=await browserPage.evaluate(async ({path,csrf,update,historyPath,jobPath})=>{
+        const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Fleet-CSRF':csrf},
+          body:JSON.stringify(update)});
+        const history=await (await fetch(historyPath)).json();
+        const invoice=await (await fetch(jobPath)).json();
+        return {status:response.status,entry:(await response.json()).entry,enabled:history.canWriteServiceLifecycle,invoice};
+      },{path:api+lifecyclePath,csrf:browserCsrf,update,historyPath:api+lifecycleHistory,
+        jobPath:api+'service-documents/jobs/'+queuedLifecycle.jobId});
+      assert.equal(browserResult.status,200);
+      assert.equal(browserResult.enabled,true);
+      assert.deepEqual(browserResult.entry.requestedWork,['Έλεγχος μετάδοσης']);
+      assert.deepEqual(browserResult.entry.confirmedWork,[]);
+      assert.equal(browserResult.invoice.documentId,committed.documentId);
+      assert.equal(browserResult.invoice.phase,'success');
+      console.log('PASS Chromium PIN/CSRF browser session against the lifecycle and verified invoice API.');
+    }
+
+  }
+
 
 
 } finally {

@@ -1,4 +1,5 @@
-import { classicUiEnabled, fleetWebReadEnabled, maintenanceWritesEnabled, invoiceProcessingEnabled, workspaceEnabled } from '../shared/features.js';
+import { preserveServiceCorrections, recordServiceLifecycle, serviceLifecycleMetrics } from '../maintenance/service-lifecycle.js';
+import { classicUiEnabled, fleetWebReadEnabled, maintenanceWritesEnabled, serviceLifecycleEnabled, invoiceProcessingEnabled, workspaceEnabled } from '../shared/features.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { fleetCard } from '../../src/snapshot-store.js';
 import { projectMachineData } from '../machines/projection.js';
@@ -18,6 +19,7 @@ import { classicSourcePhoto, uploadClassicDocument } from '../documents/classic-
 const prefix = '/fleet-ui/api/';
 const invoicePaths = new Set(['service-documents/import-targeted-qr', 'service-documents/import-qr']);
 const appointmentPath = 'admin/service-appointments';
+const lifecyclePath = 'admin/service-lifecycle';
 const restartInvoicePath = 'admin/service-documents/restart';
 const batchInvoicePath = 'admin/service-documents/retry-batch';
 const same = (value, other) => stableReviewJson(value) === stableReviewJson(other);
@@ -67,7 +69,9 @@ async function bikePlan(db, op, candidate, at) {
       operationId: op.operationId, kind, machineId: id, recordId, revision: row?.revision || 0, data
     });
     const old = row && JSON.parse(row.data);
-    const after = { ...old, ...change.data, id: recordId, type: entry.type, updatedAt: at };
+    const proposed = { ...old, ...change.data, id: recordId, type: entry.type, updatedAt: at };
+    const changedFields=Object.keys(change.data).filter(field=>!same(historyFields(old||{},kind)[field],change.data[field]));
+    const after=kind==='service'?preserveServiceCorrections(old,proposed,changedFields):proposed;
     if (!old) after.createdAt = at;
     historyChanges.push({ event: fleetWorkspaceEvent(change, row, after), old, after });
   }
@@ -77,8 +81,9 @@ async function bikePlan(db, op, candidate, at) {
   const change = historyChanges[0];
   const metricsBase = projectMachineData({ ...before, ...op.data, id, lastServiceKm: candidate.lastServiceKm,
     currentKm: Math.max(before.currentKm || 0, candidate.lastServiceKm) });
+  const metrics=change?.after.serviceLifecycle?serviceLifecycleMetrics:fleetHistoryMetrics;
   const after = change
-    ? fleetHistoryMetrics(metricsBase, change.old, change.after,
+    ? metrics(metricsBase, change.old, change.after,
       historyRows.results.filter(row => row.record_id !== change.after.id))
     : { ...metricsBase, nextServiceKm: candidate.lastServiceKm + op.data.intervalKm };
   if (candidate.nextServiceNotes !== undefined) {
@@ -134,7 +139,8 @@ async function editHistory(db, auth, match, input) {
   const {kind} = row;
   if (kind==='service'&&(!Array.isArray(input.tasks)||!input.tasks.length||input.tasks.length>80)) throw invalid();
   const previous = JSON.parse(row.data);
-  const data = historyFields({ ...input, notes: kind==='service' ? input.tasks.join('\n') : previous.notes },kind);
+  const notes=kind==='service'&&!previous.serviceLifecycle?input.tasks.join('\n'):previous.notes;
+  const data = historyFields({ ...input, notes },kind);
   const intent = { kind, machineId: id, recordId, revision: input.cloudRevision, data };
   const key = await operationId({...intent,machineRevision:input.cloudMachineRevision});
   await applyFleetEdit(db,auth,{...intent,operationId:key},input.cloudMachineRevision);
@@ -165,9 +171,9 @@ async function scanInvoice(request,env,respond,input) {
   const { jobs } = await result.json();
   if (!jobs?.[0]?.operationId) throw fleetError(503, 'invoice_queue_receipt_missing');
   if (['already_confirmed','completed'].includes(jobs[0].status)) {
-    const status = await classicInvoiceJobState(env.FLEET_DB,jobs[0].operationId);
+    const status = await classicInvoiceJobState(env.FLEET_DB,jobs[0].operationId,false,env.FLEET_DOCUMENTS);
     if (status.attachment) return respond({ ok:true,...status });
-    throw fleetError(409,'invoice_review_target_unverified');
+    return respond({...status,code:status.reason},409);
   }
   if (jobs[0].status==='review') return respond({error:invoiceReason(jobs[0].reason),code:jobs[0].reason},409);
   return respond({ ok: true, queued: true, jobId: jobs[0].operationId });
@@ -187,7 +193,7 @@ export async function routeFleetClassicWrite(request,env,respond) {
     await requireFleetWorkspaceWrite(request,env);
     return scanInvoice(request,env,respond,await readBody(request));
   }
-  if (path !== 'sync/bike' && path !== appointmentPath && path !== restartInvoicePath && path !== batchInvoicePath && !edit) return null;
+  if (path !== 'sync/bike' && path !== appointmentPath && path !== lifecyclePath && path !== restartInvoicePath && path !== batchInvoicePath && !edit) return null;
   const auth = await requireFleetWorkspaceWrite(request,env), input = await readBody(request), db = env.FLEET_DB;
   if (path === restartInvoicePath || path === batchInvoicePath) {
     if (!invoiceProcessingEnabled(env) || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) {
@@ -197,12 +203,19 @@ export async function routeFleetClassicWrite(request,env,respond) {
     if (!input || Object.keys(input).some(field=>!['jobId','bikeId','entryId','qrUrl'].includes(field))) throw invalid();
     const jobId = await restartFleetInvoiceJob(env,auth,{ operationId:input.jobId || '', machineId:input.bikeId,
       serviceId:input.entryId,qrValue:input.qrUrl });
-    const status = await classicInvoiceJobState(db,jobId);
+    const status = await classicInvoiceJobState(db,jobId,false,env.FLEET_DOCUMENTS);
     return respond({ ok:true,...status,queued:status.status==='processing' });
+  }
+  if (path === lifecyclePath) {
+    if (!serviceLifecycleEnabled(env)) throw fleetError(409,'service_lifecycle_unavailable');
+    const result=await recordServiceLifecycle(db,auth,input);
+    const {bike,version}=await fleetClassicBike(db,input.bikeId);
+    return respond({...result,entry:bike.history.find(entry=>entry.id===input.entryId),version});
   }
   const maintenance = maintenanceWritesEnabled(env);
   if (path === appointmentPath) {
     if (!maintenance) throw fleetError(409,'fleet_maintenance_sync_unavailable');
+    if (input?.action==='send' && !serviceLifecycleEnabled(env)) throw fleetError(409,'service_lifecycle_unavailable');
     return respond(await saveAppointment(db,auth,input));
   }
   if (edit) return respond(await editHistory(db,auth,edit,input));

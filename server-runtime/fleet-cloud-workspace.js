@@ -7,7 +7,7 @@ const machineFields=new Set(['name','brand','model','notes','intervalKm','curren
   'hasMajorService','lastMajorServiceKm','lastMajorServiceMilestoneKm','pendingMajorServiceKm','nextMajorServiceKm','majorServiceTargetKm',
   'nextServiceNotes','serviceAppointments']);
 const historyFields=new Set(['date','km','notes','tasks','workshop','cost','oilChanged','majorService','updatedAt',
-  'majorServiceMilestoneKm','appointmentId']);
+  'majorServiceMilestoneKm','appointmentId','serviceLifecycle']);
 const checkFields=new Set(['date','km','notes','updatedAt']);
 const same=(first,second)=>stableReviewJson(first)===stableReviewJson(second);
 const review=reason=>Response.json({status:'review',reason},{status:409});

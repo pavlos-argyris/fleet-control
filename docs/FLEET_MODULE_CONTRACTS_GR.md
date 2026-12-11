@@ -15,6 +15,16 @@
 
 Το `worker.js` συνθέτει τα modules χωρίς νέα ενδιάμεση υπηρεσία. Το `migrations/` κρατά τη σειρά του υφιστάμενου D1. Ο #158 συντονίζει κοινά API, αλλαγές σχήματος και τις δοκιμές συμβατότητας. [Κοινά συμβόλαια ενσωμάτωσης](https://github.com/pavlos-argyris/fleet-control/issues/147#issuecomment-7601197007)
 
+## Ροή service #150
+
+Η Classic διαδρομή `POST /fleet-ui/api/admin/service-lifecycle` δέχεται `operationId`, `bikeId`, `entryId`, `revision`, `action` και `data`. Χρησιμοποιεί την υπάρχουσα συνεδρία PIN, CSRF, ownership και workspace journal. Τα `plan` / `send` δέχονται νέο UUID με revision 0. Η αποστολή απαιτεί πραγματική ημερομηνία και χιλιόμετρα και δέχεται προαιρετικό ελεύθερο `requestedWork`. Για προϋπάρχον ραντεβού το `send` χρησιμοποιεί το API ραντεβού και συνδέει την καταχώριση με αυτό. Η `receive` αποθηκεύει την πραγματική ημερομηνία παραλαβής. Το `complete` επιτρέπει ρητή χειροκίνητη ολοκλήρωση μετά την παραλαβή. Το `edit` ελέγχει revision και υποστηρίζει χειροκίνητες διορθώσεις πεδίων και γραμμών τιμολογίου μέσω `workCorrections`.
+
+Το `sync/bike?view=history` επιστρέφει ανά service `cloudRevision`, `lifecycle`, `workshopPhase`, `sentOn`, `receivedOn`, `invoiceRecordedAt`, `requestedWork`, `confirmedWork`, `manualFields`, `invoices`, `invoiceJobs`, `invoiceTotalCents` και `invoiceTotalsComplete`. Ο σταθερός συνδυασμός invoice ID και αριθμού γραμμής ταυτοποιεί μια τεκμηριωμένη εργασία. Τα παλιά service κρατούν τα καταχωρισμένα στοιχεία και εμφανίζουν τις εργασίες από τεκμηριωμένες συνδέσεις. Η προβολή δεν εισάγει ημερομηνίες παραλαβής ή αναδρομικές αλλαγές στους κύκλους. Σε ασυμφωνία για το ίδιο αρχείο τα αρχικά στοιχεία είναι διαθέσιμα στα συνημμένα και απαιτείται έλεγχος του ποσού.
+
+Η μόνιμη ουρά ολοκληρώνει το job, το τιμολόγιο, τις ταυτότητες και τυχόν μεταβολές του service και της μηχανής σε μία συναλλαγή D1, αφού επαληθευτεί το PDF στο R2. Η επαλήθευση παραστατικού διατηρεί τα δικά του χιλιόμετρα, ημερομηνία και πινακίδα. Τα χιλιόμετρα του service και η τεκμηριωμένη εργασία καθορίζουν τους κύκλους. Το poll `service-documents/jobs/:jobId` εκθέτει τα `phase`, `queueStatus` και `message`, και σε επαληθευμένη επιτυχία τα χωριστά `invoiceId` και `documentId`.
+
+Το προαιρετικό πεδίο `serviceLifecycle` χρησιμοποιεί το υπάρχον service JSON και journal. Η πρότυπη ρύθμιση `FLEET_SERVICE_LIFECYCLE=0` κρατά κλειστές τις νέες εγγραφές. Ο #158 κρατά την πύλη κλειστή μέχρι επαλήθευση του κοινού Server με #148. Ο συμβατός Android πρέπει να εφαρμόζει το πεδίο στο native snapshot και να το διατηρεί στο `FleetCloudArchive` και στο catch-up. [Συντονισμός #148 και #158](https://github.com/pavlos-argyris/fleet-control/issues/158)
+
 ## Κοινή εμφάνιση
 
 Ο παραγωγός `scripts/prepare-fleet-cloud-ui.mjs` παίρνει την αρχική Classic σελίδα και τα κοινά assets από το `cloudflare-worker/public/`. Τα `ui/classic-app.patch`, `ui/classic-followup.patch` και `ui/classic-access.js` ορίζουν την προσαρμογή Cloud κατά τη συσκευασία. Τα `public/ui-system.css` και `public/native-ui-kit.js` τεκμηριώνουν τα υπάρχοντα CSS tokens/πρότυπα και τους κοινούς χειρισμούς. Η επαναχρησιμοποίηση ξεκινά από εκεί, με έλεγχο των καταναλωτών Direct και Classic. Η εισαγωγή νέων components και οι ορατές αλλαγές ανήκουν στο #149. Τα ήδη δημοσιευμένα versioned assets έχουν αμετάβλητα bytes για την ίδια έκδοση.

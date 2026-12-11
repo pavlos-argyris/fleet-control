@@ -1,3 +1,9 @@
+## #150 — Ροή service και τιμολόγια
+
+Κλάδος `codex/150-service-invoice-lifecycle` από το `42be069996139efbdedea8b0eb2705e9c2ecb8f5`. Το maintenance κατέχει τις μεταβάσεις και το invoices συνδέει το επιβεβαιωμένο PDF με την προβολή εργασιών. Το #149 κατέχει το Premium Teal και το #148 τον συγχρονισμό Android. Το #158 συντονίζει την κοινή πύλη ενεργοποίησης. [Ανάληψη #150](https://github.com/pavlos-argyris/fleet-control/issues/150#issuecomment-7620269638)
+
+Οι απομονωμένοι έλεγχοι καλύπτουν Chromium και PIN/CSRF, αποστολή και παραλαβή, QR/PDF σε επιλεγμένο service, μοναδική μαζική αντιστοίχιση, συναλλακτική αποτυχία και επανάληψη, διορθώσεις, κύκλους και συμβατό replay στο native snapshot fixture. Δοκιμάζεται επίσης η προεπιλεγμένη κλειστή πύλη. Η τεκμηρίωση περιγράφει το view και το write contract. Για τη φυσική συσκευή εκκρεμεί ο κοινός έλεγχος #148/#158 με το επιπλέον πεδίο `serviceLifecycle` στο `FleetCloudArchive`. Το production `FLEET_SERVICE_LIFECYCLE` παραμένει κλειστό. [Συμβόλαιο #150](FLEET_MODULE_CONTRACTS_GR.md#ροή-service-150)
+
 ## #147 — Όρια και αρθρωτή διάρθρωση του Fleet
 
 Κλάδος `codex/147-fleet-modular-architecture` από το ελεγμένο `aa6aa5d86877ad70a6f2fb2cfb18fdbf1bfe33ec`. Το #158 επιβεβαίωσε την παραγωγική παραλαβή του #128 από τον Android και έδωσε το ΟΚ για το #147. Ο [χάρτης έργου](../PROJECT_MAP.md) και τα [συμβόλαια Fleet](FLEET_MODULE_CONTRACTS_GR.md) καθορίζουν την ιδιοκτησία στο `cloudflare-worker/hybrid-fleet/` και τις εξαρτήσεις των επόμενων PR. Ο #158 συντονίζει τα κοινά API, το schema και το merge. [Handoff #158](https://github.com/pavlos-argyris/fleet-control/issues/147#issuecomment-7600073202)

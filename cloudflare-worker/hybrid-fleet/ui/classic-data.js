@@ -1,8 +1,10 @@
+import { serviceLifecycleView } from '../maintenance/service-lifecycle.js';
+import { distinctServiceInvoices } from '../maintenance/service-work.js';
 import { fleetCard } from '../../src/snapshot-store.js';
 import { readIndexedBaselineRow, verifiedFleetArchiveReader } from '../sync/baseline-projection.js';
 import { classicVisibleInvoice, documentKey, invoiceFile } from '../documents/classic-files.js';
 import { activeMachineWhere, fleetVersionQuery } from '../machines/classic-cards.js';
-import { invoiceReason, retryableInvoiceReasons } from '../invoices/invoice-retry.js';
+import { invoiceJobProgress, invoiceReason, retryableInvoiceReasons } from '../invoices/invoice-retry.js';
 import { fleetError, requireClassicId } from '../shared/protocol.js';
 
 const visibleHistory = "kind IN ('service','mileage') AND deleted=0";
@@ -36,7 +38,7 @@ export async function fleetClassicBike(db, id, preview = false) {
          AND i.machine_id=l.machine_id AND i.service_id=l.service_id
          AND (json_extract(i.data,'$.attachmentKey')=l.file_key OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key))
       ORDER BY d.start_byte LIMIT 5001`, id),
-    byMachine(db, `SELECT operation_id,service_id,status,reason,input FROM fleet_invoice_jobs
+    byMachine(db, `SELECT operation_id,service_id,status,reason,input,available_at FROM fleet_invoice_jobs
       WHERE machine_id=? AND status IN ('queued','running','review')
       ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, available_at DESC LIMIT 501`, id)
   ]);
@@ -46,12 +48,19 @@ export async function fleetClassicBike(db, id, preview = false) {
     throw fleetError(409, 'fleet_history_edit_limit');
   }
   const attachments = new Map(), pending = new Map(), historyRevisions = Object.create(null);
-  function attach(id, file) {
-    const files = attachments.get(id) || [];
-    files.push(file);
-    attachments.set(id, files);
+  const invoiceRows = new Map(), invoiceJobs = new Map();
+  function append(group,id,value) {
+    const rows=group.get(id) || [];
+    rows.push(value);
+    group.set(id,rows);
   }
-  for (const invoice of invoices.results) attach(invoice.service_id, invoiceFile(id, invoice, preview));
+  function attach(id, file) {
+    append(attachments,id,file);
+  }
+  for (const invoice of invoices.results) {
+    attach(invoice.service_id,invoiceFile(id,invoice,preview));
+    append(invoiceRows,invoice.service_id,invoice);
+  }
   if (documents.results.length) {
     const read = await verifiedFleetArchiveReader(db);
     for (const doc of documents.results) {
@@ -60,7 +69,11 @@ export async function fleetClassicBike(db, id, preview = false) {
         ...(contentType==='application/pdf'?{cloudPdfRetry:true}:{}) });
     }
   }
-  for (const job of jobs.results) if (!pending.has(job.service_id)) pending.set(job.service_id, queueInvoiceData(job));
+  for (const job of jobs.results) {
+    if (!pending.has(job.service_id)) pending.set(job.service_id,queueInvoiceData(job));
+    append(invoiceJobs,job.service_id,{jobId:job.operation_id,reason:job.reason,
+      ...invoiceJobProgress(job.status,job.reason,job.available_at)});
+  }
   const entries = history.results.map(entry => {
     historyRevisions[entry.record_id] = entry.revision;
     const data = JSON.parse(entry.data);
@@ -69,6 +82,8 @@ export async function fleetClassicBike(db, id, preview = false) {
       ...data,
       id: entry.record_id,
       cloudRevision: entry.revision,
+      ...(entry.kind==='service'?{...serviceLifecycleView(data,distinctServiceInvoices(invoiceRows.get(entry.record_id) || [])),
+        invoiceJobs:invoiceJobs.get(entry.record_id) || []}:{}),
       type: entry.kind === 'service' ? 'service' : 'check',
       attachments: files,
       invoiceData: pending.get(entry.record_id) || files.find(file => file.ocr)?.ocr || null
@@ -83,7 +98,7 @@ export function classicBikeView(result, view) {
   const { bike, version } = result;
   if (view === 'history' || view === 'history-preview') return result;
   if (view === 'summary') {
-    const last = bike.history.find(entry => entry.type === 'service' && !/^Αρχικ[ήη]/iu.test(entry.notes || ''));
+    const last = bike.history.find(entry => entry.type === 'service' && entry.lifecycle==='completed' && !/^Αρχικ[ήη]/iu.test(entry.notes || ''));
     return { bike: { ...fleetCard(bike), nextServiceNotes: bike.nextServiceNotes },
       lastService: last ? { date: last.date, km: last.km, tasks: last.tasks || [] } : null, version };
   }

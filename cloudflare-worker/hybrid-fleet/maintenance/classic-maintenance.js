@@ -1,3 +1,4 @@
+import { newServiceLifecycleEntry } from './service-lifecycle.js';
 import '../../public/service-model.js';
 import '../../public/fleet-operations-model.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
@@ -8,7 +9,7 @@ import { fleetHistoryMetrics } from '../mileage/history-metrics.js';
 const operations = globalThis.FleetOperationsModel;
 const serviceModel = globalThis.FleetServiceModel;
 const same = (left, right) => stableReviewJson(left) === stableReviewJson(right);
-const appointmentActions = new Set(['create','edit','cancel','complete']);
+const appointmentActions = new Set(['create','edit','cancel','complete','send']);
 const appointmentFields = new Set(['id','action','bikeId','expectedUpdatedAt','expectedBikeUpdatedAt',
   'date','tasks','notes','km','oilChanged','majorService','confirm']);
 const invalidAppointment = () => fleetError(400,'invalid_service_appointment');
@@ -70,13 +71,19 @@ export function planServiceAppointment(bike, command, now, newEntryId) {
   const { action, id, expectedUpdatedAt, expectedBikeUpdatedAt } = command;
   const appointments = operations.appointments(bike.serviceAppointments);
   const saved = appointments.find(value => value.id === id);
-  if (action === 'create' && saved || action === 'complete' && saved?.status === 'completed') return null;
+  if (action === 'create' && saved || ['complete','send'].includes(action) && saved?.status === 'completed') return null;
   if (action !== 'create' && (saved?.status !== 'planned' || saved.updatedAt !== expectedUpdatedAt)) throw changedAppointment();
   const at = new Date(Math.max(Date.parse(now), (Date.parse(saved?.updatedAt) || 0) + 1,
     (Date.parse(bike.updatedAt) || 0) + 1)).toISOString();
   let appointment, entry;
   if (action === 'cancel') {
     appointment = { ...saved, status:'cancelled', updatedAt:at, actor:'Fleet' };
+  } else if (action === 'send') {
+    if (expectedBikeUpdatedAt !== bike.updatedAt) throw changedAppointment();
+    const date=serviceModel.date(command.date), {km}=command;
+    if (!date || date!==command.date || !Number.isSafeInteger(km) || km<0 || km>2_000_000_000) throw invalidAppointment();
+    entry={...newServiceLifecycleEntry(newEntryId,{date,km,requestedWork:saved.tasks,notes:saved.notes},at),appointmentId:id};
+    appointment={...saved,status:'completed',completedEntryId:newEntryId,updatedAt:at,actor:'Fleet'};
   } else if (action === 'complete') {
     if (expectedBikeUpdatedAt !== bike.updatedAt) throw changedAppointment();
     const { date, tasks } = scheduledServiceDetails(command);

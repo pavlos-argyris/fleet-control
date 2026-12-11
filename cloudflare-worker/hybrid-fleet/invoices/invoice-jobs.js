@@ -1,3 +1,5 @@
+import { workspacePlanMutations, workspaceRecordsUnchanged } from '../database/workspace-write.js';
+import { invoiceLifecycleChanges } from '../maintenance/service-lifecycle.js';
 import { invoiceProcessingEnabled } from '../shared/features.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { evaluateInvoiceConfirmation, invoiceCents, invoicePlate, MAX_INVOICE_TEXT, parseInvoiceText } from '../../src/invoice-extraction.js';
@@ -428,6 +430,14 @@ async function applyInvoice(env,row,job,target,read) {
     targetedOperationId:targetedId,legacyOperationId:storedPdf?targetedId:job.sourceId,legacySource:compatibleLive?'targeted-scan':job.source,
     ...(compatibleLive?{matchAuthority:storedPdf?'original-service-pdf':'unique-plate-mileage-date'}:{})});
   if(portalTables&&new TextEncoder().encode(data).length>192*1024)throw fleetError(422,'invoice_evidence_size');
+  const plan=await invoiceLifecycleChanges(db,target,invoiceId,invoice,now);
+  const changes=JSON.stringify(plan), workspaceId=plan.length?'workspace:'+await journalOperationId(opId):'';
+  const applied=workspaceId?[
+    db.prepare(`INSERT INTO fleet_workspace_requests(operation_id,fingerprint,proof,committed_at)
+      SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM fleet_mutations WHERE operation_id=? AND fingerprint=?)`)
+      .bind(workspaceId,row.fingerprint,changes,now,opId,row.fingerprint),
+    ...workspacePlanMutations(db,workspaceId,row.fingerprint)
+  ]:[];
   const identities=JSON.stringify(identity),time=Date.now();
   const [saved]=await db.batch([
     db.prepare(`INSERT INTO fleet_mutations(operation_id,fingerprint,kind,machine_id,record_id,service_id,revision,deleted,data,committed_at)
@@ -441,10 +451,12 @@ async function applyInvoice(env,row,job,target,read) {
       AND NOT EXISTS (SELECT 1 FROM fleet_records WHERE kind='invoice' AND machine_id=? AND record_id=?)
       AND NOT EXISTS (SELECT 1 FROM fleet_records WHERE ${duplicateMatch})
       AND (?=0 OR EXISTS(${sourcePdfExists}))
+      AND (?=0 OR (${workspaceAuthoritySql} AND ${workspaceRecordsUnchanged}))
       ON CONFLICT(operation_id) DO NOTHING`).bind(opId,row.fingerprint,job.machineId,invoiceId,job.serviceId,data,now,
         job.machineId,job.serviceId,job.machineId,job.serviceId,target.revision,job.machineId,job.machineId,target.machine_revision,
         automated?1:0,invoicePlate(invoice.plate),Number(invoice.odometerKm||0),invoice.invoiceDate||'',row.operation_id,row.lease_token,time,
-        identities,job.machineId,invoiceId,...duplicateArgs,storedPdf?1:0,...sourceProof,...sourceProof),
+        identities,job.machineId,invoiceId,...duplicateArgs,storedPdf?1:0,...sourceProof,...sourceProof,plan.length,changes),
+    ...applied,
     db.prepare(`INSERT INTO fleet_invoice_identity(identity,operation_id) SELECT value,? FROM json_each(?)
       WHERE EXISTS (SELECT 1 FROM fleet_mutations WHERE operation_id=? AND fingerprint=?)`)
       .bind(row.operation_id,identities,opId,row.fingerprint),
@@ -453,7 +465,13 @@ async function applyInvoice(env,row,job,target,read) {
       AND EXISTS (SELECT 1 FROM fleet_mutations WHERE operation_id=? AND fingerprint=?)`)
       .bind(invoiceId,job.machineId,job.serviceId,row.operation_id,row.lease_token,opId,row.fingerprint)
   ]);
-  if (!saved.meta.changes) throw fleetError(409,'invoice_target_changed_or_duplicate');
+  if (!saved.meta.changes) {
+    const current=await db.prepare(targetQuery+' AND s.machine_id=? AND s.record_id=?').bind(job.machineId,job.serviceId).first();
+    if (current && (current.revision!==target.revision || current.machine_revision!==target.machine_revision)) {
+      throw fleetError(503,'invoice_service_changed_retry');
+    }
+    throw fleetError(409,'invoice_target_changed_or_duplicate');
+  }
 }
 
 // Conservative free-plan policy: any browser limit pauses this queue until
@@ -494,7 +512,11 @@ export async function runInvoiceQueue(env,initialHandoff=false) {
     if (row.qr_hash && await db.prepare(`SELECT 1 AS found FROM fleet_invoice_identity WHERE identity=?`).bind('qr:'+row.qr_hash).first()) {
       throw fleetError(409,'possible_duplicate_invoice');
     }
-    await applyInvoice(env,row,job,target,await readDocument(env,job));
+    const read=await readDocument(env,job);
+    const latest=target && await db.prepare(targetQuery+' AND s.machine_id=? AND s.record_id=?')
+      .bind(job.machineId,job.serviceId).first();
+    if (target && !latest) throw fleetError(422,'original_service_not_verified');
+    await applyInvoice(env,row,job,latest,read);
   } catch (error) {
     if (error.status===429&&error.code==='invoice_browser_quota_deferred') {
       await db.prepare(`UPDATE fleet_invoice_jobs SET status='queued',reason=?,available_at=?,
