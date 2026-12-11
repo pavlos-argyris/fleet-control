@@ -1,3 +1,7 @@
+## #149 — Premium Teal για το ανεξάρτητο Fleet
+
+Ανάληψη στον κλάδο `codex/149-premium-teal` από το συγχωνευμένο #162, `42be069996139efbdedea8b0eb2705e9c2ecb8f5`. UI και Cloud packaging στο #149. Service lifecycle στο #150, backup/sync στο #148. Η προεπισκόπηση χρησιμοποιεί συνθετικά δεδομένα με τοπικό Workerd/D1/R2 και ιδιωτικό σύνδεσμο περιβάλλοντος. [Κατεύθυνση Premium Teal](https://github.com/pavlos-argyris/fleet-control/issues/149#issuecomment-7563477478) · [Συντονισμός](https://github.com/pavlos-argyris/fleet-control/issues/158#issuecomment-7620237199)
+
 ## #147 — Όρια και αρθρωτή διάρθρωση του Fleet
 
 Κλάδος `codex/147-fleet-modular-architecture` από το ελεγμένο `aa6aa5d86877ad70a6f2fb2cfb18fdbf1bfe33ec`. Το #158 επιβεβαίωσε την παραγωγική παραλαβή του #128 από τον Android και έδωσε το ΟΚ για το #147. Ο [χάρτης έργου](../PROJECT_MAP.md) και τα [συμβόλαια Fleet](FLEET_MODULE_CONTRACTS_GR.md) καθορίζουν την ιδιοκτησία στο `cloudflare-worker/hybrid-fleet/` και τις εξαρτήσεις των επόμενων PR. Ο #158 συντονίζει τα κοινά API, το schema και το merge. [Handoff #158](https://github.com/pavlos-argyris/fleet-control/issues/147#issuecomment-7600073202)
