@@ -197,6 +197,7 @@
       announce(error.message,'error');
       return;
     }
+    if (ownWatch!==watching) return;
     const alreadyConfirmed = job.status === 'completed';
     if (job.queued) announce('Στην ουρά · καταχωρήθηκε στη δοκιμαστική D1');
     for (let i=0;job.status!=='completed' && job.status!=='error' && i<32;i++) {
@@ -210,6 +211,7 @@
       if (Number.isFinite(amount)) confirmed.set(job.attachment.id,{amount,entryId});
       announce(alreadyConfirmed?'Ήδη καταχωρημένο · μία εγγραφή και ένα κόστος':'Ολοκληρώθηκε · αποθηκεύτηκε το συνθετικό PDF');
       const {bike} = await api(historyRoute(machineId));
+      if (ownWatch!==watching) return;
       demo.work = editableTasks(bike.history.find(item=>item.id===entryId));
       render();
     } else if (job.status === 'error') announce(job.error || 'Το παραστατικό χρειάζεται έλεγχο.','error');

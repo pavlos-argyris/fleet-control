@@ -23,7 +23,7 @@ const previewAssets = new Map([
 ]);
 const screenshotDirectory = process.env.FLEET_PREVIEW_SCREENSHOTS;
 if (screenshotDirectory) {
-  for (const file of ['desktop-light.png','mobile-dark.png','service-desktop.png']) {
+  for (const file of ['desktop-light.png','mobile-dark.png','mobile-auto.png','service-desktop.png']) {
     previewAssets.set('/screenshots/'+file,path.join(screenshotDirectory,file));
   }
 }

@@ -352,8 +352,14 @@
       if (!lines.length) return '';
       return '<p><strong>'+label+'</strong></p><ul>'+lines.map(line=>'<li>'+escape(line)+'</li>').join('')+'</ul>';
     };
+    const recordedDate = (label,value) => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(value)) return '';
+      const [year,month,day] = value.slice(0,10).split('-');
+      return '<p>'+label+' <time datetime="'+escape(value.slice(0,10))+'">'+day+'/'+month+'/'+year+'</time></p>';
+    };
     return '<details class="pt-history-tasks"><summary>Εργασίες service</summary>'+
       (phase?'<p>'+phase+'</p>':'')+
+      recordedDate('Παραλαβή',lifecycle.receivedOn)+recordedDate('Καταχώρηση τιμολογίου',lifecycle.invoiceRecordedAt)+
       work('Ζητήθηκαν',lifecycle.requestedWork)+work('Επιβεβαιωμένες εργασίες',lifecycle.confirmedWork)+'</details>';
   };
 

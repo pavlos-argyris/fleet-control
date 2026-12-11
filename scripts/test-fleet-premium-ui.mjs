@@ -78,6 +78,13 @@ try {
   await page.locator('.pt-history-tasks li').first().waitFor({state:'visible'});
   await visible('.pt-history-manage summary');
   await audit('history');
+  const lifecycleMarkup = await page.evaluate(()=>window.FleetPremiumLifecycle({lifecycle:{
+    workshopPhase:'received',receivedOn:'2026-12-11',requestedWork:[{id:'sample-request',text:'Έλεγχος <φρένων>'}],
+    confirmedWork:[{id:'sample-confirmation',text:'Ρύθμιση αλυσίδας'}]
+  }},text=>text.replaceAll('<','&lt;').replaceAll('>','&gt;')));
+  assert.match(lifecycleMarkup,/Παραλαβή.*11\/12\/2026/);
+  assert.match(lifecycleMarkup,/Ζητήθηκαν.*Έλεγχος &lt;φρένων&gt;.*Επιβεβαιωμένες εργασίες.*Ρύθμιση αλυσίδας/);
+  assert.doesNotMatch(lifecycleMarkup,/Καταχώρηση τιμολογίου/);
   await nav('Στόλος').press('Enter');
   await button('Κάρτες').press('Enter');
 
@@ -112,6 +119,8 @@ try {
   assert.equal(await page.locator('html').evaluate(node=>getComputedStyle(node).colorScheme),'dark');
   await page.emulateMedia({colorScheme:'light'});
   assert.equal(await page.locator('html').evaluate(node=>getComputedStyle(node).colorScheme),'light');
+  await page.setViewportSize({width:375,height:900});
+  await screenshot('mobile-auto');
 
   await page.setViewportSize({width:1360,height:950});
   await nav('Service').press('Enter');

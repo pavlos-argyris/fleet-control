@@ -22,6 +22,13 @@ export function premiumApp(app) {
   ].join('\n'));
   app = replaceOnce(app, '            const ocr = file.ocr && file.ocr.workPerformed ? \' · \' + escapeHtml(String(file.ocr.workPerformed).slice(0, 160)) : \'\';\n', '');
   app = replaceOnce(app, " + safeName + ocr + '</button>'", " + safeName + '</button>'");
+  app = replaceOnce(app, '            appointmentId:String(entry.appointmentId', [
+    '            ...(cloudSession && entry.lifecycle ? { lifecycle: typeof entry.lifecycle === "object" ? entry.lifecycle : {',
+    '              workshopPhase: entry.workshopPhase || entry.lifecycle, requestedWork: entry.requestedWork, confirmedWork: entry.confirmedWork,',
+    '              receivedOn: entry.receivedOn, invoiceRecordedAt: entry.invoiceRecordedAt',
+    '            } } : {}),',
+    '            appointmentId:String(entry.appointmentId'
+  ].join('\n'));
   app = replaceOnce(app, '      const taskList = tasks.length',
     '      const lifecycleMarkup = window.FleetPremiumLifecycle?.(entry,escapeHtml) || "";\n' +
     '      const taskList = lifecycleMarkup || (tasks.length');
