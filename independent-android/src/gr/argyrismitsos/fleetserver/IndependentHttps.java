@@ -13,7 +13,7 @@ public final class IndependentHttps implements AutoCloseable {
         default boolean immutable(String path)throws Exception{return false;}
     }
     private final SSLServerSocket listener;private final Handler handler;private final String realm,host;
-    private final ThreadPoolExecutor readers=new ThreadPoolExecutor(0,48,30,TimeUnit.SECONDS,new SynchronousQueue<Runnable>());
+    private final ThreadPoolExecutor readers=new ThreadPoolExecutor(48,48,30,TimeUnit.SECONDS,new ArrayBlockingQueue<Runnable>(48));
     private static final ThreadLocal<Boolean> persistent=new ThreadLocal<Boolean>();
     private final Semaphore eventSlots=new Semaphore(8);
     private final Set<Socket> sockets=Collections.synchronizedSet(new HashSet<Socket>());private volatile boolean closed;
@@ -47,6 +47,7 @@ public final class IndependentHttps implements AutoCloseable {
     private static boolean matches(String supplied,String etag){if(supplied==null)return false;for(String value:supplied.split(",")){value=value.trim();if(value.startsWith("W/"))value=value.substring(2);if(value.equals("*")||value.equals(etag))return true;}return false;}
     public IndependentHttps(SSLContext tls,InetAddress bind,int port,String realm,Handler handler)throws Exception{
         this.realm=IndependentPolicy.origin(realm);host=new URI(realm).getHost();this.handler=handler;
+        readers.allowCoreThreadTimeOut(true);
         SSLServerSocket socket = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket();
         try {
             socket.setReuseAddress(true);
