@@ -7,6 +7,8 @@ import { createRequire } from 'node:module';
 import { invoiceReconciliationSql, planInvoiceReconciliation } from './hybrid-fleet-invoice-reconcile.mjs';
 import { invoiceText } from './fixtures/invoice-layout.mjs';
 import { pullMutations } from '../cloudflare-worker/hybrid-fleet/sync/ledger.js';
+import { serviceLifecycleView } from '../cloudflare-worker/hybrid-fleet/maintenance/service-lifecycle.js';
+import { distinctServiceInvoices } from '../cloudflare-worker/hybrid-fleet/maintenance/service-work.js';
 import { restoreFleetWorkspaceChange } from '../server-runtime/fleet-cloud-workspace.js';
 import { restoreFleetCloudDocument } from '../server-runtime/fleet-cloud-document.js';
 
@@ -193,6 +195,13 @@ try {
   const service = {id:serviceId,type:'service',km:8800,date:'2026-12-02',oilChanged:true,tasks:['Αλλαγή λαδιών']};
   await reply(await post('sync/bike',{bike:{...bike,history:[service]}}),409);
   await reply(await post('sync/bike',{bike:{...bike,cloudRevision:check.card.cloudRevision,history:[service]}}),200);
+  let beforeDisabledInvoice;
+  if (!lifecycleEnabled) {
+    const previousLifecycle=JSON.stringify({phase:'in_workshop',sentOn:service.date,receivedOn:'',requestedWork:['Έλεγχος φρένων']});
+    await db.prepare("UPDATE fleet_records SET data=json_set(data,'$.serviceLifecycle',json(?)) WHERE kind='service' AND record_id=?")
+      .bind(previousLifecycle,serviceId).run();
+    beforeDisabledInvoice=await db.prepare("SELECT revision,data FROM fleet_records WHERE kind='service' AND record_id=?").bind(serviceId).first();
+  }
   const scan = {bikeId,entryId:serviceId,value:'https://invoice.fixture.invalid/one',targetedOperationId:randomUUID()};
   const queued = await reply(await post('service-documents/import-targeted-qr',scan),200);
   assert.ok(queued.queued);
@@ -200,6 +209,20 @@ try {
   assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
   const complete = await reply(await get('service-documents/jobs/'+queued.jobId),200);
   assert.equal(complete.status,'completed');
+  if (beforeDisabledInvoice) {
+    const after=await db.prepare("SELECT revision,data FROM fleet_records WHERE kind='service' AND record_id=?").bind(serviceId).first();
+    assert.deepEqual(after,beforeDisabledInvoice,'With lifecycle disabled, a verified QR cannot change existing service state');
+  }
+  const alleged={sha256:'a'.repeat(64),reviewedAt:'2026-12-11T12:00:00Z',totalAmount:'10,00',lineItems:['Αλλαγή λαδιών']};
+  const disputed=distinctServiceInvoices([
+    {record_id:'disputed-one',data:JSON.stringify(alleged)},
+    {record_id:'disputed-two',data:JSON.stringify({...alleged,totalAmount:'20,00'})}
+  ]);
+  const disputedView=serviceLifecycleView({serviceLifecycle:{phase:'received'}},disputed);
+  assert.equal(disputedView.invoices[0].reviewRequired,true);
+  assert.equal(disputedView.lifecycle,'received');
+  assert.equal(disputedView.completion,undefined);
+
   const already = await reply(await post('service-documents/import-targeted-qr',{...scan,targetedOperationId:randomUUID()}),200);
   assert.equal(already.attachment.key,complete.attachment.key);
   await reply(await post('service-documents/import-targeted-qr',{...scan,entryId:initialId,targetedOperationId:randomUUID()}),409);

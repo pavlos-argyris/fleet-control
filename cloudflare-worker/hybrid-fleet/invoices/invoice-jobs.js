@@ -1,6 +1,6 @@
 import { workspacePlanMutations, workspaceRecordsUnchanged } from '../database/workspace-write.js';
 import { invoiceLifecycleChanges } from '../maintenance/service-lifecycle.js';
-import { invoiceProcessingEnabled } from '../shared/features.js';
+import { invoiceProcessingEnabled, serviceLifecycleEnabled } from '../shared/features.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { evaluateInvoiceConfirmation, invoiceCents, invoicePlate, MAX_INVOICE_TEXT, parseInvoiceText } from '../../src/invoice-extraction.js';
 import { checkTargetedInvoiceRead, validTargetedOperationId } from '../../src/targeted-service-qr.js';
@@ -430,7 +430,7 @@ async function applyInvoice(env,row,job,target,read) {
     targetedOperationId:targetedId,legacyOperationId:storedPdf?targetedId:job.sourceId,legacySource:compatibleLive?'targeted-scan':job.source,
     ...(compatibleLive?{matchAuthority:storedPdf?'original-service-pdf':'unique-plate-mileage-date'}:{})});
   if(portalTables&&new TextEncoder().encode(data).length>192*1024)throw fleetError(422,'invoice_evidence_size');
-  const plan=await invoiceLifecycleChanges(db,target,invoiceId,invoice,now);
+  const plan=serviceLifecycleEnabled(env) ? await invoiceLifecycleChanges(db,target,invoiceId,invoice,now) : [];
   const changes=JSON.stringify(plan), workspaceId=plan.length?'workspace:'+await journalOperationId(opId):'';
   const applied=workspaceId?[
     db.prepare(`INSERT INTO fleet_workspace_requests(operation_id,fingerprint,proof,committed_at)

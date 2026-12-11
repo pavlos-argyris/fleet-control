@@ -76,7 +76,7 @@ export async function linkedServiceInvoices(db,bikeId,entryId) {
 export function serviceLifecycleView(entry, invoices) {
   const meta=entry.serviceLifecycle;
   const {documents,invoiceTotalCents,invoiceTotalsComplete}=serviceInvoiceFacts(invoices);
-  const invoiceRecordedAt=documents.map(invoice=>invoice.recordedAt).sort()[0] || '';
+  const invoiceRecordedAt=documents.filter(invoice=>!invoice.reviewRequired).map(invoice=>invoice.recordedAt).sort()[0] || '';
   const completion=meta?.completion || (invoiceRecordedAt?{source:'invoice',at:invoiceRecordedAt}:null);
   return {lifecycle:completion ? 'completed' : meta?.phase || null,
     workshopPhase:meta?.phase || '', sentOn:meta?.sentOn || '', receivedOn:meta?.receivedOn || '', invoiceRecordedAt,
