@@ -25,7 +25,8 @@ try {
   assert.ok(port,output);
   const url = 'http://localhost:'+port;
   browser = await chromium.launch({executablePath:process.env.FLEET_CHROMIUM || undefined,args:['--no-sandbox']});
-  const page = await browser.newPage({viewport:{width:1440,height:1050},locale:'el-GR',bypassCSP:Boolean(axe)});
+  const context = await browser.newContext({viewport:{width:1440,height:1050},locale:'el-GR',bypassCSP:Boolean(axe)});
+  const page = await context.newPage();
   const runtimeErrors = [];
   page.on('pageerror',error=>runtimeErrors.push(error.message));
   const card = page.locator('#bikeList .bike-card').first();
@@ -98,9 +99,14 @@ try {
 
   const theme = page.getByRole('combobox',{name:'Εμφάνιση',exact:true});
   await theme.selectOption('dark');
-  await page.evaluate(()=>history.replaceState(null,'','/'));
-  await page.reload();
-  await card.waitFor();
+  await page.waitForFunction(()=>localStorage.getItem('fleet-premium:theme')==='dark');
+  // Use a clean URL in the same browser session to test the saved preference.
+  // The original tab can still be settling Classic's back navigation.
+  const savedThemePage = await context.newPage();
+  try {
+    await savedThemePage.goto(url);
+    await savedThemePage.locator('html[data-fleet-theme="dark"]').waitFor({state:'attached'});
+  } finally { await savedThemePage.close(); }
   assert.equal(await page.locator('html').getAttribute('data-fleet-theme'),'dark');
   for (const width of [320,375,414,768,1440]) {
     await page.setViewportSize({width,height:900});
