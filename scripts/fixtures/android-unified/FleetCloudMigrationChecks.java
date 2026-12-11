@@ -40,6 +40,11 @@ final class FleetCloudMigrationChecks {
             FleetCloudSourceJournalChecks.run(database,directory);
             checkSourceCatchUp(directory,config.getString("generation"));
             FleetCloudInvoiceChecks.workspace(engine,database,realm);
+            File replicaDirectory=new File(directory,"replica-fixture");
+            check(replicaDirectory.mkdir(),"Open a separate no-backup directory for replica checks");
+            FleetCloudInvoiceChecks.replica(new android.content.ContextWrapper(context) {
+                @Override public File getNoBackupFilesDir() { return replicaDirectory; }
+            });
         }
     }
 
@@ -61,8 +66,12 @@ final class FleetCloudMigrationChecks {
                     "native_objects(key TEXT PRIMARY KEY,local_name,name,content_type,size,sha256,updated_at,deleted_at)"}) {
                 db.execSQL("CREATE TABLE "+statement);
             }
+            JSONObject lifecycle=new JSONObject().put("phase","received").put("receivedOn","2026-11-21")
+                    .put("requestedWork",new JSONArray().put("Έλεγχος"))
+                    .put("completion",new JSONObject().put("source","invoice").put("invoiceId","fixture-invoice"))
+                    .put("workCorrections",new JSONObject().put("fixture-invoice:line:0",new JSONObject().put("label","Χειροκίνητος έλεγχος")));
             JSONObject service=new JSONObject().put("id",728014).put("type","service").put("date","2026-11-20").put("km",9300)
-                    .put("notes","Αρχικό σέρβις").put("tasks",new JSONArray().put("Λάδια"));
+                    .put("notes","Αρχικό σέρβις").put("tasks",new JSONArray().put("Λάδια")).put("serviceLifecycle",lifecycle);
             JSONObject fixture=new JSONObject().put("bikes",new JSONArray().put(new JSONObject().put("id",machineId)
                     .put("name","Μηχανάκι").put("history",new JSONArray().put(service)))).put("payroll","unrelated synthetic salary");
             db.execSQL("INSERT INTO fleet_snapshot VALUES(1,1,?,'2026-11-20')",new Object[]{fixture.toString()});
@@ -97,6 +106,7 @@ final class FleetCloudMigrationChecks {
             check(machineId.equals(staged.getString("machineId"))&&data.getString("id").equals("728014")&&
                     data.getInt("km")==9300&&data.getString("date").equals("2026-11-20")&&
                     data.getString("notes").equals("Σημείωση μετά το αντίγραφο")&&
+                    lifecycle.toString().equals(data.getJSONObject("serviceLifecycle").toString())&&
                     receiver.change("invoice-job","","legacy-job").isNull("record")&&
                     !receiver.records.contains("unrelated synthetic salary"),
                     "Only expected Fleet data and the original stable IDs are staged");
@@ -104,7 +114,9 @@ final class FleetCloudMigrationChecks {
             DeltaReceipts newer=new DeltaReceipts(false,pdf);
             check(FleetCloudCatchUp.send(directory,epoch,source,0,newer).getLong("cursor")>older&&newer.uploads==0&&
                     newer.manifest.getLong("afterCursor")==older&&new JSONObject(newer.change("history",machineId,"728014").getString("record"))
-                        .getJSONObject("data").getString("notes").equals("Η πιο πρόσφατη σημείωση"),
+                        .getJSONObject("data").getString("notes").equals("Η πιο πρόσφατη σημείωση")&&
+                    lifecycle.toString().equals(new JSONObject(newer.change("history",machineId,"728014").getString("record"))
+                        .getJSONObject("data").getJSONObject("serviceLifecycle").toString()),
                     "The next batch follows the committed cursor without resending unchanged attachments");
         }
     }

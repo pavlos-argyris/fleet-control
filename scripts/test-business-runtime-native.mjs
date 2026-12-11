@@ -70,7 +70,7 @@ public class BusinessTest{
        FleetCloudSourceJournalChecks.run(isolated,fleetCloudDir);
        FleetCloudInvoiceChecks.workspace(direct,isolated,"https://fleet.fixture.invalid");
        FleetCloudInvoiceChecks.catchUp(isolated);
-       FleetCloudInvoiceChecks.replica(fleetCloudDir);
+       FleetCloudInvoiceChecks.replica(new android.content.Context(new File(fleetCloudDir,"replica-fixture").getPath()));
    }finally{isolated.close();}
    check(call("/api/admin/employees","GET",null,false,null).getInt("status")==401,"native API preserves login gate");
    JSONObject owner=new JSONObject().put("fullName","Συνθετικός ιδιοκτήτης").put("username","owner.fixture").put("password","Fixture-Secret-2026!").put("deviceId","native-fixture");

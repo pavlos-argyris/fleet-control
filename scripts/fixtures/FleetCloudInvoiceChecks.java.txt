@@ -290,9 +290,8 @@ final class FleetCloudInvoiceChecks {
         System.out.println("PASS Fleet startup/reconnect wakeups, durable file order, review fence and monotonic ACK prefix.");
     }
 
-    static void replica(File directory)throws Exception {
+    static void replica(android.content.Context context)throws Exception {
         final String epoch="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        final android.content.Context context=new android.content.Context(new File(directory,"replica-fixture").getPath());
         byte[] bytes="%PDF-1.4\nSynthetic document\n%%EOF".getBytes(StandardCharsets.UTF_8);
         String sha=BusinessRuntime.sha256(bytes);
         JSONArray changes=new JSONArray();
