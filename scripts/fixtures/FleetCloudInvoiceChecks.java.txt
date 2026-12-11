@@ -32,11 +32,19 @@ final class FleetCloudInvoiceChecks {
         objects.storeObject(PHOTO_KEY,original,new JSONObject().put("httpMetadata",new JSONObject().put("contentType","image/jpeg")));
         JSONObject photo=new JSONObject().put("id","original-photo").put("key",PHOTO_KEY).put("name","original.jpg")
                 .put("contentType","image/jpeg").put("size",original.length()).put("qrUrl",QR);
+        JSONObject lifecycle=new JSONObject().put("phase","received").put("sentOn","2026-11-20").put("receivedOn","2026-11-21")
+                .put("requestedWork",new JSONArray().put("Αλλαγή λαδιών").put("Έλεγχος φρένων"))
+                .put("manualFields",new JSONObject().put("km",true).put("notes",true).put("tasks",true))
+                .put("completion",new JSONObject().put("source","invoice").put("invoiceId","fixture-original-invoice").put("documentId","original-doc-1"))
+                .put("workCorrections",new JSONObject()
+                        .put("fixture-original-invoice:line:0",new JSONObject().put("label","Χειροκίνητη διόρθωση εργασίας"))
+                        .put("fixture-original-invoice:line:1",new JSONObject().put("exclude",true)));
         JSONObject service=new JSONObject().put("id",728013).put("type","service").put("date","2026-11-21")
                 .put("createdAt","2026-11-20T12:00:00Z").put("updatedAt","2026-11-21T12:00:00Z").put("km",9300)
                 .put("notes","Ιστορικές σημειώσεις").put("tasks",new JSONArray().put("Αλλαγή λαδιών").put("Έλεγχος φρένων"))
                 .put("workshop","Τοπικό συνεργείο").put("oilChanged",true).put("cost","30,00")
                 .put("attachments",new JSONArray().put(photo))
+                .put("serviceLifecycle",lifecycle)
                 .put("invoiceData",new JSONObject().put("qrJobId",JOB).put("qrUrl",QR).put("qrProcessingStatus","error"));
         JSONObject otherMachine=new JSONObject().put("id","another-bike").put("name","ΑΛΛ 321")
                 .put("history",new JSONArray().put(new JSONObject().put("id",728013).put("type","service")
@@ -92,8 +100,8 @@ final class FleetCloudInvoiceChecks {
                 scalar(db,"SELECT status FROM fleet_operations WHERE id='"+JOB+"'").equals("applied"),
                 "PDF and legacy completion are committed together");
         check(saved.getJSONObject("invoiceData").getString("qrProcessingStatus").equals("completed"),"Visible legacy failure is cleared");
-        for (String key:new String[]{"id","type","km","date","createdAt","updatedAt","notes","tasks","workshop","oilChanged","cost"}) {
-            check(service.get(key).toString().equals(saved.get(key).toString()),"Preserved service field "+key);
+        for (String key:new String[]{"id","type","km","date","createdAt","updatedAt","notes","tasks","workshop","oilChanged","cost","serviceLifecycle"}) {
+            check(canonicalJson(service.get(key)).equals(canonicalJson(saved.get(key))),"Preserved service field "+key);
         }
         check(after.getJSONArray("bikes").getJSONObject(1).toString().equals(otherMachine.toString())&&
                 after.getString("cashFixture").equals("only local"),"The other bike with the same service ID and unrelated data are unchanged");
@@ -293,12 +301,22 @@ final class FleetCloudInvoiceChecks {
     static void replica(android.content.Context context)throws Exception {
         final String epoch="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         byte[] bytes="%PDF-1.4\nSynthetic document\n%%EOF".getBytes(StandardCharsets.UTF_8);
-        String sha=BusinessRuntime.sha256(bytes);
+        byte[] photoBytes="Synthetic source photo for replica".getBytes(StandardCharsets.UTF_8);
+        String sha=BusinessRuntime.sha256(bytes),photoSha=BusinessRuntime.sha256(photoBytes);
+        JSONObject baseLifecycle=new JSONObject().put("phase","received").put("sentOn","2026-11-20").put("receivedOn","2026-11-21")
+                .put("requestedWork",new JSONArray().put("Αλλαγή λαδιών").put("Έλεγχος φρένων"))
+                .put("manualFields",new JSONObject().put("km",true).put("notes",true))
+                .put("completion",new JSONObject().put("source","invoice").put("invoiceId","replica-invoice").put("documentId","replica-doc"))
+                .put("workCorrections",new JSONObject()
+                        .put("replica-invoice:line:0",new JSONObject().put("label","Χειροκίνητη διόρθωση"))
+                        .put("replica-invoice:line:1",new JSONObject().put("exclude",true)));
         JSONArray changes=new JSONArray();
         JSONObject before=null;
         for (int cursor=1;cursor<=8;cursor++) {
             boolean document=cursor==2;
-            JSONObject data=document?new JSONObject().put("size",bytes.length).put("sha256",sha):new JSONObject().put("km",cursor);
+            JSONObject lifecycle=new JSONObject(baseLifecycle.toString()).put("receivedOn","2026-11-2"+cursor);
+            JSONObject data=document?new JSONObject().put("size",bytes.length).put("sha256",sha).put("sourceSha256",photoSha)
+                    :new JSONObject().put("km",cursor).put("serviceLifecycle",lifecycle);
             JSONObject change=new JSONObject().put("cursor",cursor).put("kind",document?"invoice":"service").put("machineId",MACHINE)
                     .put("recordId",document?"fixture-document":SERVICE).put("serviceId",document?SERVICE:"")
                     .put("revision",cursor<=2?1:cursor-1).put("deleted",false).put("data",data)
@@ -324,19 +342,43 @@ final class FleetCloudInvoiceChecks {
             FleetCloudReplica.sync(context,epoch,pull,(hash,size,out)->out.write(new byte[bytes.length]));
             throw new AssertionError("corrupt document should fail");
         } catch (IOException expected) { }
+        try {
+            FleetCloudReplica.sync(context,epoch,pull,(hash,size,out)->out.write(hash.equals(sha)?bytes:new byte[]{9,8,7}));
+            throw new AssertionError("corrupt source photo should fail");
+        } catch (IOException expected) { }
         try (SQLiteDatabase db=SQLiteDatabase.openDatabase(checkpoint.getPath(),null,0)) {
-            check(scalar(db,"SELECT cursor FROM fleet_cloud_checkpoint").equals("1"),"missing or corrupt PDF cannot advance the durable download checkpoint");
+            check(scalar(db,"SELECT cursor FROM fleet_cloud_checkpoint").equals("1"),"missing or corrupt PDF/source photo cannot advance the durable download checkpoint");
         }
         java.util.concurrent.atomic.AtomicInteger downloads=new java.util.concurrent.atomic.AtomicInteger();
-        FleetCloudReplica.DocumentPull documents=(hash,size,out)->{downloads.incrementAndGet();out.write(bytes);};
+        FleetCloudReplica.DocumentPull documents=(hash,size,out)->{downloads.incrementAndGet();out.write(hash.equals(sha)?bytes:photoBytes);};
         JSONObject first=FleetCloudReplica.sync(context,epoch,pull,documents);
         check(first.getLong("cursor")==7&&first.getBoolean("hasMore"),"a resumed pull stays within its six-page budget");
         JSONObject second=FleetCloudReplica.sync(context,epoch,pull,documents);
         check(second.getLong("cursor")==8&&!second.getBoolean("hasMore"),"a new SQLite connection resumes the backlog");
-        check(FleetCloudReplica.sync(context,epoch,pull,documents).getLong("cursor")==8&&downloads.get()==1,"no-op sync does not download existing files");
+        check(FleetCloudReplica.sync(context,epoch,pull,documents).getLong("cursor")==8&&downloads.get()==1,"no-op sync does not download existing files (PDF cached, missing source photo downloaded once)");
+        try (SQLiteDatabase db=SQLiteDatabase.openDatabase(checkpoint.getPath(),null,0)) {
+            JSONObject storedService=new JSONObject(scalar(db,"SELECT data FROM fleet_cloud_replica WHERE kind='service' AND machine_id='"+MACHINE+"' AND record_id='"+SERVICE+"'"));
+            check(canonicalJson(storedService.getJSONObject("serviceLifecycle").getJSONObject("workCorrections"))
+                    .equals(canonicalJson(baseLifecycle.getJSONObject("workCorrections")))&&
+                    canonicalJson(storedService.getJSONObject("serviceLifecycle").getJSONObject("completion"))
+                    .equals(canonicalJson(baseLifecycle.getJSONObject("completion"))),
+                    "replica SQLite preserves full nested serviceLifecycle, manual corrections and provenance");
+        }
         java.util.List<Long> order=new java.util.ArrayList<>();
+        java.util.Set<String> workspaceReceipts=new java.util.HashSet<>();
+        java.util.concurrent.atomic.AtomicBoolean fenceCursor4=new java.util.concurrent.atomic.AtomicBoolean(true);
         FleetCloudReplica.WorkspaceWriter workspace=message->{
-            JSONObject change=message.getJSONObject("change");order.add(change.getLong("cursor"));
+            JSONObject change=message.getJSONObject("change");
+            long cursor=change.getLong("cursor");
+            JSONObject expectedLifecycle=changes.getJSONObject((int)cursor-1).getJSONObject("data").getJSONObject("serviceLifecycle");
+            check(canonicalJson(change.getJSONObject("data").getJSONObject("serviceLifecycle")).equals(canonicalJson(expectedLifecycle)),
+                    "workspace delivery forwards exact nested serviceLifecycle for cursor "+cursor);
+            if (cursor==1&&workspaceReceipts.add(change.getString("operationId"))) throw new IOException("lost workspace receipt after local application");
+            if (cursor==4&&fenceCursor4.getAndSet(false)) {
+                return new JSONObject().put("status",409).put("body",new JSONObject().put("status","review")
+                        .put("reason","fleet_cloud_history_conflict").toString());
+            }
+            order.add(cursor);
             return new JSONObject().put("status",200).put("body",new JSONObject().put("status","applied")
                     .put("operationId",change.getString("operationId")).toString());
         };
@@ -351,15 +393,26 @@ final class FleetCloudInvoiceChecks {
         };
         try {
             FleetCloudReplica.deliverWorkspace(context,epoch,workspace,invoice);
-            throw new AssertionError("missing local receipt should interrupt replay");
+            throw new AssertionError("missing local workspace receipt should interrupt replay");
+        } catch (IOException expected) { }
+        try {
+            FleetCloudReplica.deliverWorkspace(context,epoch,workspace,invoice);
+            throw new AssertionError("missing local file receipt should interrupt replay");
         } catch (IOException expected) { }
         try (SQLiteDatabase db=SQLiteDatabase.openDatabase(checkpoint.getPath(),null,0)) {
             check(FleetCloudDelivery.status(db,8).getLong("appliedCursor")==1,"lost file ACK leaves a safe earlier prefix on disk");
         }
-        check(FleetCloudReplica.deliverWorkspace(context,epoch,workspace,invoice).getLong("appliedCursor")==8&&receipts.size()==1,
-                "restart applies a lost receipt once and advances to the end of the journal");
+        JSONObject fenced=FleetCloudReplica.deliverWorkspace(context,epoch,workspace,invoice);
+        check(fenced.getLong("appliedCursor")==3&&fenced.getInt("review")==1&&!fenced.getBoolean("canContinue"),
+                "409 review fences later changes and keeps ACK strictly before the review cursor");
+        try (SQLiteDatabase db=SQLiteDatabase.openDatabase(checkpoint.getPath(),null,0)) {
+            db.execSQL("UPDATE fleet_cloud_workspace_delivery SET status='pending',reason='' WHERE cursor=4");
+        }
+        check(FleetCloudReplica.deliverWorkspace(context,epoch,workspace,invoice).getLong("appliedCursor")==8&&
+                receipts.size()==1&&workspaceReceipts.size()==1,
+                "restart applies lost workspace and file receipts once and advances to the end of the journal");
         check(order.equals(java.util.Arrays.asList(1L,2L,3L,4L,5L,6L,7L,8L)),"entire mixed backlog is applied in Cloud cursor order");
-        System.out.println("PASS durable replica offline/restart, bounded backlog, corrupt bytes, no-op and lost file receipt replay.");
+        System.out.println("PASS durable replica offline/restart, bounded backlog, corrupt bytes, no-op, review fence, and lost workspace/file receipt replay.");
     }
 
     private static JSONObject mutation(File pdf,String machine,String source,String sourceId,String targeted,String qr) throws Exception {
@@ -398,6 +451,34 @@ final class FleetCloudInvoiceChecks {
         Cursor row=db.rawQuery(sql,null);
         try { if (!row.moveToFirst()) throw new AssertionError(sql); return row.getString(0); }
         finally { row.close(); }
+    }
+    private static String canonicalJson(Object value) throws Exception {
+        if (value instanceof JSONObject) {
+            JSONObject object=(JSONObject)value;
+            java.util.List<String> keys=new java.util.ArrayList<>();
+            java.util.Iterator<String> iterator=object.keys();
+            while (iterator.hasNext()) keys.add(iterator.next());
+            java.util.Collections.sort(keys);
+            StringBuilder out=new StringBuilder("{");
+            for (int i=0;i<keys.size();i++) {
+                if (i>0) out.append(',');
+                String key=keys.get(i);
+                out.append(JSONObject.quote(key)).append(':').append(canonicalJson(object.get(key)));
+            }
+            return out.append('}').toString();
+        }
+        if (value instanceof JSONArray) {
+            JSONArray array=(JSONArray)value;
+            StringBuilder out=new StringBuilder("[");
+            for (int i=0;i<array.length();i++) {
+                if (i>0) out.append(',');
+                out.append(canonicalJson(array.get(i)));
+            }
+            return out.append(']').toString();
+        }
+        if (value==null||value==JSONObject.NULL) return "null";
+        if (value instanceof String) return JSONObject.quote((String)value);
+        return String.valueOf(value);
     }
     private static void check(boolean valid,String message) { if (!valid) throw new AssertionError(message); }
 }
