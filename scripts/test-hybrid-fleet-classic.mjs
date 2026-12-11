@@ -181,6 +181,8 @@ try {
     {unchanged:true,version:saved.version});
   assert.equal((await reply(await post('sync/bike',{bike:newBike}),200)).version,saved.version);
   assert.equal(saved.bike.history[0].id,initialId);
+  assert.equal(saved.bike.history[0].lifecycle,null);
+  assert.equal(saved.bike.history[0].receivedOn,'');
   assert.equal(saved.bike.lastServiceKm,8000);
   const historyView = 'sync/bike?view=history&id='+bikeId;
   const { bike } = await reply(await get(historyView),200);
@@ -202,7 +204,10 @@ try {
   assert.equal(already.attachment.key,complete.attachment.key);
   await reply(await post('service-documents/import-targeted-qr',{...scan,entryId:initialId,targetedOperationId:randomUUID()}),409);
   const restored = await reply(await get(historyView),200);
-  assert.equal(restored.bike.history.find(entry=>entry.id===serviceId).attachments[0].key,complete.attachment.key);
+  const legacyInvoiced=restored.bike.history.find(entry=>entry.id===serviceId);
+  assert.equal(legacyInvoiced.attachments[0].key,complete.attachment.key);
+  assert.equal(legacyInvoiced.lifecycle,'completed');
+  assert.equal(legacyInvoiced.receivedOn,'');
   assert.equal(restored.bike.history.find(entry=>entry.id===initialId).attachments.length,0);
   const invoiceList = await reply(await get('admin/service-documents?paged=1'),200);
   assert.equal(invoiceList.documents[0].entryId,serviceId);

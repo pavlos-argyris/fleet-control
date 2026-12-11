@@ -73,7 +73,8 @@ const evidenceFields=['supplier','invoiceNumber','invoiceDate','plate','odometer
 const evidence=invoice=>stableReviewJson(evidenceFields.map(field=>invoice[field] ?? null));
 export function distinctServiceInvoices(rows) {
   const invoices = new Map();
-  for (const row of rows) {
+  const ordered=rows.slice().sort((a,b)=>a.record_id.localeCompare(b.record_id));
+  for (const row of ordered) {
     const invoice=JSON.parse(row.data);
     if (!confirmedServiceInvoice(invoice)) continue;
     const prior=invoices.get(invoice.sha256);

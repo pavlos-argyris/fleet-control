@@ -78,7 +78,7 @@ export function serviceLifecycleView(entry, invoices) {
   const {documents,invoiceTotalCents,invoiceTotalsComplete}=serviceInvoiceFacts(invoices);
   const invoiceRecordedAt=documents.map(invoice=>invoice.recordedAt).sort()[0] || '';
   const completion=meta?.completion || (invoiceRecordedAt?{source:'invoice',at:invoiceRecordedAt}:null);
-  return {lifecycle:completion || !meta ? 'completed' : meta.phase,
+  return {lifecycle:completion ? 'completed' : meta?.phase || null,
     workshopPhase:meta?.phase || '', sentOn:meta?.sentOn || '', receivedOn:meta?.receivedOn || '', invoiceRecordedAt,
     ...(completion?{completion}:{}), requestedWork:meta?.requestedWork || [],
     confirmedWork:confirmedServiceWork(entry,invoices), manualFields:meta?.manualFields || {},
@@ -99,7 +99,7 @@ function updateServiceLifecycle(entry, command, invoices, at) {
   const {action,data} = command;
   if (!validTransition(entry,action)) throw changed();
   if (!entry) return newServiceLifecycleEntry(command.entryId,data,at);
-  const meta = {...(entry.serviceLifecycle || {phase:'completed',requestedWork:[],manualFields:{}})};
+  const meta = {...(entry.serviceLifecycle || {phase:'',requestedWork:[],manualFields:{}})};
   if (meta.phase==='planned' && action==='edit' &&
       ['km','tasks','oilChanged','majorService','workCorrections'].some(field=>Object.hasOwn(data,field))) throw changed();
   const saved = {...entry, serviceLifecycle:meta};

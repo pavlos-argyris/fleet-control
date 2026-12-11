@@ -98,7 +98,7 @@ export function classicBikeView(result, view) {
   const { bike, version } = result;
   if (view === 'history' || view === 'history-preview') return result;
   if (view === 'summary') {
-    const last = bike.history.find(entry => entry.type === 'service' && entry.lifecycle==='completed' && !/^Αρχικ[ήη]/iu.test(entry.notes || ''));
+    const last = bike.history.find(entry => entry.type === 'service' && (entry.lifecycle===null || entry.lifecycle==='completed') && !/^Αρχικ[ήη]/iu.test(entry.notes || ''));
     return { bike: { ...fleetCard(bike), nextServiceNotes: bike.nextServiceNotes },
       lastService: last ? { date: last.date, km: last.km, tasks: last.tasks || [] } : null, version };
   }
