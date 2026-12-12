@@ -8,10 +8,10 @@ import { extname, posix, sep } from 'node:path';
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
 const previous = 'a601cafd-b1c4-488f-83a0-2eeb9bbce835';
+const latestUploaded = 'e19971b6-51cd-488f-96aa-3eca828e5daf';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
-const previousReader = '61333cb2-2b73-4757-ab15-fc85f487f497';
 const tested = process.env.TESTED_SHA;
 assert.match(tested ?? '', /^[0-9a-f]{40}$/);
 assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), tested);
@@ -37,38 +37,15 @@ async function request(path, { method = 'GET', body, token = process.env.CLOUDFL
 }
 
 const workerInfo = resource => request(`${script}/${resource}`);
-const readerScript = `${root}/scripts/${reader}`;
-const readerInfo = resource => request(`${readerScript}/${resource}`);
 async function verifyRemoteVersion() {
   const [deployments, versions] = await Promise.all([workerInfo('deployments'), workerInfo('versions')]);
   assert.deepEqual(deployments.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
-  assert.equal(versions.items[0]?.id, previous, 'A different Worker version was uploaded');
+  assert.equal(versions.items[0]?.id, latestUploaded, 'A different Worker version was uploaded');
   assert.equal(execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }).split('\t')[0], tested);
 }
 const [settings, subdomain, version] = await Promise.all([
   workerInfo('settings'), workerInfo('subdomain'), workerInfo('versions/' + previous), verifyRemoteVersion()
 ]);
-const readerPaths=['subdomain','deployments','versions','versions/'+previousReader];
-const [readerSubdomain, readerDeployments, readerVersions, readerVersion] = await Promise.all(readerPaths.map(readerInfo));
-const readerAllTraffic = [{version_id:previousReader,percentage:100}];
-assert.equal(readerSubdomain.enabled,false);
-assert.equal(readerSubdomain.previews_enabled ?? false,false);
-assert.deepEqual(readerDeployments.deployments[0].versions,readerAllTraffic);
-assert.equal(readerVersions.items[0]?.id,previousReader);
-const readerBundle=readFileSync('.build/reader-deploy/reader.mjs');
-const readerManifest=JSON.parse(readFileSync('.build/reader-deploy/manifest.json','utf8'));
-assert.equal(readerManifest.format,'fleet-invoice-reader-bundle-v1');
-assert.equal(readerManifest.commit,tested);
-assert.equal(readerManifest.privateOnly,true);
-assert.equal(readerManifest.bytes,readerBundle.length);
-assert.equal(readerManifest.sha256,createHash('sha256').update(readerBundle).digest('hex'));
-const readerRuntime=readerVersion.resources.script_runtime;
-assert.equal(readerRuntime.compatibility_date,readerManifest.compatibilityDate);
-const readerBindings=readerVersion.resources.bindings;
-assert.deepEqual(readerBindings.map(b=>b.name).sort(),['FLEET_BROWSER','FLEET_BROWSER_RENDER_ENABLED','FLEET_DOCUMENTS']);
-assert.ok(readerBindings.some(b=>b.name==='FLEET_BROWSER'&&b.type==='browser'&&b.version===2));
-assert.ok(readerBindings.some(b=>b.name==='FLEET_BROWSER_RENDER_ENABLED'&&b.type==='plain_text'&&b.text==='1'));
-assert.ok(readerBindings.some(b=>b.name==='FLEET_DOCUMENTS'&&b.type==='r2_bucket'&&b.bucket_name===bucket));
 assert.equal(subdomain.enabled, true);
 assert.equal(subdomain.previews_enabled, false);
 const runtime = version.resources.script_runtime;
@@ -165,7 +142,7 @@ assert.ok(completion, 'Missing verified asset upload receipt');
 const main = 'worker.js';
 const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
   compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
-  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'Fleet invoice selection and retry reconciliation'},
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'Slate Blue Minimal UI (PR #176)'},
   assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
 const form = new FormData();
 form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
@@ -176,24 +153,57 @@ const candidate = await workerInfo('versions/' + uploaded.id);
 assert.equal(candidate.annotations['workers/tag'], metadata.annotations['workers/tag']);
 assert.deepEqual(candidate.resources.script_runtime, runtime, 'The candidate changed Worker runtime settings');
 assert.ok(sameBindings(candidate.resources.bindings,[...bindings.values()]), 'The candidate changed Worker bindings');
-const after = await workerInfo('deployments');
-assert.deepEqual(after.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
-console.log(`Verified inactive Fleet Worker Version ID: ${uploaded.id}`);
 
-const [latestReader, activeReader]=await Promise.all([readerInfo('versions'),readerInfo('deployments')]);
-assert.equal(latestReader.items[0]?.id,previousReader);
-assert.deepEqual(activeReader.deployments[0].versions,readerAllTraffic);
-assert.equal(execFileSync('git',['ls-remote','origin','refs/heads/main'],{encoding:'utf8'}).split('\t')[0],tested);
-const readerMetadata={main_module:'reader.mjs',bindings:readerBindings,
-  compatibility_date:readerRuntime.compatibility_date,
-  annotations:{'workers/tag':'fleet-reader-'+tested,'workers/message':'Verify original PDFs and preserve unreadable originals'}};
-const readerForm=new FormData();
-readerForm.append('metadata',new Blob([JSON.stringify(readerMetadata)],{type:'application/json'}));
-readerForm.append('reader.mjs',new Blob([readerBundle],{type:'application/javascript+module'}),'reader.mjs');
-const uploadedReader=await request(`${readerScript}/versions`,{method:'POST',body:readerForm});
-const [readerCandidate,readerActiveAfter]=await Promise.all([readerInfo('versions/'+uploadedReader.id),readerInfo('deployments')]);
-assert.equal(readerCandidate.annotations['workers/tag'],readerMetadata.annotations['workers/tag']);
-assert.deepEqual(readerCandidate.resources.script_runtime,readerRuntime);
-assert.deepEqual(readerCandidate.resources.bindings,readerBindings);
-assert.deepEqual(readerActiveAfter.deployments[0].versions,readerAllTraffic);
-console.log(`Verified inactive Invoice Reader Version ID: ${uploadedReader.id}`);
+async function deployWorker(versionId, message) {
+  return request(`${script}/deployments`, {
+    method: 'POST',
+    body: JSON.stringify({
+      strategy: 'percentage',
+      versions: [{ version_id: versionId, percentage: 100 }],
+      annotations: { 'workers/message': message, 'workers/triggered_by': 'deployment' }
+    })
+  });
+}
+
+async function smokeTest() {
+  const uiUrl = 'https://fleet-control-fleet.pavlosargyris.workers.dev/fleet-ui/';
+  const sessionUrl = 'https://fleet-control-fleet.pavlosargyris.workers.dev/api/fleet-web/v1/session';
+  let last = 'no response';
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const [uiRes, sessionRes] = await Promise.all([
+        fetch(uiUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
+        fetch(sessionUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) })
+      ]);
+      const [uiHtml, sessionPayload] = await Promise.all([uiRes.text(), sessionRes.json()]);
+      if (
+        uiRes.status === 200 &&
+        uiHtml.includes('data-fleet-theme="light"') &&
+        uiHtml.includes('content="#E8ECF0"') &&
+        uiHtml.includes(`?build=${tested}`) &&
+        sessionRes.status === 401 &&
+        sessionPayload.error === 'session_required'
+      ) {
+        return;
+      }
+      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} session ${sessionRes.status} ${JSON.stringify(sessionPayload)}`;
+    } catch (error) {
+      last = String(error);
+    }
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  throw new Error('Production smoke test failed: ' + last);
+}
+
+try {
+  await deployWorker(uploaded.id, 'Activate Slate Blue Minimal UI (PR #176)');
+  const after = await workerInfo('deployments');
+  assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
+  await smokeTest();
+} catch (error) {
+  console.error('Activation or smoke test failed; rolling back to previous active Worker version:', previous);
+  await deployWorker(previous, 'Automatic rollback after failed Slate Blue Minimal UI check');
+  throw error;
+}
+console.log(`Active Fleet Worker Version ID: ${uploaded.id}`);
+console.log(`Rollback Fleet Worker Version ID: ${previous}`);
