@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { premiumApp, premiumFollowup, premiumPage, premiumServiceModel } from '../cloudflare-worker/hybrid-fleet/ui/premium-build.mjs';
+import { premiumApp, premiumFollowup, premiumOperations, premiumPage, premiumServiceModel } from '../cloudflare-worker/hybrid-fleet/ui/premium-build.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const source = path.join(root, 'cloudflare-worker/public');
@@ -70,6 +70,8 @@ const cloudServiceModel = path.join(target,'assets','v'+version,'service-model.j
 writeFileSync(cloudServiceModel,premiumServiceModel(readFileSync(cloudServiceModel,'utf8')));
 const cloudFollowup = path.join(target,'assets','v'+version,'service-followup.js');
 writeFileSync(cloudFollowup,premiumFollowup(readFileSync(cloudFollowup,'utf8')));
+const cloudOperations = path.join(target,'assets','v'+version,'fleet-operations.js');
+writeFileSync(cloudOperations,premiumOperations(readFileSync(cloudOperations,'utf8')));
 const sharedApp = `<script src="./assets/v${version}/app.js" defer></script>`;
 if (!page.includes(sharedApp) || !page.includes('<div class="app-shell">')) throw new Error('Original Fleet UI entry point changed');
 page = page.replace('<div class="app-shell">', '<div class="app-shell is-hidden" id="cloudFleetShell">');

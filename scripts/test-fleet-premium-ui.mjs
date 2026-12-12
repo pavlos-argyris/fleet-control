@@ -6,171 +6,246 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const require = createRequire(new URL('../cloudflare-worker/package.json',import.meta.url));
+const require = createRequire(new URL('../cloudflare-worker/package.json', import.meta.url));
 const { chromium } = require('playwright');
 const shotRoot = process.env.FLEET_SCREENSHOT_DIR;
-const axe = process.env.FLEET_AXE_SCRIPT && await readFile(process.env.FLEET_AXE_SCRIPT,'utf8');
-const server = spawn(process.execPath,['scripts/preview-fleet-cloud-ui.mjs'],{
-  env:{...process.env,FLEET_PREVIEW_PORT:'0',FLEET_PREVIEW_ORIGIN:'',FLEET_PREVIEW_SCREENSHOTS:''},
-  stdio:['ignore','pipe','inherit']
+const axe = process.env.FLEET_AXE_SCRIPT && await readFile(process.env.FLEET_AXE_SCRIPT, 'utf8');
+const server = spawn(process.execPath, ['scripts/preview-fleet-cloud-ui.mjs'], {
+  env: { ...process.env, FLEET_PREVIEW_PORT: '0', FLEET_PREVIEW_ORIGIN: '', FLEET_PREVIEW_SCREENSHOTS: '' },
+  stdio: ['ignore', 'pipe', 'inherit']
 });
 let output = '', browser;
-server.stdout.on('data',chunk=>output+=chunk);
+server.stdout.on('data', chunk => output += chunk);
 try {
-  for (let wait=0;!output.includes('Synthetic Fleet Preview at port') && wait<240;wait++) {
-    assert.equal(server.exitCode,null,output);
+  for (let wait = 0; !output.includes('Synthetic Fleet Preview at port') && wait < 240; wait++) {
+    assert.equal(server.exitCode, null, output);
     await delay(100);
   }
   const port = /Synthetic Fleet Preview at port (\d+)/.exec(output)?.[1];
-  assert.ok(port,output);
-  const url = 'http://localhost:'+port;
-  browser = await chromium.launch({executablePath:process.env.FLEET_CHROMIUM || undefined,args:['--no-sandbox']});
-  const context = await browser.newContext({viewport:{width:1440,height:1050},locale:'el-GR',bypassCSP:Boolean(axe)});
+  assert.ok(port, output);
+  const url = 'http://localhost:' + port;
+  browser = await chromium.launch({ executablePath: process.env.FLEET_CHROMIUM || undefined, args: ['--no-sandbox'] });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'el-GR', bypassCSP: Boolean(axe) });
+  await context.addInitScript(() => {
+    try { localStorage.setItem('fleet-cloud-theme', 'dark'); } catch {}
+  });
   const page = await context.newPage();
   const runtimeErrors = [];
-  page.on('pageerror',error=>runtimeErrors.push(error.message));
+  page.on('pageerror', error => { console.error('PAGEERROR:', error.message); runtimeErrors.push(error.message); });
+  page.on('console', msg => { if (msg.type() === 'error') console.error('CONSOLE ERROR:', msg.text()); });
   const card = page.locator('#bikeList .bike-card').first();
-  const visible = selector=>page.locator(selector).waitFor({state:'visible'});
-  const button = name=>page.getByRole('button',{name,exact:true});
-  const nav = name=>page.getByRole('navigation',{name:'Κύρια πλοήγηση Fleet'}).getByRole('button',{name,exact:true});
+  const visible = selector => page.locator(selector).waitFor({ state: 'visible' });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const sidebarNav = name => page.locator('#sbSidebar [data-sb-route]').filter({ hasText: name }).first();
+
   async function audit(label) {
     if (!axe) return;
     await page.evaluate(axe);
-    const violations = await page.evaluate(async ()=> (await window.axe.run({
-      runOnly:['wcag2a','wcag2aa','wcag21a','wcag21aa']
-    })).violations.map(item=>({id:item.id,nodes:item.nodes.map(node=>[node.target,node.failureSummary])})));
-    assert.deepEqual(violations,[],label);
+    const violations = await page.evaluate(async () => (await window.axe.run({
+      runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
+    })).violations.map(item => ({ id: item.id, nodes: item.nodes.map(node => [node.target, node.failureSummary]) })));
+    assert.deepEqual(violations, [], label);
   }
   async function screenshot(name) {
     if (!shotRoot) return;
-    await mkdir(shotRoot,{recursive:true});
-    await page.screenshot({path:path.join(shotRoot,name+'.png'),animations:'disabled'});
+    await mkdir(shotRoot, { recursive: true });
+    await page.screenshot({ path: path.join(shotRoot, name + '.png'), animations: 'disabled' });
+  }
+  async function assertNoOverflow(label) {
+    const overflow = await page.evaluate(() => {
+      const { clientWidth, scrollWidth } = document.documentElement;
+      if (scrollWidth <= clientWidth) return null;
+      const elements = Array.from(document.querySelectorAll('body *')).flatMap(element => {
+        const { left, right, width } = element.getBoundingClientRect();
+        return width && right > clientWidth + 1 ? [[element.tagName, element.id, element.getAttribute('class'), left, right]] : [];
+      });
+      return { clientWidth, scrollWidth, elements: elements.slice(0, 20) };
+    });
+    assert.equal(overflow, null, `horizontal overflow (${label}): ${JSON.stringify(overflow)}`);
   }
 
-  await page.goto(url+'/?theme=light');
+  await page.goto(url + '/?theme=dark');
   await visible('#unlockDialog');
   assert(await page.locator('#cloudFleetShell').isHidden());
+  assert.equal(await page.locator('html').getAttribute('data-fleet-theme'), 'light', 'Light-only UI must ignore dark preference');
+  assert.equal(await page.locator('.pt-theme-control').count(), 0, 'Theme switcher must be removed');
   await audit('PIN dialog');
   await page.locator('#unlockPin').fill('6289');
   await button('Σύνδεση').press('Enter');
   await card.waitFor();
   await audit('light dashboard');
-  await screenshot('desktop-light');
 
-  const meter = page.getByRole('button',{name:'Άνοιγμα καρτέλας ΖΧΜ 218'}).locator('meter');
-  assert.equal(await meter.getAttribute('max'),'1000');
-  assert.equal(await meter.getAttribute('value'),'480');
-  const collapse = button('Σύμπτυξη μενού');
-  await collapse.press('Enter');
-  assert.equal(await page.locator('html').getAttribute('data-fleet-sidebar'),'compact');
-  await button('Ανάπτυξη μενού').press('Enter');
-  await button('Πίνακας').press('Enter');
-  await visible('table.pt-table');
-  await page.getByRole('searchbox',{name:'Αναζήτηση στον στόλο'}).fill('ΖΧΜ');
-  await page.locator('.pt-table tbody tr').first().waitFor();
-  await page.waitForFunction(()=>document.querySelectorAll('.pt-table tbody tr').length===1);
-  assert.match(await page.locator('.pt-table tbody').textContent(),/ΖΧΜ 218.*12\.480/);
-  await page.getByRole('searchbox',{name:'Αναζήτηση στον στόλο'}).fill('');
-  await button('ΖΧΜ 218').press('Enter');
+  // Verify topbar hidden, planned-service UI removed, Slate Blue palette, SVG perimeter tiles & default alphabetical order
+  assert(await page.locator('#cloudFleetShell > .topbar').isHidden(), 'Topbar must be hidden');
+  assert.equal(await page.locator('[data-open-operations="plans"]').count(), 0, 'Planned-services launcher must be removed');
+  const zxmCard = page.getByRole('button', { name: 'Άνοιγμα καρτέλας ΖΧΜ 218' });
+  await zxmCard.locator('svg.sb-perimeter rect.sb-perim-fill').waitFor({ state: 'attached' });
+  assert.equal(await zxmCard.getAttribute('data-sb-pct'), '48');
+  const firstPlates = await page.locator('#bikeList .bike-card h3').allTextContents();
+  const sortedPlates = firstPlates.slice().sort((a, b) => a.localeCompare(b, 'el', { numeric: true }));
+  assert.deepEqual(firstPlates, sortedPlates, 'Tiles must default to alphabetical sorting');
+  await screenshot('01-desktop-tiles');
+
+  // Desktop sidebar collapse + restore & sync indicator
+  await visible('#sbSyncMirror');
+  await page.locator('#sbCollapseToggle').press('Enter');
+  assert.equal(await page.locator('html').getAttribute('data-sb-collapsed'), 'true');
+  await page.locator('#sbCollapseToggle').press('Enter');
+  assert.equal(await page.locator('html').getAttribute('data-sb-collapsed'), 'false');
+
+  // List/table view & search
+  await button('Λίστα').press('Enter');
+  await visible('#sbFleetTableWrap table.sb-table');
+  await page.getByRole('searchbox', { name: 'Αναζήτηση στον στόλο' }).fill('ΖΧΜ');
+  await page.waitForFunction(() => document.querySelectorAll('#sbFleetTableBody tr[data-bike-row]').length === 1);
+  assert.match(await page.locator('#sbFleetTableBody').textContent(), /ΖΧΜ 218.*12\.480/s);
+  await page.getByRole('searchbox', { name: 'Αναζήτηση στον στόλο' }).fill('');
+  await button('Tiles').press('Enter');
+
+  // Machine Detail (Summary, Ring, 2x2 Actions, Visible Last Service & Notes, ⋮ Menu, Maintenance Tab, History)
+  await zxmCard.press('Enter');
   await visible('#detailView');
-  await button('Ιστορικό').press('Enter');
-  await visible('.pt-history-tasks');
-  await page.locator('.pt-history-tasks summary').first().press('Enter');
-  await page.locator('.pt-history-tasks li').first().waitFor({state:'visible'});
-  await visible('.pt-history-manage summary');
+  await visible('#sbDetailRing');
+  await visible('#sbDetailMenuButton');
+  assert(await page.locator('#detailArchiveButton').isHidden(), 'Delete button must move out of summary into ⋮ menu');
+  assert.equal(await page.locator('#detailStatusCard').evaluate(el => getComputedStyle(el).backgroundImage), 'none');
+  await screenshot('05-desktop-detail-summary');
+
+  // Check ⋮ menu shows Delete
+  await page.locator('#sbDetailMenuButton').press('Enter');
+  await visible('#sbDetailManageDialog[open]');
+  await visible('#sbDetailDeleteRow');
+  await page.keyboard.press('Escape');
+
+  // Check Συντήρηση tab works cleanly
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="maintenance"]').press('Enter');
+  await visible('#sbBikeMaintenance');
+  await visible('#sbMaintList');
+
+  // Check Ιστορικό tab shows visible bullets WITHOUT collapsible .pt-history-tasks
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').press('Enter');
+  await visible('#detailHistory .history-entry');
+  assert.equal(await page.locator('.pt-history-tasks').count(), 0, 'History tasks must not be collapsed behind details');
+  await page.locator('#detailHistory .service-task-list li').first().waitFor({ state: 'visible' });
+  await screenshot('07-desktop-detail-history');
   await audit('history');
-  const {lifecycleMarkup,disabledMarkup,enabledMarkup,completedMarkup,legacyMarkup,ids,invoiceSources} = await page.evaluate(()=>{
-    const escape = text=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-    const entry = {id:'preview-service',cloudRevision:4,lifecycle:'received',workshopPhase:'received',
-      sentOn:'2026-12-10',receivedOn:'2026-12-11',requestedWork:['Έλεγχος <φρένων>'],
-      confirmedWork:[
-        {id:'sample-confirmation',label:'Ρύθμιση αλυσίδας',manual:true,provenance:[{source:'manual'}]},
-        {id:'sample-invoice:line:0',label:'Ρύθμιση αλυσίδας',provenance:[{source:'invoice',invoiceId:'sample-invoice',documentId:'sample-document',lineIndex:0}]},
-        {id:'sample-invoice:line:1',label:'Ρύθμιση αλυσίδας',provenance:[{source:'invoice',invoiceId:'sample-invoice',documentId:'sample-document',lineIndex:1}]}
-      ]};
-    const inWorkshop = {...entry,lifecycle:'in_workshop',workshopPhase:'in_workshop',receivedOn:''};
-    const lifecycleMarkup = window.FleetPremiumLifecycle(entry,escape);
-    const rendered = new DOMParser().parseFromString(lifecycleMarkup,'text/html');
+
+  // Verify FleetPremiumLifecycle contract & uncollapsed bullets
+  const { lifecycleMarkup, disabledMarkup, enabledMarkup, completedMarkup, legacyMarkup, ids, invoiceSources } = await page.evaluate(() => {
+    const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+    const entry = {
+      id: 'preview-service', cloudRevision: 4, lifecycle: 'received', workshopPhase: 'received',
+      sentOn: '2026-12-10', receivedOn: '2026-12-11', requestedWork: ['Έλεγχος <φρένων>'],
+      confirmedWork: [
+        { id: 'sample-confirmation', label: 'Ρύθμιση αλυσίδας', manual: true, provenance: [{ source: 'manual' }] },
+        { id: 'sample-invoice:line:0', label: 'Ρύθμιση αλυσίδας', provenance: [{ source: 'invoice', invoiceId: 'sample-invoice', documentId: 'sample-document', lineIndex: 0 }] },
+        { id: 'sample-invoice:line:1', label: 'Ρύθμιση αλυσίδας', provenance: [{ source: 'invoice', invoiceId: 'sample-invoice', documentId: 'sample-document', lineIndex: 1 }] }
+      ]
+    };
+    const inWorkshop = { ...entry, lifecycle: 'in_workshop', workshopPhase: 'in_workshop', receivedOn: '' };
+    const lifecycleMarkup = window.FleetPremiumLifecycle(entry, escape);
+    const rendered = new DOMParser().parseFromString(lifecycleMarkup, 'text/html');
     return {
       lifecycleMarkup,
-      ids:Array.from(rendered.querySelectorAll('.pt-confirmed-work > li'),item=>JSON.parse(item.dataset.confirmedWork)),
-      invoiceSources:Array.from(rendered.querySelectorAll('[data-invoice-id]'),item=>[item.dataset.invoiceId,item.dataset.documentId,item.textContent]),
-      disabledMarkup:window.FleetPremiumLifecycle(inWorkshop,escape,{bikeId:'preview-bike',canWrite:false}),
-      enabledMarkup:window.FleetPremiumLifecycle(inWorkshop,escape,{bikeId:'preview-bike',canWrite:true}),
-      completedMarkup:window.FleetPremiumLifecycle({...entry,lifecycle:'completed',invoiceRecordedAt:'2026-12-12T09:00:00Z'},escape),
-      legacyMarkup:window.FleetPremiumLifecycle({lifecycle:null,workshopPhase:'',requestedWork:[],confirmedWork:[]},escape)
+      ids: Array.from(rendered.querySelectorAll('.pt-confirmed-work > li'), item => JSON.parse(item.dataset.confirmedWork)),
+      invoiceSources: Array.from(rendered.querySelectorAll('[data-invoice-id]'), item => [item.dataset.invoiceId, item.dataset.documentId, item.textContent]),
+      disabledMarkup: window.FleetPremiumLifecycle(inWorkshop, escape, { bikeId: 'preview-bike', canWrite: false }),
+      enabledMarkup: window.FleetPremiumLifecycle(inWorkshop, escape, { bikeId: 'preview-bike', canWrite: true }),
+      completedMarkup: window.FleetPremiumLifecycle({ ...entry, lifecycle: 'completed', invoiceRecordedAt: '2026-12-12T09:00:00Z' }, escape),
+      legacyMarkup: window.FleetPremiumLifecycle({ lifecycle: null, workshopPhase: '', requestedWork: [], confirmedWork: [] }, escape)
     };
   });
-  assert.match(lifecycleMarkup,/Παραλαβή.*11\/12\/2026/);
-  assert.match(lifecycleMarkup,/Ζητήθηκαν.*Έλεγχος &lt;φρένων&gt;.*Επιβεβαιωμένες εργασίες.*Ρύθμιση αλυσίδας/);
-  assert.deepEqual(ids,[['sample-confirmation','sample-invoice:line:0','sample-invoice:line:1']]);
-  assert.deepEqual(invoiceSources,[['sample-invoice','sample-document','Τιμολόγιο · γραμμή 1'],['sample-invoice','sample-document','Τιμολόγιο · γραμμή 2']]);
-  assert.doesNotMatch(lifecycleMarkup,/Καταχώρηση τιμολογίου/);
-  assert.doesNotMatch(disabledMarkup,/data-service-lifecycle/);
-  assert.match(enabledMarkup,/data-service-lifecycle="receive".*data-entry-id="preview-service" data-revision="4"/);
-  assert.match(completedMarkup,/Ολοκληρώθηκε.*Παραλαβή.*11\/12\/2026.*Καταχώρηση τιμολογίου.*12\/12\/2026/);
-  assert.equal(legacyMarkup,'');
-  await nav('Στόλος').press('Enter');
-  await button('Κάρτες').press('Enter');
+  assert.doesNotMatch(lifecycleMarkup, /<details class="pt-history-tasks">/);
+  assert.match(lifecycleMarkup, /Παραλαβή.*11\/12\/2026/);
+  assert.match(lifecycleMarkup, /Επιβεβαιωμένες εργασίες.*Ρύθμιση αλυσίδας.*Ζητήθηκαν.*Έλεγχος &lt;φρένων&gt;/);
+  assert.deepEqual(ids, [['sample-confirmation', 'sample-invoice:line:0', 'sample-invoice:line:1']]);
+  assert.deepEqual(invoiceSources, [['sample-invoice', 'sample-document', 'Τιμολόγιο · γραμμή 1'], ['sample-invoice', 'sample-document', 'Τιμολόγιο · γραμμή 2']]);
+  assert.doesNotMatch(lifecycleMarkup, /Καταχώρηση τιμολογίου/);
+  assert.doesNotMatch(disabledMarkup, /data-service-lifecycle/);
+  assert.match(enabledMarkup, /data-service-lifecycle="receive".*data-entry-id="preview-service" data-revision="4"/);
+  assert.match(completedMarkup, /Ολοκληρώθηκε.*Παραλαβή.*11\/12\/2026.*Καταχώρηση τιμολογίου.*12\/12\/2026/);
+  assert.equal(legacyMarkup, '');
 
-  await nav('Λήξεις').press('Enter');
-  await page.getByRole('heading',{name:'Λήξεις και συντήρηση'}).waitFor();
-  await nav('Στόλος').press('Enter');
-  await nav('Μενού').press('Enter');
-  await visible('.pt-dialog[open]');
-  await page.keyboard.press('Escape');
-  assert(!await page.locator('.pt-dialog').isVisible());
+  // Regression check: FleetOperations.open('plans') must NEVER throw null .checked error
+  await page.evaluate(async () => {
+    window.FleetOperations.open('plans');
+    await new Promise(r => setTimeout(r, 80));
+    window.FleetOperations.reset();
+  });
+  assert.deepEqual(runtimeErrors, [], 'FleetOperations planned-service open triggered runtime error');
 
-  const theme = page.getByRole('combobox',{name:'Εμφάνιση',exact:true});
-  await theme.selectOption('dark');
-  await page.waitForFunction(()=>localStorage.getItem('fleet-premium:theme')==='dark');
-  // Use a clean URL in the same browser session to test the saved preference.
-  // The original tab can still be settling Classic's back navigation.
-  const savedThemePage = await context.newPage();
-  try {
-    await savedThemePage.goto(url);
-    await savedThemePage.locator('html[data-fleet-theme="dark"]').waitFor({state:'attached'});
-  } finally { await savedThemePage.close(); }
-  assert.equal(await page.locator('html').getAttribute('data-fleet-theme'),'dark');
-  for (const width of [320,375,414,768,1440]) {
-    await page.setViewportSize({width,height:900});
-    const overflow = await page.evaluate(()=>{
-      const {clientWidth,scrollWidth} = document.documentElement;
-      if (scrollWidth <= clientWidth) return null;
-      const elements = Array.from(document.querySelectorAll('body *')).flatMap(element=>{
-        const {left,right,width} = element.getBoundingClientRect();
-        return width && right > clientWidth + 1 ? [[element.tagName,element.id,element.getAttribute('class'),left,right]] : [];
-      });
-      return {clientWidth,scrollWidth,elements:elements.slice(0,20)};
-    });
-    assert.equal(overflow,null,`horizontal overflow at ${width}: ${JSON.stringify(overflow)}`);
-    for (const control of await page.locator('.pt-nav-button').all()) {
-      const bounds = await control.boundingBox();
-      assert(bounds.height>=44 && bounds.width>=44,`touch target at ${width}`);
-    }
-    if (width === 414) {
-      await audit('dark mobile dashboard');
-      await screenshot('mobile-dark');
+  // Test Detail Mobile screenshots (390px)
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="summary"]').press('Enter');
+  await assertNoOverflow('mobile detail summary 390');
+  await screenshot('06-mobile-detail-summary');
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').press('Enter');
+  await assertNoOverflow('mobile detail history 390');
+  await screenshot('08-mobile-detail-history');
+
+  // Back Home & Responsive Width Matrix (320, 360, 390, 430, 768, 1280, 1920)
+  await page.locator('#detailBackButton').press('Enter');
+  await card.waitFor();
+  for (const width of [320, 360, 390, 430, 768, 1280, 1920]) {
+    await page.setViewportSize({ width, height: 860 });
+    await delay(60);
+    await assertNoOverflow('home ' + width);
+    if (width < 768) {
+      await visible('#sbBottomNav');
+      for (const tab of await page.locator('.sb-bottom-tab').all()) {
+        const bounds = await tab.boundingBox();
+        assert(bounds.height >= 44 && bounds.width >= 44, `bottom nav touch target at ${width}`);
+      }
+      if (width === 390) await screenshot('02-mobile-tiles-nav');
+    } else {
+      assert(await page.locator('#sbBottomNav').isHidden(), `bottom nav hidden on ${width}`);
     }
   }
-  await theme.selectOption('auto');
-  await page.emulateMedia({colorScheme:'dark'});
-  assert.equal(await page.locator('html').evaluate(node=>getComputedStyle(node).colorScheme),'dark');
-  await page.emulateMedia({colorScheme:'light'});
-  assert.equal(await page.locator('html').evaluate(node=>getComputedStyle(node).colorScheme),'light');
-  await page.setViewportSize({width:375,height:900});
-  await screenshot('mobile-auto');
 
-  await page.setViewportSize({width:1360,height:950});
-  await nav('Service').press('Enter');
-  await page.locator('#pt-preview-intake select option').first().waitFor({state:'attached'});
+  // Mobile Menu Dialog (Mockup 02) & Service Hub (Mockup 09) & Full-Screen Bike Picker (Mockup 08) at 390px
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#sbBottomNav [data-sb-route="menu"]').press('Enter');
+  await visible('#sbMenuDialog[open]');
+  await assertNoOverflow('mobile menu');
+  await screenshot('03-mobile-main-menu');
+  await page.keyboard.press('Escape');
+
+  await page.locator('#sbBottomNav [data-sb-route="kilometers"]').press('Enter');
+  await visible('#quickCheckView');
+  await page.locator('#quickBikePicker').press('Enter');
+  await visible('#bikePickerDialog[open]');
+  const pickerBox = await page.locator('#bikePickerDialog').boundingBox();
+  assert(pickerBox && pickerBox.width >= 388 && pickerBox.height >= 830, `bikePickerDialog must fill mobile screen: ${JSON.stringify(pickerBox)}`);
+  const lastPickerOpt = page.locator('#bikePickerList .picker-bike-option').last();
+  await lastPickerOpt.scrollIntoViewIfNeeded();
+  assert(await lastPickerOpt.isVisible(), 'Last bike option in mobile picker must scroll cleanly into view');
+  await screenshot('04-mobile-bike-picker');
+  await page.locator('#bikePickerList .picker-bike-option').first().click();
+  await visible('#quickCurrentKm');
+  await page.locator('#quickCheckBackButton').press('Enter');
+
+  // Test Service Hub 3 cards directly when opening #sbServiceHub cleanly
+  await page.evaluate(() => {
+    document.querySelectorAll('#app > .view').forEach(v => v.classList.add('is-hidden'));
+    document.getElementById('sbServiceHub').classList.remove('is-hidden');
+  });
+  await visible('#sbServiceHub');
+  assert.equal(await page.locator('#sbServiceHub .sb-hub-card').count(), 3);
+  await screenshot('09-mobile-service-hub');
+  await page.locator('#sbBottomNav [data-sb-route="fleet"]').click();
+  await card.waitFor();
+
+  // Desktop Preview Lifecycle / QR tests
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await sidebarNav('Service').press('Enter');
+  await page.locator('#pt-preview-intake select option').first().waitFor({ state: 'attached' });
   await page.getByLabel('Ζητούμενες εργασίες').fill('Έλεγχος φρένων\nΡύθμιση αλυσίδας\nΈλεγχος φρένων');
   await page.locator('#pt-preview-intake button').press('Enter');
   await button('Παραλαβή μηχανής').waitFor();
-  assert.equal(await page.locator('[data-preview-tasks] li').count(),2);
+  assert.equal(await page.locator('[data-preview-tasks] li').count(), 2);
   await page.getByLabel('Επιβεβαιωμένες εργασίες').fill('Ρύθμιση αλυσίδας');
   await button('Παραλαβή μηχανής').press('Enter');
-  await page.getByText('Παραλήφθηκε',{exact:true}).waitFor();
+  await page.getByText('Παραλήφθηκε', { exact: true }).waitFor();
   assert(await page.locator('[data-preview-cost]').isHidden());
   await button('Σάρωση QR').press('Enter');
   await page.getByText(/Στην ουρά · καταχωρήθηκε/).waitFor();
@@ -178,43 +253,42 @@ try {
   await page.getByText(/Ολοκληρώθηκε · αποθηκεύτηκε/).waitFor();
   await page.getByLabel('Χειροκίνητη διόρθωση εργασιών').fill('Ρύθμιση αλυσίδας — ελέγχθηκε χειροκίνητα');
   await button('Αποθήκευση διόρθωσης').press('Enter');
-  const manual = page.getByText('Ρύθμιση αλυσίδας — ελέγχθηκε χειροκίνητα',{exact:true});
+  const manual = page.getByText('Ρύθμιση αλυσίδας — ελέγχθηκε χειροκίνητα', { exact: true });
   await manual.waitFor();
   await button('Σάρωση QR').press('Enter');
   await page.getByText(/Ήδη καταχωρημένο · μία εγγραφή/).waitFor();
   assert(await manual.isVisible());
-  assert.match(await page.locator('[data-preview-cost]').textContent(),/124,00/);
+  assert.match(await page.locator('[data-preview-cost]').textContent(), /124,00/);
   await audit('preview lifecycle');
-  await screenshot('service-desktop');
+  await screenshot('10-service-desktop-lifecycle');
   await page.getByLabel('Συνθετικό QR τιμολογίου').selectOption('unreadable');
   await button('Σάρωση QR').press('Enter');
-  await page.getByText('Δεν αναγνωρίστηκε η μορφή της σελίδας του εκδότη.',{exact:true}).waitFor();
+  await page.getByText('Δεν αναγνωρίστηκε η μορφή της σελίδας του εκδότη.', { exact: true }).waitFor();
+
   if (process.env.FLEET_PREVIEW_LIFECYCLE === '1') {
-    await nav('Στόλος').press('Enter');
-    await page.locator('#bikeList .bike-card').filter({hasText:'ΜΚΡ 415'}).first().press('Enter');
-    await button('Ιστορικό').press('Enter');
-    const today = new Date().toISOString().slice(0,10);
+    await sidebarNav('Μηχανάκια').press('Enter');
+    await page.locator('#bikeList .bike-card').filter({ hasText: 'ΜΚΡ 415' }).first().press('Enter');
+    await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').press('Enter');
+    const today = new Date().toISOString().slice(0, 10);
     const send = page.locator('[data-service-lifecycle="send"]');
-    await send.locator('..').locator('summary').click();
     await send.locator('[name="date"]').fill(today);
     await send.locator('[name="km"]').fill('8900');
     const saved = await Promise.all([
-      page.waitForResponse(response=>response.url().endsWith('/api/admin/service-lifecycle')),
+      page.waitForResponse(response => response.url().endsWith('/api/admin/service-lifecycle')),
       button('Καταχώρηση αποστολής').click()
     ]);
-    assert.equal(saved[0].status(),200);
+    assert.equal(saved[0].status(), 200);
     const receive = page.locator('[data-service-lifecycle="receive"]');
-    await receive.locator('..').locator('summary').click();
     await receive.locator('[name="date"]').fill(today);
     await button('Καταχώρηση παραλαβής').click();
-    await page.getByText('Παραλήφθηκε · αναμονή τιμολογίου',{exact:true}).waitFor();
+    await page.getByText('Παραλήφθηκε · αναμονή τιμολογίου', { exact: true }).waitFor();
   }
-  assert.deepEqual(runtimeErrors,[]);
-  console.log('PASS Premium Teal: PIN, five responsive widths, keyboard/menu, table search, theme preferences, Workerd QR lifecycle, duplicate cost and manual corrections.');
+  assert.deepEqual(runtimeErrors, []);
+  console.log('PASS Slate Blue Minimal: PIN, 7 responsive widths (320-1920), light-only, perimeter SVGs, full-screen picker, circular ring, visible bullets, 3-card Service hub, null .checked guard, Workerd QR lifecycle and manual corrections.');
 } finally {
   await browser?.close();
-  if (server.exitCode===null) {
+  if (server.exitCode === null) {
     server.kill('SIGTERM');
-    await once(server,'exit');
+    await once(server, 'exit');
   }
 }
