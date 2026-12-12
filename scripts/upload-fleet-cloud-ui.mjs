@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = 'ee531755-757f-4d81-848a-06d23781c8b0';
+const previous = '697fecf8-f46d-42a6-9324-10ad43f240cc';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -38,6 +38,8 @@ assert.ok(bindings.get('FLEET_INVOICE_READER')?.type === 'service' && bindings.g
 for (const name of ['FLEET_WORKSPACE_AUTHORITY', 'FLEET_WORKSPACE_SCHEMA', 'FLEET_WEB_READ_ENABLED', 'FLEET_INVOICE_PROCESSING']) {
   assert.ok(bindings.get(name)?.type === 'plain_text' && bindings.get(name).text === '1', `Production ${name} is inactive`);
 }
+const lifecycle = bindings.get('FLEET_SERVICE_LIFECYCLE');
+assert.ok(!lifecycle || lifecycle.type === 'plain_text' && lifecycle.text === '0', 'Service lifecycle writes must be closed before rollout');
 const service = bindings.get('FLEET_INVOICE_READER');
 const example = JSON.parse(readFileSync('cloudflare-worker/wrangler.hybrid-transfer.example.jsonc', 'utf8'));
 const config = {
@@ -51,6 +53,7 @@ const config = {
   assets: { ...example.assets, directory: './fleet-cloud-ui' },
   vars: {
     FLEET_CLASSIC_UI: '1',
+    FLEET_SERVICE_LIFECYCLE: '0',
     FLEET_WORKSPACE_MAINTENANCE: '1',
     FLEET_WORKSPACE_DOCUMENTS: '1'
   },
@@ -63,5 +66,5 @@ writeFileSync('.build/fleet-cloud-ui-upload.json', JSON.stringify(config));
 const wrangler = ['--no-install', 'wrangler', 'versions', 'upload', '--config', configPath, '--keep-vars'];
 execFileSync('npx', [...wrangler, '--dry-run'], { cwd: 'cloudflare-worker', stdio: 'inherit' });
 assert.equal(execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }).split('\t')[0], tested);
-execFileSync('npx', [...wrangler, '--strict', '--tag', 'fleet-ui-' + tested, '--message', '#128 original Fleet UI'],
+execFileSync('npx', [...wrangler, '--strict', '--tag', 'fleet-ui-' + tested, '--message', 'Fleet Next Premium Teal with lifecycle writes closed'],
   { cwd: 'cloudflare-worker', stdio: 'inherit' });
