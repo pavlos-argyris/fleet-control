@@ -19,7 +19,7 @@
 | Χιλιόμετρα | [mileage](cloudflare-worker/hybrid-fleet/mileage/AGENTS.md) | Ενδείξεις χιλιομέτρων και μετρικές από το ιστορικό |
 | Service | [maintenance](cloudflare-worker/hybrid-fleet/maintenance/AGENTS.md) | Σημειώσεις, ραντεβού, [ροή και προβολή service](docs/FLEET_MODULE_CONTRACTS_GR.md#ροή-service-150), εργασίες και στόχοι |
 | Τιμολόγια | [invoices](cloudflare-worker/hybrid-fleet/invoices/AGENTS.md) | QRs, PDF, ουρά, επανάληψη, αντιστοίχιση, φορολογική ταυτότητα και συμφιλίωση |
-| Έγγραφα | [documents](cloudflare-worker/hybrid-fleet/documents/AGENTS.md) | Συσχετίσεις, επαλήθευση και μεταφορά ιδιωτικών αρχείων |
+| Έγγραφα | [documents](cloudflare-worker/hybrid-fleet/documents/AGENTS.md) | Συσχετίσεις, ψηφιακός φάκελος (#151), επαλήθευση SHA-256 και μεταφορά ιδιωτικών αρχείων |
 | Πρόσβαση | [auth](cloudflare-worker/hybrid-fleet/auth/AGENTS.md) | PIN, browser sessions, CSRF και credential συσκευής |
 | Συγχρονισμός | [sync](cloudflare-worker/hybrid-fleet/sync/AGENTS.md) | Baseline, source deltas, cloud ledger, ownership και handoff |
 | Βάση και κοινά primitives | [database](cloudflare-worker/hybrid-fleet/database/AGENTS.md), [shared](cloudflare-worker/hybrid-fleet/shared/AGENTS.md) | Συναλλαγές Fleet Workspace, IDs, HTTP, checksum και feature flags |
