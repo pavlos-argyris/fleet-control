@@ -12,6 +12,7 @@ const { build } = require('esbuild');
 const { PDFDocument } = require('pdf-lib');
 const origin = 'https://fleet-premium.fixture.invalid';
 const port = Number(process.env.FLEET_PREVIEW_PORT || 3000);
+const lifecyclePreview = process.env.FLEET_PREVIEW_LIFECYCLE === '1';
 const browserOrigins = new Set([process.env.FLEET_PREVIEW_ORIGIN].filter(Boolean));
 const assetRoot = path.resolve('.build/fleet-cloud-ui');
 const previewPin = '6289';
@@ -67,6 +68,7 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
     FLEET_REHEARSAL_ENABLED:'1',FLEET_WEB_READ_ENABLED:'1',FLEET_CLASSIC_UI:'1',
     FLEET_WORKSPACE_SCHEMA:'1',FLEET_WORKSPACE_AUTHORITY:'1',FLEET_WORKSPACE_DOCUMENTS:'1',
     FLEET_WORKSPACE_MAINTENANCE:'1',FLEET_INITIAL_TRANSFER_MEDIA_BYTES:'64000000',
+    FLEET_SERVICE_LIFECYCLE:lifecyclePreview?'1':'0',
     FLEET_INVOICE_PROCESSING:'1',FLEET_INVOICE_HOSTS:'invoice.fixture.invalid',
     FLEET_RECOVERY_CREDENTIAL_SHA256:createHash('sha256').update(recovery).digest('hex'),
     FLEET_PIN_PEPPER:'premium-preview-fixture-pepper-'.repeat(3)
@@ -122,6 +124,12 @@ try {
       oilChanged:true,tasks:['Αλλαγή λαδιών','Έλεγχος φρένων'],workshop:'Συνθετικό συνεργείο',cost:'38.50'}];
     await checked(await setup('/fleet-ui/api/sync/bike',{bike:{id,name,lastServiceKm,intervalKm:1000,history}},auth));
     await checked(await setup('/fleet-ui/api/sync/bike',{mileage:{id:randomUUID(),bikeId:id,km,date:checkDate}},auth));
+    if (lifecyclePreview && name === 'ΜΚΡ 415') {
+      await checked(await setup('/fleet-ui/api/admin/service-lifecycle',{
+        operationId:randomUUID(),action:'plan',bikeId:id,entryId:randomUUID(),revision:0,
+        data:{date:checkDate,requestedWork:['Έλεγχος φρένων']}
+      },auth));
+    }
   }
 
   let processing = false;

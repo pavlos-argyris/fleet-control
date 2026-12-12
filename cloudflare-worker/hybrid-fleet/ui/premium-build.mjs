@@ -23,14 +23,17 @@ export function premiumApp(app) {
   app = replaceOnce(app, '            const ocr = file.ocr && file.ocr.workPerformed ? \' · \' + escapeHtml(String(file.ocr.workPerformed).slice(0, 160)) : \'\';\n', '');
   app = replaceOnce(app, " + safeName + ocr + '</button>'", " + safeName + '</button>'");
   app = replaceOnce(app, '            appointmentId:String(entry.appointmentId', [
-    '            ...(cloudSession && entry.lifecycle ? { lifecycle: typeof entry.lifecycle === "object" ? entry.lifecycle : {',
-    '              workshopPhase: entry.workshopPhase || entry.lifecycle, requestedWork: entry.requestedWork, confirmedWork: entry.confirmedWork,',
-    '              receivedOn: entry.receivedOn, invoiceRecordedAt: entry.invoiceRecordedAt',
-    '            } } : {}),',
+    '            ...(cloudSession && Object.hasOwn(entry, "lifecycle") ? {',
+    '              lifecycle: entry.lifecycle, workshopPhase: entry.workshopPhase, sentOn: entry.sentOn,',
+    '              receivedOn: entry.receivedOn, invoiceRecordedAt: entry.invoiceRecordedAt,',
+    '              requestedWork: entry.requestedWork, confirmedWork: entry.confirmedWork',
+    '            } : {}),',
     '            appointmentId:String(entry.appointmentId'
   ].join('\n'));
   app = replaceOnce(app, '      const taskList = tasks.length',
-    '      const lifecycleMarkup = window.FleetPremiumLifecycle?.(entry,escapeHtml) || "";\n' +
+    '      const lifecycleMarkup = isService ? window.FleetPremiumLifecycle?.(entry, escapeHtml, {\n' +
+    '        bikeId: bike.id, canWrite: !shiftManaged && canWriteServiceLifecycle(bike.id)\n' +
+    '      }) : "";\n' +
     '      const taskList = lifecycleMarkup || (tasks.length');
   app = replaceOnce(app, '        : "";\n      const oilBadge = isService',
     '        : "");\n      const oilBadge = isService');
@@ -40,6 +43,27 @@ export function premiumApp(app) {
     '    if (window.FleetPremiumHistory) window.FleetPremiumHistory(elements.detailHistory, historyMarkup);',
     '    else elements.detailHistory.innerHTML = historyMarkup;',
     '    refreshWigglyProgressRings(elements.detailHistory);'
+  ].join('\n'));
+  app = replaceOnce(app, '  window.FleetFollowupAdapter={', [
+    '  function canWriteServiceLifecycle(id) {',
+    '    const history = bikeViews.get(bikeViewKey(id, "history")) || bikeViews.get(bikeViewKey(id, "history-preview"));',
+    '    return Boolean(cloudSession && canManageHistory() && history?.canWriteServiceLifecycle === true);',
+    '  }',
+    '  window.FleetPremiumWriteLifecycle = async command => {',
+    '    const {bikeId, entryId} = command, token = webToken;',
+    '    if (activeBikeId !== bikeId || !canWriteServiceLifecycle(bikeId) || dirtyBikeIds.has(bikeId)) {',
+    '      throw new Error("Η αλλαγή service δεν είναι διαθέσιμη. Ενημέρωσε πρώτα το ιστορικό.");',
+    '    }',
+    '    const result = await window.FleetFollowupAdapter.api("/api/admin/service-lifecycle", {method:"POST", body:command});',
+    '    if (token !== webToken) return;',
+    '    if (!Number.isSafeInteger(result.version) || result.entry?.id !== entryId) {',
+    '      throw new Error("Ο Server δεν επέστρεψε επιβεβαίωση της αλλαγής service.");',
+    '    }',
+    '    minimumFleetRevision = Math.max(minimumFleetRevision, result.version);',
+    '    await syncNow();',
+    '    if (token === webToken) showToast("Η αλλαγή service καταχωρήθηκε.");',
+    '  };',
+    '  window.FleetFollowupAdapter={'
   ].join('\n'));
   for (const [from,to] of [
     ['current.qrProcessingStage || "Σε επεξεργασία από τον Server"','current.qrProcessingStage || "Στην ουρά του Fleet"'],

@@ -79,13 +79,37 @@ try {
   await page.locator('.pt-history-tasks li').first().waitFor({state:'visible'});
   await visible('.pt-history-manage summary');
   await audit('history');
-  const lifecycleMarkup = await page.evaluate(()=>window.FleetPremiumLifecycle({lifecycle:{
-    workshopPhase:'received',receivedOn:'2026-12-11',requestedWork:[{id:'sample-request',text:'Έλεγχος <φρένων>'}],
-    confirmedWork:[{id:'sample-confirmation',text:'Ρύθμιση αλυσίδας'}]
-  }},text=>text.replaceAll('<','&lt;').replaceAll('>','&gt;')));
+  const {lifecycleMarkup,disabledMarkup,enabledMarkup,completedMarkup,legacyMarkup,ids,invoiceSources} = await page.evaluate(()=>{
+    const escape = text=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+    const entry = {id:'preview-service',cloudRevision:4,lifecycle:'received',workshopPhase:'received',
+      sentOn:'2026-12-10',receivedOn:'2026-12-11',requestedWork:['Έλεγχος <φρένων>'],
+      confirmedWork:[
+        {id:'sample-confirmation',label:'Ρύθμιση αλυσίδας',manual:true,provenance:[{source:'manual'}]},
+        {id:'sample-invoice:line:0',label:'Ρύθμιση αλυσίδας',provenance:[{source:'invoice',invoiceId:'sample-invoice',documentId:'sample-document',lineIndex:0}]},
+        {id:'sample-invoice:line:1',label:'Ρύθμιση αλυσίδας',provenance:[{source:'invoice',invoiceId:'sample-invoice',documentId:'sample-document',lineIndex:1}]}
+      ]};
+    const inWorkshop = {...entry,lifecycle:'in_workshop',workshopPhase:'in_workshop',receivedOn:''};
+    const lifecycleMarkup = window.FleetPremiumLifecycle(entry,escape);
+    const rendered = new DOMParser().parseFromString(lifecycleMarkup,'text/html');
+    return {
+      lifecycleMarkup,
+      ids:Array.from(rendered.querySelectorAll('.pt-confirmed-work > li'),item=>JSON.parse(item.dataset.confirmedWork)),
+      invoiceSources:Array.from(rendered.querySelectorAll('[data-invoice-id]'),item=>[item.dataset.invoiceId,item.dataset.documentId,item.textContent]),
+      disabledMarkup:window.FleetPremiumLifecycle(inWorkshop,escape,{bikeId:'preview-bike',canWrite:false}),
+      enabledMarkup:window.FleetPremiumLifecycle(inWorkshop,escape,{bikeId:'preview-bike',canWrite:true}),
+      completedMarkup:window.FleetPremiumLifecycle({...entry,lifecycle:'completed',invoiceRecordedAt:'2026-12-12T09:00:00Z'},escape),
+      legacyMarkup:window.FleetPremiumLifecycle({lifecycle:null,workshopPhase:'',requestedWork:[],confirmedWork:[]},escape)
+    };
+  });
   assert.match(lifecycleMarkup,/Παραλαβή.*11\/12\/2026/);
   assert.match(lifecycleMarkup,/Ζητήθηκαν.*Έλεγχος &lt;φρένων&gt;.*Επιβεβαιωμένες εργασίες.*Ρύθμιση αλυσίδας/);
+  assert.deepEqual(ids,[['sample-confirmation','sample-invoice:line:0','sample-invoice:line:1']]);
+  assert.deepEqual(invoiceSources,[['sample-invoice','sample-document','Τιμολόγιο · γραμμή 1'],['sample-invoice','sample-document','Τιμολόγιο · γραμμή 2']]);
   assert.doesNotMatch(lifecycleMarkup,/Καταχώρηση τιμολογίου/);
+  assert.doesNotMatch(disabledMarkup,/data-service-lifecycle/);
+  assert.match(enabledMarkup,/data-service-lifecycle="receive".*data-entry-id="preview-service" data-revision="4"/);
+  assert.match(completedMarkup,/Ολοκληρώθηκε.*Παραλαβή.*11\/12\/2026.*Καταχώρηση τιμολογίου.*12\/12\/2026/);
+  assert.equal(legacyMarkup,'');
   await nav('Στόλος').press('Enter');
   await button('Κάρτες').press('Enter');
 
@@ -155,6 +179,26 @@ try {
   await page.getByLabel('Συνθετικό QR τιμολογίου').selectOption('unreadable');
   await button('Σάρωση QR').press('Enter');
   await page.getByText('Δεν αναγνωρίστηκε η μορφή της σελίδας του εκδότη.',{exact:true}).waitFor();
+  if (process.env.FLEET_PREVIEW_LIFECYCLE === '1') {
+    await nav('Στόλος').press('Enter');
+    await page.locator('#bikeList .bike-card').filter({hasText:'ΜΚΡ 415'}).first().press('Enter');
+    await button('Ιστορικό').press('Enter');
+    const today = new Date().toISOString().slice(0,10);
+    const send = page.locator('[data-service-lifecycle="send"]');
+    await send.locator('..').locator('summary').click();
+    await send.locator('[name="date"]').fill(today);
+    await send.locator('[name="km"]').fill('8900');
+    const saved = await Promise.all([
+      page.waitForResponse(response=>response.url().endsWith('/api/admin/service-lifecycle')),
+      button('Καταχώρηση αποστολής').click()
+    ]);
+    assert.equal(saved[0].status(),200);
+    const receive = page.locator('[data-service-lifecycle="receive"]');
+    await receive.locator('..').locator('summary').click();
+    await receive.locator('[name="date"]').fill(today);
+    await button('Καταχώρηση παραλαβής').click();
+    await page.getByText('Παραλήφθηκε · αναμονή τιμολογίου',{exact:true}).waitFor();
+  }
   assert.deepEqual(runtimeErrors,[]);
   console.log('PASS Premium Teal: PIN, five responsive widths, keyboard/menu, table search, theme preferences, Workerd QR lifecycle, duplicate cost and manual corrections.');
 } finally {

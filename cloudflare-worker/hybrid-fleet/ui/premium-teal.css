@@ -166,6 +166,10 @@
 [data-fleet-ui="premium"] :is(.danger-button,.history-entry-actions button.danger,.document-delete-button) { background:var(--pt-danger-bg); color:var(--pt-danger); border-color:var(--pt-line); }
 .pt-history-tasks { padding:0 10px; margin:8px 0; border:1px solid var(--pt-line); border-radius:10px; background:var(--pt-inset); }
 .pt-history-tasks summary { cursor:pointer; min-height:44px; padding:11px 0; font-weight:680; font-size:.84rem; color:var(--pt-text); }
+.pt-lifecycle-form { display:grid; justify-items:start; gap:8px; padding:8px 0; }
+.pt-lifecycle-form label { display:grid; gap:4px; max-width:100%; }
+.pt-lifecycle-form input { min-height:44px; max-width:100%; }
+.pt-work-evidence summary { min-height:44px; color:var(--pt-text); }
 .pt-history-manage summary { cursor:pointer; list-style:none; }
 .pt-history-manage summary::after { content:'⋯'; margin-inline-start:6px; }
 .pt-history-manage[open] { display:grid; gap:4px; }

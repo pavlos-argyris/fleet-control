@@ -339,28 +339,92 @@
   }
   new MutationObserver(enhanceHistory).observe(history,{childList:true,subtree:true});
 
-  // #150 adds these fields after its compatibility gate. Older records keep
-  // the Classic history and never imply a workshop or invoice state.
-  window.FleetPremiumLifecycle = (entry,escape) => {
-    const lifecycle = entry.lifecycle;
-    if (!lifecycle || typeof lifecycle !== 'object') return '';
-    const phases = {planned:'Προγραμματίστηκε',in_workshop:'Στο συνεργείο',received:'Παραλήφθηκε',completed:'Ολοκληρώθηκε'};
-    const phase = Object.hasOwn(phases,lifecycle.workshopPhase) ? phases[lifecycle.workshopPhase] : '';
+  const lifecycleCommands = new WeakMap();
+  history.addEventListener('submit', async event => {
+    const form = event.target.closest('form[data-service-lifecycle]');
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    const values = new FormData(form);
+    const {bikeId,entryId,revision,serviceLifecycle:action} = form.dataset;
+    const data = {date:values.get('date')};
+    if (action === 'send') data.km = Number(values.get('km'));
+    const signature = JSON.stringify(data);
+    const previous = lifecycleCommands.get(form);
+    const operationId = previous?.signature === signature ? previous.operationId : crypto.randomUUID();
+    lifecycleCommands.set(form,{signature,operationId});
+    button.disabled = true;
+    try {
+      await window.FleetPremiumWriteLifecycle({bikeId,entryId,revision:Number(revision),operationId,action,data});
+    } catch (error) {
+      window.FleetFollowupAdapter.toast(error.message || 'Η αλλαγή service δεν αποθηκεύτηκε.');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  function confirmedWorkMarkup(rows,escape) {
+    const groups = new Map();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (typeof row?.label !== 'string' || !row.label.trim()) continue;
+      const key = row.label.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('el');
+      if (!groups.has(key)) groups.set(key,{label:row.label,ids:new Set(),sources:new Map()});
+      const {ids,sources} = groups.get(key);
+      if (row.id) ids.add(row.id);
+      const provenance = Array.isArray(row.provenance) ? row.provenance : [];
+      for (const source of provenance) {
+        if (source?.source === 'invoice' && source.invoiceId && source.documentId) {
+          const identity = JSON.stringify([source.invoiceId,source.documentId,source.lineIndex]);
+          sources.set(identity,source);
+        }
+      }
+      if (row.manual === true || provenance.some(source=>source?.source === 'manual')) sources.set('manual',null);
+    }
+    if (!groups.size) return '';
+    const bullets = Array.from(groups.values(),({label,ids,sources})=>{
+      const evidence = Array.from(sources.values(),source=>{
+        if (!source) return '<li>Χειροκίνητη καταχώρηση</li>';
+        const line = Number.isSafeInteger(source.lineIndex) && source.lineIndex >= 0 ? ' · γραμμή '+(source.lineIndex+1) : '';
+        const quantity = source.quantity ? ' · ποσότητα '+escape(String(source.quantity)) : '';
+        return '<li data-invoice-id="'+escape(source.invoiceId)+'" data-document-id="'+escape(source.documentId)+
+          '">Τιμολόγιο'+line+quantity+'</li>';
+      }).join('');
+      return '<li data-confirmed-work="'+escape(JSON.stringify([...ids]))+'">'+escape(label)+
+        (evidence ? '<details class="pt-work-evidence"><summary>Πηγές</summary><ul>'+evidence+'</ul></details>' : '')+'</li>';
+    }).join('');
+    return '<p><strong>Επιβεβαιωμένες εργασίες</strong></p><ul class="pt-confirmed-work">'+bullets+'</ul>';
+  }
+
+  window.FleetPremiumLifecycle = (entry,escape,{bikeId,canWrite} = {}) => {
+    if (!Object.hasOwn(entry,'lifecycle')) return '';
+    const phases = {planned:'Προγραμματίστηκε',in_workshop:'Στο συνεργείο',
+      received:'Παραλήφθηκε · αναμονή τιμολογίου',completed:'Ολοκληρώθηκε'};
+    const phase = Object.hasOwn(phases,entry.lifecycle) ? phases[entry.lifecycle] : '';
     const work = (label,rows) => {
       if (!Array.isArray(rows)) return '';
-      const lines = rows.map(row=>typeof row==='string'?row:row?.text).filter(text=>typeof text==='string' && text.trim());
-      if (!lines.length) return '';
-      return '<p><strong>'+label+'</strong></p><ul>'+lines.map(line=>'<li>'+escape(line)+'</li>').join('')+'</ul>';
+      const items = rows.filter(row=>typeof row==='string' && row.trim()).map(row=>'<li>'+escape(row)+'</li>').join('');
+      return items ? '<p><strong>'+label+'</strong></p><ul>'+items+'</ul>' : '';
     };
     const recordedDate = (label,value) => {
       if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(value)) return '';
       const [year,month,day] = value.slice(0,10).split('-');
       return '<p>'+label+' <time datetime="'+escape(value.slice(0,10))+'">'+day+'/'+month+'/'+year+'</time></p>';
     };
-    return '<details class="pt-history-tasks"><summary>Εργασίες service</summary>'+
-      (phase?'<p>'+phase+'</p>':'')+
-      recordedDate('Παραλαβή',lifecycle.receivedOn)+recordedDate('Καταχώρηση τιμολογίου',lifecycle.invoiceRecordedAt)+
-      work('Ζητήθηκαν',lifecycle.requestedWork)+work('Επιβεβαιωμένες εργασίες',lifecycle.confirmedWork)+'</details>';
+    const send = entry.workshopPhase === 'planned';
+    const receive = entry.workshopPhase === 'in_workshop';
+    const control = canWrite === true && bikeId && entry.id && Number.isSafeInteger(entry.cloudRevision) && (send || receive)
+      ? '<form class="pt-lifecycle-form" data-service-lifecycle="'+(send?'send':'receive')+'" data-bike-id="'+escape(bikeId)+
+        '" data-entry-id="'+escape(entry.id)+'" data-revision="'+entry.cloudRevision+'">'+
+        '<label>Ημερομηνία '+(send?'αποστολής':'παραλαβής')+' <input name="date" type="date" required></label>'+
+        (send ? '<label>Χιλιόμετρα <input name="km" type="number" min="0" max="2000000000" required></label>' : '')+
+        '<button type="submit" class="pt-secondary">'+(send?'Καταχώρηση αποστολής':'Καταχώρηση παραλαβής')+'</button></form>' : '';
+    const details = recordedDate('Αποστολή στο συνεργείο',entry.sentOn)+recordedDate('Παραλαβή',entry.receivedOn)+
+      recordedDate('Καταχώρηση τιμολογίου',entry.invoiceRecordedAt)+work('Ζητήθηκαν',entry.requestedWork)+
+      confirmedWorkMarkup(entry.confirmedWork,escape)+control;
+    if (!phase && !details) return '';
+    return '<div class="pt-lifecycle">'+(phase ? '<p><strong>'+phase+'</strong></p>' : '')+
+      (details ? '<details class="pt-history-tasks"><summary>Εργασίες service</summary>'+details+'</details>' : '')+'</div>';
   };
 
   window.FleetPremiumQueue = Object.freeze({
