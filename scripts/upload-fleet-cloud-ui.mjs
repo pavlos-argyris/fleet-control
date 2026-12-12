@@ -8,7 +8,7 @@ import { extname, posix, sep } from 'node:path';
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
 const previous = 'a601cafd-b1c4-488f-83a0-2eeb9bbce835';
-const latestUploaded = 'e19971b6-51cd-488f-96aa-3eca828e5daf';
+const latestUploaded = 'e19971b6-51cd-4d9f-96aa-3eca828e5daf';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
