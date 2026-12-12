@@ -76,6 +76,8 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
         const result=lifecycleReport('Εργασία 1','12',{plate:'ΖΧΖ 555',km:'9130'});
         return Response.json({...result,pdfBase64,documentOrigin:'provider-pdf'});
       }
+      if (qrUrl.endsWith('/explicit-overrides-legacy')) return Response.json(lifecycleReport('Εργασία 1','13',
+        {plate:'ΖΧΖ 555',km:'9130'}));
       if (sourceSha256===digest(lifecyclePdf)) {
         const result=lifecycleReport('Εργασία αλλαγής λαδιών','01');
         result.rawText=result.rawText.replace('Εργασία 3 1,00','Επισκευή φρένου 2,00')
@@ -667,6 +669,25 @@ try {
   assert.ok(repaired.history.some(attempt=>attempt.reason==='invoice_pdf_needs_ocr_or_review'));
   const settled=await reply(await get('admin/service-documents?paged=1'),200);
   assert.ok(!settled.documents.some(row=>row.jobId===unreadJob.jobId));
+
+  const legacyQr='https://invoice.fixture.invalid/explicit-overrides-legacy',legacyId=randomUUID();
+  const legacyInput={operationId:legacyId,sourceId:legacyId,source:'legacy-operation',explicitId:'',
+    machineId:bikeId,serviceId:initialId,qrValue:legacyQr,sourceKey:'',sourceSha256:''};
+  await db.prepare(`INSERT INTO fleet_invoice_jobs(operation_id,fingerprint,machine_id,service_id,qr_hash,input,status,reason,available_at,initial_import)
+    VALUES(?,?,?,?,?,?,'review','original_target_conflict',?,1)`).bind(legacyId,digest(legacyId),bikeId,initialId,
+    digest(legacyQr),JSON.stringify(legacyInput),Date.now()).run();
+  const chosen={...scan,value:legacyQr,targetedOperationId:randomUUID()};
+  const choices=await Promise.all([post('service-documents/import-targeted-qr',chosen),post('service-documents/import-targeted-qr',chosen)]);
+  for (const response of choices) assert.equal((await reply(response,200)).jobId,legacyId);
+  assert.deepEqual(JSON.parse(await db.prepare('SELECT input FROM fleet_invoice_jobs WHERE operation_id=?')
+    .bind(legacyId).first('input')).priorInput,legacyInput);
+  await run();
+  const chosenInvoice=await reply(await get('service-documents/jobs/'+legacyId),200);
+  assert.equal(chosenInvoice.status,'completed');
+  assert.ok(chosenInvoice.attachment.key.includes('/'+serviceId+'/'));
+  const savedBeforeLegacy=await reply(await post(restartPath,{bikeId,entryId:serviceId,jobId:legacyId,qrUrl:scan.value}),200);
+  assert.equal(savedBeforeLegacy.invoiceId,complete.invoiceId);
+  await reply(await post('service-documents/import-targeted-qr',{...chosen,entryId:initialId,targetedOperationId:randomUUID()}),409);
 
   const fiscalRow=await db.prepare(`SELECT machine_id,service_id,record_id,revision,data FROM fleet_records
     WHERE kind='invoice' AND machine_id=? AND service_id=? AND record_id=?`)

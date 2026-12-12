@@ -25,7 +25,7 @@ const reasons = {
   invoice_document_not_durable:'Το PDF δεν βρέθηκε ή η ακεραιότητά του δεν επιβεβαιώθηκε.',
   invoice_target_changed_or_duplicate:'Το service ή η εγγραφή του τιμολογίου άλλαξε κατά την ανάγνωση ή βρέθηκε διπλότυπο.',
   original_service_not_verified:'Το αρχικό service δεν βρέθηκε ή δεν έχει επαληθευτεί.',
-  original_target_conflict:'Οι αρχικές εγγραφές δείχνουν διαφορετικά service.',
+  original_target_conflict:'Η παλιά εργασία και το ιστορικό διαφωνούν για το QR ή το service.',
   original_attachment_target_conflict:'Το αρχικό αρχείο συνδέεται με άλλο service.',
   original_attachment_unverified:'Το αποθηκευμένο αρχείο δεν έχει επαληθευτεί.',
   original_document_missing:'Δεν υπάρχει διαθέσιμο πρωτότυπο PDF ή QR για ανάγνωση.',

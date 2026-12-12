@@ -72,6 +72,12 @@ const importAuthority=(credential,epoch,now)=>credential
   ?[credential.id,credential.hash,now,epoch]:[epoch];
 const queuedQr="qr_hash=? AND status IN ('queued','running','completed','already_confirmed')";
 const reservedWebQr="qr_hash=? AND status IN ('queued','running','completed','already_confirmed','review')";
+const claimableQr=`status IN ('queued','running','review') AND COALESCE(json_extract(input,'$.explicitId'),'')=''
+  AND ((machine_id='' AND service_id='') OR (status='review'
+    AND reason IN ('original_target_conflict','original_match_needs_review','invoice_matching_ambiguous')
+    AND json_extract(input,'$.source')='legacy-operation' AND COALESCE(json_extract(input,'$.sourceKey'),'')=''))`;
+const noOtherSavedTarget=`NOT EXISTS(SELECT 1 FROM fleet_baseline_rows h WHERE h.kind='history'
+  AND (h.machine_id<>? OR h.record_id<>?) AND json_extract(h.details,'$.invoiceQr')=?)`;
 const ACTIVE_TARGET = `EXISTS (SELECT 1 FROM fleet_records s JOIN fleet_records b ON b.kind='machine'
   AND b.machine_id=s.machine_id AND b.record_id=s.machine_id AND b.deleted=0
   WHERE s.kind='service' AND s.machine_id=? AND s.record_id=? AND s.deleted=0)`;
@@ -160,28 +166,33 @@ export async function stageInvoiceJobs(env,credential,epoch,input) {
     ]);
     const saved=receipt.results[0];
     if (!saved&&web) {
-      const duplicate=await db.prepare("SELECT operation_id,machine_id,service_id,status,reason FROM fleet_invoice_jobs WHERE "+reservedWebQr+
+      const duplicate=await db.prepare(`SELECT operation_id,machine_id,service_id,status,reason,input,(${claimableQr}) AS claimable
+        FROM fleet_invoice_jobs WHERE `+reservedWebQr+
         " ORDER BY CASE status WHEN 'completed' THEN 0 WHEN 'already_confirmed' THEN 1 WHEN 'running' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END,operation_id LIMIT 1").bind(qrHash).first();
       if (duplicate) {
-        if (!automaticScan&&(duplicate.machine_id!==job.machineId||duplicate.service_id!==job.serviceId)) {
-          if (manual&&duplicate.machine_id===''&&duplicate.service_id==='') {
-            const [claimed]=await db.batch([
-              db.prepare(`UPDATE fleet_invoice_jobs SET machine_id=?,service_id=?,input=?,
-                status=?,lease_token=NULL,lease_until=NULL,available_at=?,reason=?,attempts=0,generation=generation+1
-                WHERE operation_id=? AND machine_id='' AND service_id='' AND status IN ('queued','running','review')
-                AND ${ACTIVE_TARGET} AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
-                AND NOT EXISTS(SELECT 1 FROM fleet_invoice_job_operations WHERE operation_id=?)`)
-                .bind(job.machineId,job.serviceId,stableReviewJson({...job,operationId:duplicate.operation_id}),
-                  status,now,reason,duplicate.operation_id,job.machineId,job.serviceId,credential.sessionHash,now,job.operationId),
-              db.prepare(`INSERT INTO fleet_invoice_job_operations(operation_id,fingerprint,job_id)
-                SELECT ?,?,operation_id FROM fleet_invoice_jobs WHERE operation_id=? AND json_extract(input,'$.explicitId')=?
-                ON CONFLICT(operation_id) DO NOTHING`).bind(job.operationId,fingerprint,duplicate.operation_id,job.explicitId)
-            ]);
-            if (claimed.meta.changes) {
-              receipts.push({operationId:duplicate.operation_id,status,reason,replayed:false});
-              continue;
-            }
+        if (manual&&duplicate.claimable&&status!=='review') {
+          const [claimed]=await db.batch([
+            db.prepare(`UPDATE fleet_invoice_jobs SET machine_id=?,service_id=?,input=?,
+              status=?,lease_token=NULL,lease_until=NULL,available_at=?,reason=?,attempts=0,generation=generation+1
+              WHERE operation_id=? AND input=? AND ${claimableQr} AND ${noOtherSavedTarget}
+              AND ${ACTIVE_TARGET} AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
+              AND NOT EXISTS(SELECT 1 FROM fleet_invoice_job_operations WHERE operation_id=?)`)
+              .bind(job.machineId,job.serviceId,stableReviewJson({...job,operationId:duplicate.operation_id,priorInput:JSON.parse(duplicate.input)}),
+                status,now,reason,duplicate.operation_id,duplicate.input,job.machineId,job.serviceId,qr,
+                job.machineId,job.serviceId,credential.sessionHash,now,job.operationId),
+            db.prepare(`INSERT INTO fleet_invoice_job_operations(operation_id,fingerprint,job_id)
+              SELECT ?,?,operation_id FROM fleet_invoice_jobs WHERE operation_id=? AND json_extract(input,'$.explicitId')=?
+              ON CONFLICT(operation_id) DO NOTHING`).bind(job.operationId,fingerprint,duplicate.operation_id,job.explicitId)
+          ]);
+          const alias=await db.prepare(`SELECT a.fingerprint,j.operation_id,j.status,j.reason FROM fleet_invoice_job_operations a
+            JOIN fleet_invoice_jobs j ON j.operation_id=a.job_id WHERE a.operation_id=?`).bind(job.operationId).first();
+          if (alias) {
+            if (alias.fingerprint!==fingerprint) throw fleetError(409,'invoice_operation_conflict');
+            receipts.push({operationId:alias.operation_id,status:alias.status,reason:alias.reason,replayed:!claimed.meta.changes});
+            continue;
           }
+        }
+        if (!automaticScan&&(duplicate.machine_id!==job.machineId||duplicate.service_id!==job.serviceId)) {
           throw fleetError(409,'invoice_attached_elsewhere');
         }
         const [aliasWrite,aliasRead]=await db.batch([
@@ -248,10 +259,11 @@ export async function restartFleetInvoiceJob(env, auth, { operationId, machineId
   if (!operationId && !qr) throw fleetError(404,'invoice_job_missing');
   const qrHash = qr ? await sha256(qr) : '';
   const current = await db.prepare(`SELECT operation_id,status,reason,qr_hash,input FROM fleet_invoice_jobs
-    WHERE (operation_id=? OR (?<>'' AND qr_hash=?)) AND machine_id=? AND service_id=? AND ${ACTIVE_TARGET}
+    WHERE ((operation_id=? AND (?='' OR qr_hash=?)) OR (?<>'' AND qr_hash=?))
+    AND machine_id=? AND service_id=? AND ${ACTIVE_TARGET}
     ORDER BY (operation_id=?) DESC, CASE status WHEN 'completed' THEN 0 WHEN 'already_confirmed' THEN 1 WHEN 'running' THEN 2
       WHEN 'queued' THEN 3 ELSE 4 END,available_at DESC,operation_id LIMIT 1`)
-    .bind(operationId,qrHash,qrHash,machineId,serviceId,machineId,serviceId,operationId).first();
+    .bind(operationId,qrHash,qrHash,qrHash,qrHash,machineId,serviceId,machineId,serviceId,operationId).first();
   if (!current) {
     if (!qr) throw fleetError(404,'invoice_job_missing');
     const associated = await db.prepare(`SELECT 1 AS verified FROM fleet_records s
