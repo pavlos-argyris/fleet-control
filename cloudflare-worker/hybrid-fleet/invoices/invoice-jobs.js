@@ -376,15 +376,20 @@ async function settle(db,row,status,reason,availableAt=0) {
     WHERE operation_id=? AND status='running' AND lease_token=?`).bind(status,reason,availableAt,row.operation_id,row.lease_token).run();
 }
 
-// A historic pending QR already attached to one exact, verified service is
-// an existing association, not a newly inferred vehicle or a fabricated
-// targeted operation ID. Other legacy jobs retain the normal strict rules.
-async function preservedLegacyLink(env,job,qrUrl) {
-  if(env.FLEET_BASELINE_TRANSFER!=='1'||job.source!=='legacy-operation'||job.explicitId||!qrUrl)return false;
-  const {results}=await env.FLEET_DB.prepare(`SELECT machine_id,record_id,json_extract(details,'$.invoiceQr') AS qr
-    FROM fleet_baseline_rows WHERE kind='history' AND json_extract(details,'$.invoiceJobId')=? LIMIT 2`).bind(job.sourceId).all();
-  return results.length===1&&results[0].machine_id===job.machineId&&results[0].record_id===job.serviceId&&results[0].qr===qrUrl&&
-    Boolean(await findVerifiedBaselineService(env.FLEET_DB,await currentEpoch(env.FLEET_DB),job.machineId,job.serviceId));
+// The saved exact QR and live service establish the historical association.
+// Use the original-job journal form when it can be verified by Android.
+async function savedQrAuthority(env,job,qrUrl) {
+  if(env.FLEET_BASELINE_TRANSFER!=='1'||!backupSources.has(job.source)||job.explicitId||!qrUrl)return '';
+  const db=env.FLEET_DB;
+  const {results}=await db.prepare(`SELECT machine_id,record_id,json_extract(details,'$.invoiceJobId') AS job_id
+    FROM fleet_baseline_rows WHERE kind='history' AND json_extract(details,'$.invoiceQr')=? LIMIT 2`).bind(qrUrl).all();
+  if (!results.length) return '';
+  const original=results[0];
+  if (results.length>1||original.machine_id!==job.machineId||original.record_id!==job.serviceId) {
+    throw fleetError(409,'original_target_conflict');
+  }
+  if (!await findVerifiedBaselineService(db,await currentEpoch(db),job.machineId,job.serviceId)) return '';
+  return job.source==='legacy-operation'&&original.job_id===job.sourceId ? 'legacy' : 'history';
 }
 
 const targetQuery=`SELECT s.data AS service,s.revision,s.record_id AS service_id,
@@ -433,9 +438,9 @@ async function applyInvoice(env,row,job,target,read) {
     job={...job,machineId:target.machine_id,serviceId:target.service_id};
   }
   const service=JSON.parse(target.service),bike=JSON.parse(target.machine);
-  const preserved=await preservedLegacyLink(env,job,qrUrl);
-  if(preserved)invoice.linkAuthority='verified-original-qr-link';
-  if (job.explicitId||preserved||job.source==='stored-pdf') {
+  const savedAuthority=await savedQrAuthority(env,job,qrUrl);
+  if(savedAuthority==='legacy')invoice.linkAuthority='verified-original-qr-link';
+  if (job.explicitId||savedAuthority||job.source==='stored-pdf') {
     const issues=checkTargetedInvoiceRead(invoice,{bike,entry:service,proof});
     if (issues.length) throw fleetError(422,'invoice_read_incomplete');
   } else {
@@ -460,7 +465,7 @@ async function applyInvoice(env,row,job,target,read) {
   const identity=await fiscalIdentities({issuer,number,mark},sha,row.qr_hash);
   if (storedPdf&&sha!==job.sourceSha256) throw fleetError(422,'invoice_source_hash_mismatch');
   const sourceProof=sourcePdfProof(job);
-  const compatibleLive=automated||storedPdf;
+  const compatibleLive=automated||storedPdf||savedAuthority==='history';
   const targetedId=compatibleLive?await journalOperationId(row.operation_id):job.explicitId;
   const invoiceId='pdf:'+sha,opId='invoice:'+await sha256(compatibleLive||job.source==='targeted-scan'?targetedId:row.operation_id);
   const duplicateMatch=`kind='invoice' AND deleted=0 AND (
@@ -481,7 +486,7 @@ async function applyInvoice(env,row,job,target,read) {
   const data=stableReviewJson({...invoice,qrValue:job.qrValue,name:storedPdf?job.name:number+'.pdf',contentType:'application/pdf',
     size:pdf.length,sha256:sha,...(documentOrigin?{documentOrigin}:{}),sourcePhotoKey:job.sourceKey,sourceSha256:job.sourceSha256,reviewedAt:now,
     targetedOperationId:targetedId,legacyOperationId:storedPdf?targetedId:job.sourceId,legacySource:compatibleLive?'targeted-scan':job.source,
-    ...(compatibleLive?{matchAuthority:storedPdf?'original-service-pdf':'unique-plate-mileage-date'}:{})});
+    ...(compatibleLive?{matchAuthority:storedPdf?'original-service-pdf':automated?'unique-plate-mileage-date':'original-service-qr'}:{})});
   if(portalTables&&new TextEncoder().encode(data).length>192*1024)throw fleetError(422,'invoice_evidence_size');
   const plan=serviceLifecycleEnabled(env) ? await invoiceLifecycleChanges(db,target,invoiceId,invoice,now) : [];
   const changes=JSON.stringify(plan), workspaceId=plan.length?'workspace:'+await journalOperationId(opId):'';
