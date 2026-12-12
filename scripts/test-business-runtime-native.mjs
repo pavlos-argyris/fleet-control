@@ -69,6 +69,8 @@ public class BusinessTest{
        FleetCloudInvoiceChecks.run(direct,isolated,fleetCloudDir,"https://fleet.fixture.invalid");
        FleetCloudSourceJournalChecks.run(isolated,fleetCloudDir);
        FleetCloudInvoiceChecks.workspace(direct,isolated,"https://fleet.fixture.invalid");
+       FleetCloudInvoiceChecks.catchUp(isolated);
+       FleetCloudInvoiceChecks.replica(new android.content.Context(new File(fleetCloudDir,"replica-fixture").getPath()));
    }finally{isolated.close();}
    check(call("/api/admin/employees","GET",null,false,null).getInt("status")==401,"native API preserves login gate");
    JSONObject owner=new JSONObject().put("fullName","Συνθετικός ιδιοκτήτης").put("username","owner.fixture").put("password","Fixture-Secret-2026!").put("deviceId","native-fixture");
@@ -126,14 +128,22 @@ public class BusinessTest{
  write('BusinessAutomaticCashChecks.java',fs.readFileSync('scripts/fixtures/BusinessAutomaticCashChecks.java.txt','utf8'));
  write('BusinessFeatureChecks.java',fs.readFileSync('scripts/fixtures/BusinessFeatureChecks.java.txt','utf8'));
  write('BusinessFileChecks.java',fs.readFileSync('scripts/fixtures/BusinessFileChecks.java.txt','utf8'));
+ for(const [name,from,to] of [
+   ['Cursor.java','public class Cursor{','public class Cursor implements AutoCloseable{'],
+   ['SQLiteDatabase.java','public class SQLiteDatabase{','public class SQLiteDatabase implements AutoCloseable{public static final int CREATE_IF_NECESSARY=2;'],
+   ['Context.java','public java.io.File getCacheDir()', 'public java.io.File getNoBackupFilesDir(){java.io.File f=new java.io.File(root,"no-backup");f.mkdirs();return f;}public java.io.File getCacheDir()']
+ ]) write(name,fs.readFileSync(path.join(dir,name),'utf8').replace(from,to));
+ write('ScopedContext.java','package gr.argyrismitsos.fleetserver;import android.content.Context;final class ScopedContext{static boolean owns(Context c){return c!=null;}}');
+ write('NativeColdRuntime.java','package gr.argyrismitsos.fleetserver;import org.json.*;import java.io.*;import java.nio.channels.FileChannel;import java.nio.file.StandardOpenOption;public class NativeColdRuntime{static String pendingHash(JSONObject value)throws Exception{return BusinessRuntime.sha256(NativeMigrationCoordinator.canonical(value).getBytes("UTF-8"));}static void sync(File dir)throws IOException{try(FileChannel channel=FileChannel.open(dir.toPath(),StandardOpenOption.READ)){channel.force(true);}}}');
+ files.push(...['ScopedContext.java','NativeColdRuntime.java'].map(name=>path.join(dir,name)));
  write('FleetCloudInvoiceChecks.java',fs.readFileSync('scripts/fixtures/FleetCloudInvoiceChecks.java.txt','utf8'));
  write('FleetCloudSourceJournalChecks.java',fs.readFileSync('scripts/fixtures/FleetCloudSourceJournalChecks.java.txt','utf8'));
- for (const name of ['FleetCloudSourceJournal','FleetInvoiceHandoff','FleetWorkspaceAuthority']) {
+ for (const name of ['FleetCloudSourceJournal','FleetInvoiceHandoff','FleetWorkspaceAuthority','FleetCloudDelivery','FleetCloudWakeup','FleetCloudReplica']) {
    write(name+'.java',fs.readFileSync('unified-android/src/gr/argyrismitsos/fleetdirect/'+name+'.java','utf8')
      .replace('package gr.argyrismitsos.fleetdirect;','package gr.argyrismitsos.fleetserver;')
      .replace('org.sqlite.database.sqlite.','android.database.sqlite.'));
  }
- files.push(...['FleetCloudInvoiceChecks','FleetCloudSourceJournalChecks','FleetCloudSourceJournal','FleetInvoiceHandoff','FleetWorkspaceAuthority'].map(name=>path.join(dir,name+'.java')));
+ files.push(...['FleetCloudInvoiceChecks','FleetCloudSourceJournalChecks','FleetCloudSourceJournal','FleetInvoiceHandoff','FleetWorkspaceAuthority','FleetCloudDelivery','FleetCloudWakeup','FleetCloudReplica'].map(name=>path.join(dir,name+'.java')));
  write('BusinessPrimaryChecks.java',fs.readFileSync('scripts/fixtures/BusinessPrimaryChecks.java.txt','utf8'));
  write('NativeMigrationFlowTest.java',fs.readFileSync('scripts/fixtures/NativeMigrationFlowTest.java.txt','utf8'));
  write('NativeColdRestoreChecks.java',fs.readFileSync('scripts/fixtures/NativeColdRestoreChecks.java.txt','utf8'));
@@ -151,7 +161,6 @@ public class BusinessTest{
   write('OsConstants.java','package android.system;public class OsConstants{public static final int O_RDONLY=0;}');
   write('Os.java','package android.system;public class Os{public static java.io.FileDescriptor open(String p,int f,int m){return new java.io.FileDescriptor();}public static void fsync(java.io.FileDescriptor fd){}public static void close(java.io.FileDescriptor fd){}}');
   write('SealedLocalState.java','package gr.argyrismitsos.fleetserver;import org.json.*;import java.io.*;import java.nio.file.*;import android.content.Context;public class SealedLocalState{static JSONObject read(Context c,String n,String a)throws Exception{File f=new File(c.getFilesDir(),n+".fixture");return f.exists()?new JSONObject(new String(Files.readAllBytes(f.toPath()),"UTF-8")):new JSONObject();}static void write(Context c,String n,String a,JSONObject value)throws Exception{Files.write(new File(c.getFilesDir(),n+".fixture").toPath(),value.toString().getBytes("UTF-8"));}static void remove(Context c,String n)throws Exception{Files.deleteIfExists(new File(c.getFilesDir(),n+".fixture").toPath());}}');
-  write('NativeColdRuntime.java','package gr.argyrismitsos.fleetserver;import org.json.*;public class NativeColdRuntime{static String pendingHash(JSONObject value)throws Exception{return BusinessRuntime.sha256(NativeMigrationCoordinator.canonical(value).getBytes("UTF-8"));}}');
   write('IndependentRuntime.java','package gr.argyrismitsos.fleetserver;import android.content.Context;public class IndependentRuntime{static String asset(Context c,String name)throws Exception{return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(System.getProperty("independent.bundle.manifest"))),"UTF-8");}}');
   write('BackupManager.java',String.raw`package gr.argyrismitsos.fleetserver;import org.json.*;import java.io.*;import java.nio.file.*;import android.content.Context;import android.net.Uri;public class BackupManager{
    static byte[] encryptionKey(){return new byte[32];}static final String PREFS="fixture",KEY_FOLDER_URI="folder";static BackupEnvelope fixtureEnvelope;static File fixtureDatabase,fixtureDocuments;static boolean fixtureLegacy,fixtureMissingDatabase;
@@ -159,7 +168,7 @@ public class BusinessTest{
    static NativeBackupReader.Prepared readNative(Context c,Uri uri,JSONObject root,String password)throws Exception{return NativeBackupReader.open(root,c.getCacheDir(),kind->kind.equals("database")&&fixtureMissingDatabase?null:new FileInputStream(kind.equals("database")?fixtureDatabase:fixtureDocuments),(input,file,kind)->fixtureEnvelope.decrypt(input,file,kind,password));}
   }`);
   write('IndependentRestoreChecks.java',fs.readFileSync('scripts/fixtures/IndependentRestoreChecks.java.txt','utf8'));
-  files.push(...['SharedPreferences','Uri','OsConstants','Os','SealedLocalState','NativeColdRuntime','IndependentRuntime','IndependentRestoreChecks'].map(n=>path.join(dir,n+'.java')),...['IndependentConfig','IndependentRestore'].map(n=>path.join(root,'independent-android/src/gr/argyrismitsos/fleetserver',n+'.java')));
+  files.push(...['SharedPreferences','Uri','OsConstants','Os','SealedLocalState','IndependentRuntime','IndependentRestoreChecks'].map(n=>path.join(dir,n+'.java')),...['IndependentConfig','IndependentRestore'].map(n=>path.join(root,'independent-android/src/gr/argyrismitsos/fleetserver',n+'.java')));
  }
  const jars=[path.join(root,'vendor/json-java/json-20240303.jar'),path.join(root,'.build/runtime-deps/rhino-1.9.1.jar'),...fs.readdirSync('.build/business-build-deps/jars').filter(n=>n.endsWith('.jar')).map(n=>path.resolve('.build/business-build-deps/jars',n))].join(path.delimiter);
  execFileSync('java',['-jar',path.join(root,'.android-toolchain/usr/share/java/eclipse-jdt-core-3.32.0.jar'),'-proc:none','-source','8','-target','8','-nowarn','-encoding','UTF-8','-classpath',jars,'-d',dir,...files],{stdio:'inherit'});

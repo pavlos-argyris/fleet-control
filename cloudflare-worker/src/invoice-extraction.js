@@ -128,8 +128,15 @@ export function parseInvoiceText(value) {
   accept('supplier', suppliers, suppliers.join(' / '));
   for (const field of Object.keys(money)) accept(field,money[field],money[field].join(' / '),invoiceCents);
   if (comments.length) found.comments = unique(comments).join('\n').slice(0,2000);
-  const items = []; let table = false, seenTable = false, ended = false, current = '', count = 0;
-  const flush = () => { if (current.trim()) { items.push(current.trim()); current = ''; } };
+  const items = [], itemRows = [];
+  let table = false, seenTable = false, ended = false, current = '', evidence = {}, count = 0;
+  const flush = () => {
+    if (current.trim()) {
+      items.push(current.trim());
+      itemRows.push({...evidence, description:current.trim()});
+      current = '';
+    }
+  };
   for (const raw of rows) {
     const cells = raw.split('|').map(v=>v.trim()).filter(Boolean);
     const row = cells.join(' ').replace(/\s+/g,' ').trim(), code = itemCode.exec(row), lower = code?'':fold(row);
@@ -145,6 +152,8 @@ export function parseInvoiceText(value) {
       flush(); count++; ended=false;
       if (!description || description.length > 500 || !/[A-ZΑ-Ω]/i.test(description)) issue('lineItems','invalid-row','Μια περιγραφή είναι κενή, ασαφής ή υπερβολικά μεγάλη.');
       current=description.slice(0,500);
+      const quantity=/\s(\d+(?:[.,]\d{1,3})?)\s+(τεμαχια|τεμάχια|h87|pcs?|ωρες|ώρες)(?=\s|$)/iu.exec(row);
+      evidence={code:code?.[1] || '', quantity:quantity?.[1] || '', unit:quantity?.[2] || ''};
     } else if (current && /[A-ZΑ-Ω]/i.test(description) && !/(?:αφμ|τηλεφωνο|διευθυνση|τιμολογιο|παραστατικο|ημερομηνια)/.test(lower)) {
       if(!/^(?:συνεχεια\s+περιγραφης|yamalube|crypton|federal|mhq|\d{1,3}[a-z/\d\-])/.test(lower))issue('lineItems','uncertain-row-boundary','Μια γραμμή μπορεί να είναι συνέχεια περιγραφής ή διαφορετικό είδος· χρειάζεται έλεγχος του πίνακα.');
       if (current.length + description.length + 1 > 500) issue('lineItems','long-row','Η περιγραφή μιας γραμμής υπερβαίνει το όριο.');
@@ -159,7 +168,7 @@ export function parseInvoiceText(value) {
   if (!completeTable) issue('lineItems','incomplete-table','Δεν τεκμηριώθηκε η πλήρης ανάγνωση του πίνακα εργασιών/ανταλλακτικών.');
   if (items.length) { found.lineItems=items.slice(0,MAX_INVOICE_ITEMS);found.workPerformed=found.lineItems.join('\n'); }
   fields.lineItems={score:completeTable?95:40,source:'labelled-table',reason:completeTable?`Διαβάστηκαν όλες οι ${count} γραμμές του πίνακα`:'Χρειάζεται έλεγχος πληρότητας πίνακα',evidence:`${count} γραμμές${declared.length?', δηλωμένες '+declared.join('/') : ''}`};
-  return {data:found, fields, problems, completeTable, rowCount:count, version:INVOICE_RULES_VERSION};
+  return {data:found, fields, problems, completeTable, rowCount:count, itemRows, version:INVOICE_RULES_VERSION};
 }
 
 export function enrichInvoiceExtraction(value, proof) {

@@ -157,6 +157,7 @@ try {
   await page.locator('#pt-preview-intake select option').first().waitFor({state:'attached'});
   await page.getByLabel('Ζητούμενες εργασίες').fill('Έλεγχος φρένων\nΡύθμιση αλυσίδας\nΈλεγχος φρένων');
   await page.locator('#pt-preview-intake button').press('Enter');
+  await button('Παραλαβή μηχανής').waitFor();
   assert.equal(await page.locator('[data-preview-tasks] li').count(),2);
   await page.getByLabel('Επιβεβαιωμένες εργασίες').fill('Ρύθμιση αλυσίδας');
   await button('Παραλαβή μηχανής').press('Enter');

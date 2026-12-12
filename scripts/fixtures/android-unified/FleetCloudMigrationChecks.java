@@ -40,6 +40,11 @@ final class FleetCloudMigrationChecks {
             FleetCloudSourceJournalChecks.run(database,directory);
             checkSourceCatchUp(directory,config.getString("generation"));
             FleetCloudInvoiceChecks.workspace(engine,database,realm);
+            File replicaDirectory=new File(directory,"replica-fixture");
+            check(replicaDirectory.mkdir(),"Open a separate no-backup directory for replica checks");
+            FleetCloudInvoiceChecks.replica(new android.content.ContextWrapper(context) {
+                @Override public File getNoBackupFilesDir() { return replicaDirectory; }
+            });
         }
     }
 
@@ -61,21 +66,71 @@ final class FleetCloudMigrationChecks {
                     "native_objects(key TEXT PRIMARY KEY,local_name,name,content_type,size,sha256,updated_at,deleted_at)"}) {
                 db.execSQL("CREATE TABLE "+statement);
             }
+            JSONObject lifecycle=new JSONObject().put("phase","received").put("sentOn","2026-11-20").put("receivedOn","2026-11-21")
+                    .put("requestedWork",new JSONArray().put("Έλεγχος"))
+                    .put("manualFields",new JSONObject().put("km",true).put("notes",true))
+                    .put("completion",new JSONObject().put("source","invoice").put("invoiceId","fixture-invoice").put("documentId","doc-fixture-1"))
+                    .put("workCorrections",new JSONObject()
+                            .put("fixture-invoice:line:0",new JSONObject().put("label","Χειροκίνητος έλεγχος"))
+                            .put("fixture-invoice:line:1",new JSONObject().put("exclude",true)));
+            byte[] initialPdf="%PDF-1.4\nInitial synthetic invoice\n%%EOF".getBytes(StandardCharsets.UTF_8);
+            byte[] initialPhoto="Initial synthetic source photo".getBytes(StandardCharsets.UTF_8);
+            String initialKey="service-documents/initial.pdf",photoKey="service-documents/source-photo.jpg";
+            String initialSha=FleetCloudBaseline.digest(initialPdf),photoSha=FleetCloudBaseline.digest(initialPhoto);
+            String initialLocal=initialSha+"-"+initialSha+".pdf",photoLocal=photoSha+"-"+photoSha+".jpg";
+            Files.write(new File(objects,initialLocal).toPath(),initialPdf);
+            Files.write(new File(objects,photoLocal).toPath(),initialPhoto);
+            db.execSQL("INSERT INTO native_objects VALUES(?,?,?,?,?,?,'2026-11-20',NULL)",
+                    new Object[]{initialKey,initialLocal,"initial.pdf","application/pdf",initialPdf.length,initialSha});
+            db.execSQL("INSERT INTO native_objects VALUES(?,?,?,?,?,?,'2026-11-20',NULL)",
+                    new Object[]{photoKey,photoLocal,"source-photo.jpg","image/jpeg",initialPhoto.length,photoSha});
+            JSONObject initialAttachment=new JSONObject().put("id","initial-doc-1").put("key",initialKey).put("name","initial.pdf")
+                    .put("contentType","application/pdf").put("size",initialPdf.length)
+                    .put("sourcePhoto",new JSONObject().put("key",photoKey).put("name","source-photo.jpg").put("contentType","image/jpeg").put("size",initialPhoto.length))
+                    .put("ocr",new JSONObject().put("source","fleet-cloud").put("confirmationMethod","targeted-qr")
+                            .put("confirmedAt","2026-11-20T12:05:00Z").put("reviewDocumentKey",initialKey));
             JSONObject service=new JSONObject().put("id",728014).put("type","service").put("date","2026-11-20").put("km",9300)
-                    .put("notes","Αρχικό σέρβις").put("tasks",new JSONArray().put("Λάδια"));
+                    .put("notes","Αρχικό σέρβις").put("tasks",new JSONArray().put("Λάδια"))
+                    .put("attachments",new JSONArray().put(initialAttachment)).put("serviceLifecycle",lifecycle);
+            JSONObject archivedService=new JSONObject().put("id",728015).put("type","service").put("date","2026-11-19").put("km",8900)
+                    .put("notes","Αρχειοθετημένο σέρβις").put("serviceLifecycle",new JSONObject(lifecycle.toString()));
+            JSONObject trashedService=new JSONObject().put("id",728016).put("type","service").put("date","2026-11-18").put("km",8700)
+                    .put("notes","Διαγραμμένο σέρβις").put("serviceLifecycle",new JSONObject(lifecycle.toString()));
             JSONObject fixture=new JSONObject().put("bikes",new JSONArray().put(new JSONObject().put("id",machineId)
                     .put("name","Μηχανάκι").put("history",new JSONArray().put(service)))).put("payroll","unrelated synthetic salary");
             db.execSQL("INSERT INTO fleet_snapshot VALUES(1,1,?,'2026-11-20')",new Object[]{fixture.toString()});
+            db.execSQL("INSERT INTO vehicle_archives VALUES(?,?,?,'8900','available',1,'2026-11-20','archive','','')",
+                    new Object[]{"archived-bike",new JSONObject().put("id","archived-bike").put("name","Αρχειοθετημένο")
+                            .put("history",new JSONArray().put(archivedService)).toString(),"Αρχειοθετημένο"});
+            db.execSQL("INSERT INTO deleted_records VALUES('trash-1','fleet_history','728016',?,'Σέρβις','test','2026-11-20','','')",
+                    new Object[]{new JSONObject().put("bikeId",machineId).put("entry",trashedService).toString()});
             db.execSQL("INSERT INTO fleet_operations VALUES('legacy-job','service_document_render','{}','error','2026-11-20')");
             FleetCloudSourceJournal.arm(db,journalId,generation);
             File baseline=new File(directory,"source-baseline.ndjson");
-            try (java.io.FileOutputStream output=new java.io.FileOutputStream(baseline)) { FleetCloudArchive.project(db,output,generation); }
+            try (java.io.FileOutputStream output=new java.io.FileOutputStream(baseline)) {
+                FleetCloudArchive.project(db,output,generation);
+                output.write((FleetCloudArchive.document(initialKey,"initial.pdf","application/pdf",initialPdf.length,initialSha).toString()+"\n").getBytes(StandardCharsets.UTF_8));
+                output.write((FleetCloudArchive.document(photoKey,"source-photo.jpg","image/jpeg",initialPhoto.length,photoSha).toString()+"\n").getBytes(StandardCharsets.UTF_8));
+            }
+            String baselineText=new String(Files.readAllBytes(baseline.toPath()),StandardCharsets.UTF_8);
+            boolean sawArchivedLifecycle=false,sawTrashedLifecycle=false;
+            for (String line:baselineText.split("\n")) {
+                if (line.isEmpty()) continue;
+                JSONObject row=new JSONObject(line);
+                if ("archived-history".equals(row.optString("kind"))&&"728015".equals(row.optString("recordId"))) {
+                    sawArchivedLifecycle=lifecycle.toString().equals(row.getJSONObject("data").getJSONObject("serviceLifecycle").toString());
+                }
+                if ("history-trash".equals(row.optString("kind"))&&"trash-1".equals(row.optString("recordId"))) {
+                    sawTrashedLifecycle=lifecycle.toString().equals(row.getJSONObject("data").getJSONObject("entry").getJSONObject("serviceLifecycle").toString());
+                }
+            }
+            check(sawArchivedLifecycle&&sawTrashedLifecycle,"Archive projection preserves serviceLifecycle in archived-history and history-trash");
             FleetCloudCatchUp.seed(directory,epoch,source,0,baseline);
             DeltaReceipts noChange=new DeltaReceipts(false,pdf);
             FleetCloudCatchUp.capture(directory,db,objects,epoch,journalId,source,generation,0);
             check(!FleetCloudCatchUp.send(directory,epoch,source,0,noChange).getBoolean("acknowledged")&&noChange.manifest==null,
                     "Unmodified SQLite starts no Cloud transaction");
-            service.put("notes","Σημείωση μετά το αντίγραφο").put("attachments",new JSONArray().put(new JSONObject().put("key",key)));
+            service.put("notes","Σημείωση μετά το αντίγραφο").put("attachments",new JSONArray().put(initialAttachment).put(new JSONObject().put("key",key)));
             db.execSQL("UPDATE fleet_snapshot SET data=?,version=2 WHERE id=1",new Object[]{fixture.toString()});
             db.execSQL("UPDATE fleet_operations SET status='completed' WHERE id='legacy-job'");
             Files.write(new File(objects,localName).toPath(),pdf);
@@ -83,6 +138,14 @@ final class FleetCloudMigrationChecks {
             FleetCloudCatchUp.capture(directory,db,objects,epoch,journalId,source,generation,0);
             long older=FleetCloudSourceJournal.checkpoint(db,journalId,generation);
             DeltaReceipts receiver=new DeltaReceipts(true,pdf);
+            File stagedFile=new File(new File(directory,"fleet-source-files-"+epoch),sha);
+            byte[] originalStaged=Files.readAllBytes(stagedFile.toPath());
+            Files.write(stagedFile.toPath(),new byte[originalStaged.length]);
+            try {
+                FleetCloudCatchUp.send(directory,epoch,source,0,receiver);
+                throw new AssertionError("A corrupt staged attachment should fail before upload");
+            } catch (IOException expected) { }
+            Files.write(stagedFile.toPath(),originalStaged);
             try {
                 FleetCloudCatchUp.send(directory,epoch,source,0,receiver);
                 throw new AssertionError("A lost seal acknowledgement was accepted");
@@ -97,6 +160,8 @@ final class FleetCloudMigrationChecks {
             check(machineId.equals(staged.getString("machineId"))&&data.getString("id").equals("728014")&&
                     data.getInt("km")==9300&&data.getString("date").equals("2026-11-20")&&
                     data.getString("notes").equals("Σημείωση μετά το αντίγραφο")&&
+                    lifecycle.toString().equals(data.getJSONObject("serviceLifecycle").toString())&&
+                    initialAttachment.toString().equals(data.getJSONArray("attachments").getJSONObject(0).toString())&&
                     receiver.change("invoice-job","","legacy-job").isNull("record")&&
                     !receiver.records.contains("unrelated synthetic salary"),
                     "Only expected Fleet data and the original stable IDs are staged");
@@ -104,7 +169,9 @@ final class FleetCloudMigrationChecks {
             DeltaReceipts newer=new DeltaReceipts(false,pdf);
             check(FleetCloudCatchUp.send(directory,epoch,source,0,newer).getLong("cursor")>older&&newer.uploads==0&&
                     newer.manifest.getLong("afterCursor")==older&&new JSONObject(newer.change("history",machineId,"728014").getString("record"))
-                        .getJSONObject("data").getString("notes").equals("Η πιο πρόσφατη σημείωση"),
+                        .getJSONObject("data").getString("notes").equals("Η πιο πρόσφατη σημείωση")&&
+                    lifecycle.toString().equals(new JSONObject(newer.change("history",machineId,"728014").getString("record"))
+                        .getJSONObject("data").getJSONObject("serviceLifecycle").toString()),
                     "The next batch follows the committed cursor without resending unchanged attachments");
         }
     }

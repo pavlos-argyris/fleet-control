@@ -72,6 +72,9 @@
     .map(line=>[line.toLocaleLowerCase('el'),line])).values());
   const editableTasks = entry=>Array.isArray(entry.tasks)?entry.tasks:[];
   const historyRoute = id=>'sync/bike?id='+encodeURIComponent(id)+'&view=history';
+  const lifecycleCommand = (bikeId,entryId,revision,action,data)=>api('admin/service-lifecycle',{
+    operationId:crypto.randomUUID(),bikeId,entryId,revision,action,data
+  });
   function addTasks(label,tasks) {
     const heading = document.createElement('h4');
     heading.textContent = label;
@@ -150,10 +153,18 @@
       finally { button.disabled = form === intake && Boolean(demo && !demo.entryId); }
     });
   }
-  onSubmit(intake,()=>{
+  onSubmit(intake,async ()=>{
     const requested = rows(intake.elements.request.value);
     if (!requested.length) throw new Error('Πρόσθεσε μια ζητούμενη εργασία.');
-    demo = {machineId:intake.elements.machine.value,requested,work:[],pendingEntryId:crypto.randomUUID()};
+    const machineId = intake.elements.machine.value;
+    const {bike,canWriteServiceLifecycle} = await api(historyRoute(machineId));
+    const pendingEntryId = crypto.randomUUID();
+    if (canWriteServiceLifecycle === true) {
+      await lifecycleCommand(machineId,pendingEntryId,0,'send',{
+        date:new Date().toISOString().slice(0,10),km:bike.currentKm,requestedWork:requested
+      });
+    }
+    demo = {machineId,requested,work:[],pendingEntryId};
     intake.elements.request.value = "";
     watching++;
     queueStatus.hidden = true;
@@ -161,12 +172,15 @@
     render();
   });
   onSubmit(receipt,async ()=>{
-    const {bike} = await api(historyRoute(demo.machineId));
+    const {bike,canWriteServiceLifecycle} = await api(historyRoute(demo.machineId));
     const work = rows(receipt.elements.work.value);
     const entry = {id:demo.pendingEntryId,type:'service',km:bike.currentKm,date:new Date().toISOString().slice(0,10),
       tasks:work,notes:work.join('\n'),oilChanged:false};
-    // Keep an accepted receipt idempotent if the same action is retried after a lost reply.
-    if (!bike.history.some(item=>item.id===entry.id)) {
+    const current = bike.history.find(item=>item.id===entry.id);
+    if (canWriteServiceLifecycle === true) {
+      const received = current.receivedOn ? current : (await lifecycleCommand(demo.machineId,entry.id,current.cloudRevision,'receive',{date:entry.date})).entry;
+      if (work.length) await lifecycleCommand(demo.machineId,entry.id,received.cloudRevision,'edit',{tasks:work});
+    } else if (!current) {
       await api('sync/bike',{bike:{...bike,history:[...bike.history,entry]}});
     }
     demo.entryId = entry.id;

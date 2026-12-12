@@ -44,7 +44,8 @@ try {
   const operation='workspace:'+randomUUID();
   const appointment={id:randomUUID(),date,status:'completed',tasks:['Συνθετικός έλεγχος'],completedEntryId:plannedServiceId};
   const note={id:randomUUID(),text:'Συνθετική σημείωση',status:'pending',createdAt:at,updatedAt:at};
-  const service={id:plannedServiceId,type:'service',km:8000,date,appointmentId:appointment.id,createdAt:at,updatedAt:at};
+  const serviceLifecycle={phase:'in_workshop',sentOn:date,receivedOn:'',requestedWork:['service'],manualFields:{km:true}};
+  const service={serviceLifecycle,id:plannedServiceId,type:'service',km:8000,date,appointmentId:appointment.id,createdAt:at,updatedAt:at};
   const update=[
     {operationId:operation+':0',cursor:1,kind:'service',recordId:plannedServiceId,revision:1,before:null,data:service},
     {operationId:operation+':1',cursor:2,kind:'machine',recordId:machineId,revision:2,before,
@@ -55,6 +56,18 @@ try {
     assert.equal((await response(await restoreFleetWorkspaceChange(env,body),200)).status,'applied');
     assert.equal((await response(await restoreFleetWorkspaceChange(env,body),200)).reused,true);
   }
+
+  const received={...service,notes:'Επιβεβαιωμένη σημείωση',serviceLifecycle:{
+    ...serviceLifecycle,phase:'received',receivedOn:'2026-12-04',manualFields:{km:true,notes:true}
+  }};
+  const receiptBody=JSON.stringify({epoch,change:{operationId:'workspace:'+randomUUID()+':0',cursor:3,
+    machineId,kind:'service',recordId:plannedServiceId,serviceId:'',revision:2,deleted:false,before:service,data:received}});
+  assert.equal((await response(await restoreFleetWorkspaceChange(env,receiptBody),200)).status,'applied');
+  assert.equal((await response(await restoreFleetWorkspaceChange(env,receiptBody),200)).reused,true);
+  const conflictingEdit=JSON.parse(receiptBody);
+  conflictingEdit.change.operationId='workspace:'+randomUUID()+':0';
+  conflictingEdit.change.data.notes='Αυτόματη αντικατάσταση';
+  await response(await restoreFleetWorkspaceChange(env,JSON.stringify(conflictingEdit)),409);
 
   for (const [mime,bytes] of [
     ['application/pdf',Buffer.from('%PDF-1.4\nSynthetic fixture\n%%EOF')],
@@ -78,7 +91,7 @@ try {
   assert.deepEqual(bike.nextServiceNotes,[note]);
   assert.deepEqual(bike.serviceAppointments,[appointment]);
   assert.equal(bike.history.length,2);
-  assert.equal(bike.history.find(entry=>entry.id===plannedServiceId).appointmentId,appointment.id);
+  assert.deepEqual(bike.history.find(entry=>entry.id===plannedServiceId),received);
   const {attachments}=bike.history.find(entry=>entry.id===serviceId);
   assert.equal(attachments.length,3);
   assert.equal(attachments[0].key,'existing.pdf');

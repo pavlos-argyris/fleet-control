@@ -1,4 +1,4 @@
-import { classicUiEnabled, fleetWebReadEnabled } from '../shared/features.js';
+import { classicUiEnabled, fleetWebReadEnabled, serviceLifecycleEnabled } from '../shared/features.js';
 import { classicBikeView, fleetClassicBike, fleetClassicInvoiceList, fleetClassicQueue } from './classic-data.js';
 import { classicInvoiceJobState } from './classic-invoice-status.js';
 import { fleetClassicCards } from '../machines/classic-cards.js';
@@ -47,7 +47,7 @@ export async function routeFleetClassicRead(request, env, respond) {
       !path.startsWith(filePrefix + 'jobs/')) return null;
   await verifiedFleetWebRead(request, env);
   if (path === 'snapshot') return respond(await fleetClassicCards(db, null));
-  if (path === 'admin/service-documents/retry-batch') return respond({batch:await fleetInvoiceRetryStatus(db,params.get('id'))});
+  if (path === 'admin/service-documents/retry-batch') return respond({batch:await fleetInvoiceRetryStatus(db,params.get('id'),env.FLEET_DOCUMENTS)});
   if (path === 'admin/service-appointments') return respond(await fleetClassicAppointments(db));
   if (path === 'admin/vehicles/archived') return respond(await fleetArchivedMachines(db));
   if (path === 'admin/service-trash') {
@@ -65,8 +65,9 @@ export async function routeFleetClassicRead(request, env, respond) {
   }
   if (path === 'sync/bike') {
     const view = params.get('view');
-    return respond(classicBikeView(await fleetClassicBike(db, params.get('id'), view !== 'history'), view));
+    const result=classicBikeView(await fleetClassicBike(db, params.get('id'), view !== 'history'), view);
+    return respond({...result,canWriteServiceLifecycle:serviceLifecycleEnabled(env)});
   }
   if (path === 'service-documents/target') return respond(await targetProof(db, params));
-  return respond(await classicInvoiceJobState(db, decode(path.slice((filePrefix + 'jobs/').length)),params.get('history')==='1'));
+  return respond(await classicInvoiceJobState(db, decode(path.slice((filePrefix + 'jobs/').length)),params.get('history')==='1',env.FLEET_DOCUMENTS));
 }

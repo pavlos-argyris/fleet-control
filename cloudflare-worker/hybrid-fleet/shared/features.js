@@ -8,3 +8,5 @@ export const invoiceAutoRecoveryEnabled = env => env.FLEET_INVOICE_AUTO_RECOVERY
 
 export const workspaceSchema = env => env.FLEET_WORKSPACE_SCHEMA === '1';
 export const workspaceEnabled = env => workspaceSchema(env) && env.FLEET_WORKSPACE_AUTHORITY === '1';
+
+export const serviceLifecycleEnabled = env => workspaceEnabled(env) && maintenanceWritesEnabled(env) && env.FLEET_SERVICE_LIFECYCLE === '1';

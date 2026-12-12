@@ -11,6 +11,23 @@ public final class BusinessSnapshotChecks {
         long riderLinks=count(sql,"native_cash_rider_links"),sourceCells=count(sql,"store_billing_local");check(riderLinks>0&&sourceCells>0,"snapshot fixture contains saved source links/aliases/queue");
         long sessions=count(sql,"auth_sessions"),cash=count(sql,"native_cash_events"),receipts=count(sql,"native_operation_receipts"),reviews=count(sql,"native_payroll_reviews");
         String[] autoTables={"native_cash_auto_days","native_cash_auto_orders","native_cash_auto_history","native_cash_auto_exclusions","native_cash_manual_reconciliations"};long[] autoCounts=new long[autoTables.length];for(int i=0;i<autoTables.length;i++){autoCounts[i]=count(sql,autoTables[i]);check(autoCounts[i]>0,"automatic fixture contains "+autoTables[i]);}
+        FleetWorkspaceAuthority.initialize(db);
+        String epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        db.execSQL("INSERT INTO fleet_cloud_workspace_authority VALUES(1,?,8,50,1,0)",new Object[]{epoch});
+        JSONObject receipt=new JSONObject().put("version",1).put("phase","cloud").put("sourceCursor",8).put("journalCursor",50);
+        FleetWorkspaceAuthority.checkpoint(db,epoch,receipt,65);
+        JSONObject recoveryLifecycle=new JSONObject().put("phase","received").put("sentOn","2026-11-20").put("receivedOn","2026-11-21")
+                .put("requestedWork",new JSONArray().put("Αλλαγή λαδιών"))
+                .put("manualFields",new JSONObject().put("km",true).put("notes",true))
+                .put("completion",new JSONObject().put("source","invoice").put("invoiceId","snapshot-invoice").put("documentId","snapshot-doc"))
+                .put("workCorrections",new JSONObject().put("snapshot-invoice:line:0",new JSONObject().put("label","Χειροκίνητη διόρθωση ανάκτησης")));
+        JSONObject snapshotData=new JSONObject(sql.call("sql.query",new JSONObject().put("sql","SELECT data FROM fleet_snapshot WHERE id=1")).getJSONArray("results").getJSONObject(0).getString("data"));
+        JSONArray bikes=snapshotData.optJSONArray("bikes");if(bikes==null)bikes=new JSONArray();
+        bikes.put(new JSONObject().put("id","snapshot-lifecycle-bike").put("name","Ανάκτηση 1").put("history",new JSONArray().put(
+                new JSONObject().put("id",728099).put("type","service").put("date","2026-11-21").put("km",9800).put("serviceLifecycle",recoveryLifecycle)
+                        .put("attachments",new JSONArray().put(new JSONObject().put("key","service-documents/fixture/document.pdf"))))));
+        snapshotData.put("bikes",bikes);
+        db.execSQL("UPDATE fleet_snapshot SET data=? WHERE id=1",new Object[]{snapshotData.toString()});
         NativeDatabaseSnapshot.Capture captured=NativeDatabaseSnapshot.create(db,directory);check(captured.file.length()>5*1024*1024,"real SQLite snapshot includes >5 MiB historical cell without JSON materialization");
         check(count(sql,"auth_sessions")==sessions&&count(sql,"native_cash_events")==cash&&count(sql,"native_operation_receipts")==receipts,"live sessions and business rows are unchanged by snapshot sanitation");
         SQLiteDatabase target=SQLiteDatabase.openDatabase(captured.file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READWRITE);try{
@@ -18,9 +35,16 @@ public final class BusinessSnapshotChecks {
             check(count(copy,"native_cash_events")==cash&&count(copy,"native_operation_receipts")==receipts&&count(copy,"native_payroll_reviews")==reviews,"cash, receipts and versioned review audit all survive in exact typed SQLite");
             check(count(copy,"native_cash_rider_links")==riderLinks&&count(copy,"store_billing_local")==sourceCells,"explicit rider mappings, source aliases and durable read queue survive full physical snapshot");
             for(int i=0;i<autoTables.length;i++)check(count(copy,autoTables[i])==autoCounts[i],"exact automatic order/history/exclusion/reconciliation backup: "+autoTables[i]);
+            JSONObject restoredFleet=new JSONObject(copy.call("sql.query",new JSONObject().put("sql","SELECT data FROM fleet_snapshot WHERE id=1")).getJSONArray("results").getJSONObject(0).getString("data"));
+            JSONArray restoredBikes=restoredFleet.getJSONArray("bikes");
+            JSONObject restoredLifecycle=restoredBikes.getJSONObject(restoredBikes.length()-1).getJSONArray("history").getJSONObject(0).getJSONObject("serviceLifecycle");
+            check(restoredLifecycle.getString("phase").equals("received")&&restoredLifecycle.getJSONObject("completion").getString("invoiceId").equals("snapshot-invoice")&&restoredLifecycle.getJSONObject("workCorrections").getJSONObject("snapshot-invoice:line:0").getString("label").equals("Χειροκίνητη διόρθωση ανάκτησης"),"restored SQLite preserves full nested serviceLifecycle, provenance and manual corrections");
             JSONObject state=copy.call("sql.query",new JSONObject().put("sql","SELECT phase,generation FROM native_primary_state WHERE id=1")).getJSONArray("results").getJSONObject(0);check(state.getString("phase").equals("needs_recovery")&&state.getString("generation").isEmpty(),"restored DB never reactivates the previous Server identity");
         }finally{target.close();}
         JSONObject proof=NativeDatabaseSnapshot.verifyIsolated(captured.file,captured.manifest,new File(directory,"probe"));check(proof.getBoolean("restoreVerified")&&proof.getBoolean("isolated"),"actual independent SQLite restore, schema/row checks, read/write/rollback and integrity proof");
+        check(proof.getJSONObject("fleetCloud").getLong("appliedCursor")==65,"isolated backup proves the local Fleet watermark");
+        JSONObject forged=new JSONObject(captured.manifest.toString());forged.getJSONObject("fleetCloud").put("appliedCursor",66);
+        try{NativeDatabaseSnapshot.verifyReadOnly(captured.file,forged);throw new AssertionError("inflated coverage accepted");}catch(IOException expected){}
         check(count(sql,"auth_sessions")==sessions&&count(sql,"native_payroll_reviews")==reviews,"isolated restore never touches the live database");
         check(count(sql,"native_backup_pins")>=1,"immutable document versions pinned until archive preparation completes");NativeDatabaseSnapshot.release(db,captured.id);check(count(sql,"native_backup_pins")==0,"archive pins released explicitly after checkpoint");
         try(RandomAccessFile file=new RandomAccessFile(captured.file,"rw")){file.seek(128);file.write(0xff);}boolean rejected=false;try{NativeDatabaseSnapshot.verifyIsolated(captured.file,captured.manifest,new File(directory,"probe"));}catch(IOException expected){rejected=true;}check(rejected,"corrupt SQLite rejected before isolated open or production restore");

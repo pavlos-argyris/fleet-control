@@ -1,3 +1,4 @@
+import { preserveServiceCorrections, serviceLifecycleMetrics } from '../maintenance/service-lifecycle.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { applyFleetWorkspacePlan, fleetWorkspaceEvent } from './workspace-write.js';
 import { projectMachineData } from '../machines/projection.js';
@@ -61,11 +62,14 @@ async function prepare(db,op,now,expectedMachineRevision) {
   if (!machine||machine.deleted) throw fleetError(404,'fleet_machine_missing');
   if (expectedMachineRevision!==undefined&&machine.revision!==expectedMachineRevision) throw blocked();
   if (other.results.length>1000||!before&&other.results.length>=500) throw blocked('fleet_history_edit_limit');
-  const saved={...before,id:recordId,type:kind==='mileage'?'check':'service',...data};
+  const proposed={...before,id:recordId,type:kind==='mileage'?'check':'service',...data};
+  const changedFields=Object.keys(data).filter(field=>stableReviewJson(before?.[field])!==stableReviewJson(data[field]));
+  const saved=kind==='service'?preserveServiceCorrections(before,proposed,changedFields):proposed;
   if (stableReviewJson(saved)===current?.data) return [];
   if (!before) saved.createdAt=now;
   saved.updatedAt=now;
-  const updated=fleetHistoryMetrics(rowData(machine),before,saved,other.results);
+  const metrics=saved.serviceLifecycle?serviceLifecycleMetrics:fleetHistoryMetrics;
+  const updated={...metrics(rowData(machine),before,saved,other.results)};
   updated.updatedAt=now;
   return [fleetWorkspaceEvent(op,current,saved),fleetWorkspaceEvent({kind:'machine',machineId,recordId:machineId},machine,updated)];
 }
