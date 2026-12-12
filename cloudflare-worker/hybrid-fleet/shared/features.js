@@ -14,3 +14,6 @@ export const serviceLifecycleEnabled = env => workspaceEnabled(env) && maintenan
 export const digitalFolderEnabled = env => fleetWebReadEnabled(env) && env.FLEET_DIGITAL_FOLDER === '1';
 export const digitalFolderWritesEnabled = env => workspaceEnabled(env) && digitalFolderEnabled(env);
 export const complianceSyncEnabled = env => digitalFolderEnabled(env) || env.FLEET_COMPLIANCE_SYNC === '1';
+
+export const insuranceEnabled = env => digitalFolderEnabled(env) && env.FLEET_INSURANCE_ENABLED === '1';
+export const insuranceWritesEnabled = env => workspaceEnabled(env) && insuranceEnabled(env);

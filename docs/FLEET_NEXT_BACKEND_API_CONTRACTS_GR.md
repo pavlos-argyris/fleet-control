@@ -41,3 +41,27 @@
 - `GET /api/fleet-sync/v1/compliance-delta?cursor=<n>` → `{ epoch, changes, nextCursor, hasMore }` (bounded σε `192 KiB` / 24 εγγραφές)
 - `GET /api/fleet-sync/v1/compliance-document?sha256=<hex64>` → επαληθευμένο streaming PDF μόνο αν υπάρχει ενεργή/ιστορική αναφορά
 - `POST /api/fleet-sync/v1/compliance-ack` (`sync-read-write`) → `{ cursor }` μονοτονικό ACK
+
+---
+
+## Φάση 2 — #152 Ασφάλειες (`FLEET_INSURANCE_ENABLED=1`, προϋποθέτει `FLEET_DIGITAL_FOLDER=1`)
+
+**Migration**: `cloudflare-worker/hybrid-fleet/migrations/0021_fleet_insurance.sql`
+**Πίνακες**: `fleet_insurance_policies`, `fleet_insurance_history`
+**Επαναχρησιμοποίηση PDF**: Κάθε PDF αποθηκεύεται μία φορά στο `fleet_document_blobs` / R2 (`sha256/<hex>`) και καταχωρίζεται στον Ψηφιακό φάκελο (`category='insurance'`, `source_module='insurance'`), χωρίς διπλά bytes.
+
+### Endpoints Web (`/api/fleet-web/v1/insurance`)
+
+| Method | Path | Περιγραφή |
+| --- | --- | --- |
+| `GET` | `/api/fleet-web/v1/insurance/summary?status=<filter>` | Μετρητές στόλου (`active`, `expiringSoon`, `expired`, `upcomingOnly`, `unknown`, `withGaps`, `withOverlaps`) και φιλτραρισμένες μηχανές (`expiring_30d`, `active`, `expired`, `upcoming_only`, `unknown`). Περιλαμβάνει `basedOnRecordedDataOnly: true`. |
+| `GET` | `/api/fleet-web/v1/insurance?machineId=<id>&includeArchived=0\|1` | Πλήρες ιστορικό συμβολαίων, τρέχουσα κάλυψη (`activePolicy`, `upcomingPolicies`, `latestExpiredPolicy`), αυτόματη μετάβαση βάσει ημερομηνίας/ώρας `Europe/Athens`, κενά (`gaps`, `currentUncoveredGap`) και επικαλύψεις (`overlaps`). |
+| `GET` | `/api/fleet-web/v1/insurance/:policyId` | Λεπτομέρειες συμβολαίου + πλήρες `history` αλλαγών. |
+| `POST` | `/api/fleet-web/v1/insurance/extract` | Προαιρετική δωρεάν εξαγωγή προεπισκόπησης από PDF (`multipart/form-data` ή JSON `{ machineId, documentId }`) — **μηδέν εγγραφές στη βάση**, επιστρέφει `plate_mismatch` warning χωρίς αυτόματη μεταφορά σε άλλη μηχανή. |
+| `POST` | `/api/fleet-web/v1/insurance` | Καταχώριση/ανανέωση συμβολαίου (`multipart/form-data` ή JSON με `existingDocumentId`/`existingSha256` ή χωρίς PDF). Ποτέ δεν διαγράφει ή αντικαθιστά παλαιότερο συμβόλαιο. Άγνωστο κόστος = `costCents: null`. |
+| `PATCH` | `/api/fleet-web/v1/insurance/:policyId` | Χειροκίνητη διόρθωση (`operationId`, `expectedRevision`) με καταγραφή `manualFields` και audit ιστορικό. |
+| `POST` | `/api/fleet-web/v1/insurance/:policyId/archive` | Αρχειοθέτηση (`operationId`, `expectedRevision`, `reason`) χωρίς απώλεια PDF/ιστορικού. |
+
+### Εσωτερικά Συμβόλαια Εξαγωγής
+- `exportInsuranceObligations(db, now)` (`insurance/insurance-status.js`) → προς `#154` (ειδοποιήσεις & υποχρεώσεις).
+- `exportInsuranceCosts(db, { machineId, fromDate, toDate })` (`insurance/insurance-status.js`) → προς `#155` (οικονομικά· άγνωστο κόστος = `null`, ποτέ `0`).

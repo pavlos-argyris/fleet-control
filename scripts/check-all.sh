@@ -110,6 +110,7 @@ node scripts/test-hybrid-fleet-preflight.mjs
 node scripts/test-hybrid-fleet-invoice-recovery.mjs
 node scripts/test-fleet-cloud-replay.mjs
 node scripts/test-fleet-digital-folder.mjs
+node scripts/test-fleet-insurance.mjs
 node scripts/test-fleet-cloud-invoice-id-parity.mjs
 node scripts/test-hybrid-fleet-impact-reader.mjs
 node scripts/test-hybrid-fleet-impact-layout.mjs
