@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { globSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
@@ -14,23 +16,43 @@ assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).tr
 assert.ok(process.env.CLOUDFLARE_ACCOUNT_ID === account && process.env.CLOUDFLARE_API_TOKEN,
   'Expected the existing production Cloudflare account credentials');
 
-async function workerInfo(resource) {
-  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${worker}/${resource}`, {
-    headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
+const require = createRequire(new URL('../cloudflare-worker/package.json', import.meta.url));
+const { hash } = createRequire(require.resolve('wrangler/package.json'))('blake3-wasm');
+const root = `/accounts/${account}/workers`;
+const script = `${root}/scripts/${worker}`;
+
+async function request(path, { method = 'GET', body, token = process.env.CLOUDFLARE_API_TOKEN } = {}) {
+  const headers = { Authorization: `Bearer ${token}` };
+  if (typeof body === 'string') headers['Content-Type'] = 'application/json';
+  const response = await fetch('https://api.cloudflare.com/client/v4' + path, {
+    method, headers, body,
     signal: AbortSignal.timeout(30000)
   });
-  if (!response.ok) throw new Error(`Could not read Worker ${resource} (HTTP ${response.status})`);
+  if (!response.ok) throw new Error(`Cloudflare ${method} ${path} failed (HTTP ${response.status})`);
   const payload = await response.json();
-  assert.equal(payload.success, true);
+  if (!payload.success) throw new Error(`Cloudflare rejected ${method} ${path}`);
   return payload.result;
 }
 
-const [settings, deployments, subdomain] = await Promise.all([
-  workerInfo('settings'), workerInfo('deployments'), workerInfo('subdomain')
+const workerInfo = resource => request(`${script}/${resource}`);
+async function verifyRemoteVersion() {
+  const [deployments, versions] = await Promise.all([workerInfo('deployments'), workerInfo('versions')]);
+  assert.deepEqual(deployments.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
+  assert.equal(versions.items[0]?.id, previous, 'A different Worker version was uploaded');
+  assert.equal(execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }).split('\t')[0], tested);
+}
+const [settings, subdomain, version] = await Promise.all([
+  workerInfo('settings'), workerInfo('subdomain'), workerInfo('versions/' + previous), verifyRemoteVersion()
 ]);
-assert.deepEqual(deployments.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
 assert.equal(subdomain.enabled, true);
 assert.equal(subdomain.previews_enabled, false);
+const runtime = version.resources.script_runtime;
+assert.equal(runtime.compatibility_date, settings.compatibility_date);
+const bindingIdentity = binding => [binding.name, binding.type, binding.id || binding.database_id,
+  binding.bucket_name, binding.service, binding.environment, binding.type === 'plain_text' ? binding.text : undefined];
+const identities = bindings => bindings.map(bindingIdentity).sort((a,b) => a[0].localeCompare(b[0]));
+const sameBindings = (a,b) => JSON.stringify(identities(a)) === JSON.stringify(identities(b));
+assert.ok(sameBindings(settings.bindings, version.resources.bindings), 'The active Worker configuration changed');
 const bindings = new Map(settings.bindings.map(binding => [binding.name, binding]));
 assert.ok(bindings.get('FLEET_DB')?.type === 'd1' && bindings.get('FLEET_DB').id === database);
 assert.ok(bindings.get('FLEET_DOCUMENTS')?.type === 'r2_bucket' && bindings.get('FLEET_DOCUMENTS').bucket_name === bucket);
@@ -40,8 +62,20 @@ for (const name of ['FLEET_WORKSPACE_AUTHORITY', 'FLEET_WORKSPACE_SCHEMA', 'FLEE
 }
 const lifecycle = bindings.get('FLEET_SERVICE_LIFECYCLE');
 assert.ok(!lifecycle || lifecycle.type === 'plain_text' && lifecycle.text === '0', 'Service lifecycle writes must be closed before rollout');
+const versionBindings = version.resources.bindings.filter(binding => binding.type !== 'secret_text').map(binding => {
+  const { name, type, text, service, environment, bucket_name, id, database_id } = binding;
+  assert.ok(['plain_text','service','d1','r2_bucket','assets'].includes(type), 'An unsupported binding requires review');
+  return { name, type, text, service, environment, bucket_name, id:id || database_id };
+});
+if (!lifecycle) versionBindings.push({name:'FLEET_SERVICE_LIFECYCLE',type:'plain_text',text:'0'});
 const service = bindings.get('FLEET_INVOICE_READER');
 const example = JSON.parse(readFileSync('cloudflare-worker/wrangler.hybrid-transfer.example.jsonc', 'utf8'));
+const { html_handling, not_found_handling, run_worker_first } = example.assets;
+assert.deepEqual(runtime.assets.raw_run_worker_first, run_worker_first);
+assert.equal(runtime.assets.html_handling, html_handling);
+assert.equal(runtime.assets.not_found_handling, not_found_handling);
+assert.equal(runtime.assets.base_path, '/');
+assert.equal(runtime.assets.serve_directly, true);
 const config = {
   name: worker,
   main: '../cloudflare-worker/hybrid-fleet/worker.js',
@@ -51,20 +85,75 @@ const config = {
   preview_urls: false,
   keep_vars: true,
   assets: { ...example.assets, directory: './fleet-cloud-ui' },
-  vars: {
-    FLEET_CLASSIC_UI: '1',
-    FLEET_SERVICE_LIFECYCLE: '0',
-    FLEET_WORKSPACE_MAINTENANCE: '1',
-    FLEET_WORKSPACE_DOCUMENTS: '1'
-  },
+  vars: { FLEET_SERVICE_LIFECYCLE: '0' },
   d1_databases: [{ binding: 'FLEET_DB', database_name: worker, database_id: database }],
   r2_buckets: [{ binding: 'FLEET_DOCUMENTS', bucket_name: bucket }],
   services: [{ binding: service.name, service: service.service, environment: service.environment }]
 };
 const configPath = '../.build/fleet-cloud-ui-upload.json';
 writeFileSync('.build/fleet-cloud-ui-upload.json', JSON.stringify(config));
-const wrangler = ['--no-install', 'wrangler', 'versions', 'upload', '--config', configPath, '--keep-vars'];
-execFileSync('npx', [...wrangler, '--dry-run'], { cwd: 'cloudflare-worker', stdio: 'inherit' });
-assert.equal(execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }).split('\t')[0], tested);
-execFileSync('npx', [...wrangler, '--strict', '--tag', 'fleet-ui-' + tested, '--message', 'Fleet Next Premium Teal with lifecycle writes closed'],
-  { cwd: 'cloudflare-worker', stdio: 'inherit' });
+execFileSync('npx', ['--no-install', 'wrangler', 'versions', 'upload', '--config', configPath, '--strict', '--dry-run',
+  '--outdir', '../.build/fleet-cloud-ui-worker'], { cwd: 'cloudflare-worker', stdio: 'inherit' });
+
+const assetDir = '.build/fleet-cloud-ui';
+const contentTypes = { '.js':'application/javascript', '.css':'text/css', '.html':'text/html', '.png':'image/png' };
+const manifest = {}, content = new Map();
+for (const file of globSync('fleet-ui/**/*', { cwd: assetDir }).sort()) {
+  const full = `${assetDir}/${file}`;
+  const info = lstatSync(full);
+  if (info.isDirectory()) continue;
+  const extension = extname(file), type = contentTypes[extension];
+  assert.ok(info.isFile() && type, 'Unexpected file in the Cloud UI bundle');
+  const data = readFileSync(full), base64 = data.toString('base64');
+  const key = hash(base64 + extension.slice(1)).toString('hex').slice(0,32);
+  manifest['/' + file.split(sep).join(posix.sep)] = { hash:key, size:data.length };
+  content.set(key, { data, base64, type });
+}
+assert.ok(manifest['/fleet-ui/index.html'] && manifest['/fleet-ui/cloud-access.js']);
+const session = await request(`${script}/assets-upload-session`, { method:'POST', body:JSON.stringify({manifest}) });
+assert.ok(session.jwt && Array.isArray(session.buckets));
+const files = session.buckets.flat();
+const claims = JSON.parse(Buffer.from(session.jwt.split('.')[1], 'base64url').toString('utf8'));
+let completion = files.length ? '' : session.jwt;
+if (claims.wrangler_single_asset_uploads) {
+  for (const key of files) {
+    const asset = content.get(key);
+    assert.ok(asset, 'Cloudflare requested an unknown asset');
+    const result = await request(`${root}/assets/upload/${key}`, { method:'POST',
+      body:new Blob([asset.data], {type:asset.type}), token:session.jwt });
+    completion = result?.jwt || completion;
+  }
+} else {
+  for (const bucket of session.buckets) {
+    if (!bucket.length) continue;
+    const form = new FormData();
+    for (const key of bucket) {
+      const asset = content.get(key);
+      assert.ok(asset, 'Cloudflare requested an unknown asset');
+      form.append(key, new Blob([asset.base64], {type:asset.type}), key);
+    }
+    const result = await request(`${root}/assets/upload?base64=true`, { method:'POST', body:form, token:session.jwt });
+    completion = result?.jwt || completion;
+  }
+}
+assert.ok(completion, 'Missing verified asset upload receipt');
+
+const main = 'worker.js';
+const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
+  compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'Fleet Next Premium Teal with lifecycle writes closed'},
+  assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
+const form = new FormData();
+form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
+form.append(main, new Blob([readFileSync('.build/fleet-cloud-ui-worker/' + main)], {type:'application/javascript+module'}), main);
+await verifyRemoteVersion();
+const uploaded = await request(`${script}/versions`, {method:'POST',body:form});
+const candidate = await workerInfo('versions/' + uploaded.id);
+assert.equal(candidate.annotations['workers/tag'], metadata.annotations['workers/tag']);
+assert.deepEqual(candidate.resources.script_runtime, runtime, 'The candidate changed Worker runtime settings');
+const expected = new Map(bindings);
+expected.set('FLEET_SERVICE_LIFECYCLE', {name:'FLEET_SERVICE_LIFECYCLE',type:'plain_text',text:'0'});
+assert.ok(sameBindings(candidate.resources.bindings,[...expected.values()]), 'The candidate changed Worker bindings');
+const after = await workerInfo('deployments');
+assert.deepEqual(after.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
+console.log(`Verified inactive Fleet Worker Version ID: ${uploaded.id}`);

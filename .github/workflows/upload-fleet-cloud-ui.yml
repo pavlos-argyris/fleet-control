@@ -47,7 +47,7 @@ jobs:
       - name: Package the Fleet UI from the tested source
         if: steps.request.outputs.upload == 'true'
         run: node scripts/prepare-fleet-cloud-ui.mjs
-      - name: Stage Premium Teal on the existing Fleet Worker with lifecycle writes closed
+      - name: Stage and verify an inactive Premium Teal Worker version
         if: steps.request.outputs.upload == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
