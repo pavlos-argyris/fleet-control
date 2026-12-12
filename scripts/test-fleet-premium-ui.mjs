@@ -134,7 +134,16 @@ try {
   assert.equal(await page.locator('html').getAttribute('data-fleet-theme'),'dark');
   for (const width of [320,375,414,768,1440]) {
     await page.setViewportSize({width,height:900});
-    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`horizontal overflow at ${width}`);
+    const overflow = await page.evaluate(()=>{
+      const {clientWidth,scrollWidth} = document.documentElement;
+      if (scrollWidth <= clientWidth) return null;
+      const elements = Array.from(document.querySelectorAll('body *')).flatMap(element=>{
+        const {left,right,width} = element.getBoundingClientRect();
+        return width && right > clientWidth + 1 ? [[element.tagName,element.id,element.getAttribute('class'),left,right]] : [];
+      });
+      return {clientWidth,scrollWidth,elements:elements.slice(0,20)};
+    });
+    assert.equal(overflow,null,`horizontal overflow at ${width}: ${JSON.stringify(overflow)}`);
     for (const control of await page.locator('.pt-nav-button').all()) {
       const bounds = await control.boundingBox();
       assert(bounds.height>=44 && bounds.width>=44,`touch target at ${width}`);

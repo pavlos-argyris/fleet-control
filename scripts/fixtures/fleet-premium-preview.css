@@ -22,6 +22,7 @@
 .pt-preview-error { color:var(--pt-danger); font-size:.84rem; }
 .pt-preview-cost { font-weight:750; }
 @media (max-width:767px) {
+  #cloudFleetShell .topbar:has(> .pt-preview-badge) { flex-wrap:wrap; }
   .pt-preview-grid { grid-template-columns:1fr; }
   .pt-preview-header { align-items:start; flex-direction:column; }
   .pt-preview-badge { font-size:.6rem; margin:0; max-width:80px; line-height:1.1; }
