@@ -90,3 +90,29 @@
 ### Εσωτερικά Συμβόλαια Εξαγωγής
 - `exportKteoObligations(db, now)` (`kteo/kteo-status.js`) → προς `#154`.
 - `exportKteoCosts(db, { machineId, fromDate, toDate })` (`kteo/kteo-status.js`) → προς `#155` (άγνωστο κόστος = `null`).
+
+---
+
+## Φάση 4 — #154 Ειδοποιήσεις & Υποχρεώσεις Στόλου (`FLEET_NOTIFICATIONS_ENABLED=1`, προαιρετικά `FLEET_WEB_PUSH_ENABLED=1`)
+
+**Migration**: `cloudflare-worker/hybrid-fleet/migrations/0023_fleet_obligations_notifications.sql`
+**Πίνακες**: `fleet_notification_events`, `fleet_admin_push_subscriptions`, `fleet_notification_runs`
+**Ζώνη ώρας**: `Europe/Athens` (καθαρή ημερολογιακή διαφορά χωρίς DST drift).
+**Κανόνας λειτουργίας**: Τρέχει στο `scheduled()` cron του Cloudflare Worker ανεξάρτητα από το αν ο Android Server είναι online ή offline.
+
+### Endpoints Web (`/api/fleet-web/v1/obligations`, `/api/fleet-web/v1/notifications`)
+
+| Method | Path | Περιγραφή |
+| --- | --- | --- |
+| `GET` | `/api/fleet-web/v1/obligations?domain=insurance\|kteo&bucket=overdue\|due_7d\|due_30d\|gaps\|unknown&machineId=<id>` | Συγκεντρωτική λίστα υποχρεώσεων στόλου (μόνο `insurance` & `kteo`), μετρητές (`overdue`, `due7d`, `due30d`, `gaps`, `unknown`), ταξινόμηση προτεραιότητας και `deepLink` (`/fleet-ui/#/machines/:id/:domain`). |
+| `GET` | `/api/fleet-web/v1/notifications?status=&domain=&machineId=&limit=50` | Λίστα δημιουργημένων ειδοποιήσεων (30, 15, 7, 1 ημέρα πριν, καθημερινή `overdue_daily`, `coverage_gap`) με αληθή κατάσταση παράδοσης (`sent`, `delivery_unavailable`, `delivery_failed`, `acknowledged`, `cancelled`). |
+| `POST` | `/api/fleet-web/v1/notifications/:id/acknowledge` | Επιβεβαίωση/ανάγνωση ειδοποίησης από διαχειριστή. |
+| `POST` | `/api/fleet-web/v1/notifications/evaluate` | Χειροκίνητη εκτέλεση ελέγχου & συγχρονισμού ειδοποιήσεων. |
+| `GET` | `/api/fleet-web/v1/notifications/push-config` | Ρυθμίσεις admin-only Web Push (`webPushEnabled`, `vapidPublicKey`, ενεργές συσκευές διαχειριστή). |
+| `POST` | `/api/fleet-web/v1/notifications/push-subscriptions` | Εγγραφή PushSubscription διαχειριστή (`endpoint`, `keys.p256dh`, `keys.auth`). |
+| `DELETE` | `/api/fleet-web/v1/notifications/push-subscriptions/:id` | Απενεργοποίηση συνδρομής push διαχειριστή. |
+
+### Απαιτούμενα Secrets/Vars για Web Push (μόνο όταν ενεργοποιηθεί `FLEET_WEB_PUSH_ENABLED=1`)
+- `FLEET_VAPID_PUBLIC_KEY` (var, 65-byte uncompressed P-256 base64url)
+- `FLEET_VAPID_PRIVATE_KEY` (Cloudflare Secret, 32-byte raw base64url ή JWK — **ποτέ** στο Git)
+- `FLEET_VAPID_SUBJECT` (var, π.χ. `mailto:admin@example.invalid`)
