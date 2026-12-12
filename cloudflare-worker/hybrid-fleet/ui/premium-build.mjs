@@ -28,6 +28,7 @@ export function premiumApp(app) {
     '              receivedOn: entry.receivedOn, invoiceRecordedAt: entry.invoiceRecordedAt,',
     '              requestedWork: entry.requestedWork, confirmedWork: entry.confirmedWork',
     '            } : {}),',
+    '            ...(cloudSession && Array.isArray(entry.invoiceJobs) ? { invoiceJobs: entry.invoiceJobs } : {}),',
     '            appointmentId:String(entry.appointmentId'
   ].join('\n'));
   app = replaceOnce(app, '      const taskList = tasks.length',
@@ -81,7 +82,61 @@ export function premiumApp(app) {
     '    }',
     '    const progressModel = qrProgressModel(data);'
   ].join('\n'));
+  app = replaceOnce(app, '    elements.historyEntryDialog.showModal();', [
+    '    if (cloudSession) elements.historyEntryForm.dataset.serviceFields = historyServiceFields();',
+    '    elements.historyEntryDialog.showModal();',
+    '  }',
+    '',
+    '  function historyServiceFields() {',
+    '    return JSON.stringify([elements.historyEntryKm.value, elements.historyEntryDate.value, elements.historyEntryWorkshop.value,',
+    '      elements.historyEntryCost.value, elements.historyEntryNotes.value, elements.historyEntryOilChanged.checked,',
+    '      elements.historyEntryMajorService.checked, ...Array.from(elements.historyEntryTaskInputs, input => input.checked)]);'
+  ].join('\n'));
+  app = replaceOnce(app, '    const selected = isService ? Array.from(elements.historyEntryTaskInputs)', [
+    '    if (cloudSession && isService && elements.historyEntryForm.dataset.serviceFields === historyServiceFields()) {',
+    '      const files = selectedInvoiceFiles(elements.historyEntryInvoiceFile);',
+    '      const qr = elements.historyEntryInvoiceQrValue.value;',
+    '      if (files.length || qr) {',
+    '        const error = invoiceSelectionError(entry, files, qr, Boolean(qr && !files.length));',
+    '        elements.historyEntryError.textContent = error;',
+    '        if (error) return;',
+    '        try {',
+    '          if (files.length) await queueServiceDocuments(bike.id, entry.id, files, qr);',
+    '          else await queueExistingServiceQr(bike, entry, qr);',
+    '          elements.historyEntryDialog.close();',
+    '          showToast("Το τιμολόγιο μπήκε στην ουρά για το επιλεγμένο service.");',
+    '          processServiceOutbox();',
+    '        } catch (failure) { elements.historyEntryError.textContent = failure.message; }',
+    '        return;',
+    '      }',
+    '    }',
+    '    const selected = isService ? Array.from(elements.historyEntryTaskInputs)'
+  ].join('\n'));
+  app = replaceOnce(app, "'outbox',entryId,{bikeId,entryId,items,authorityGeneration:",
+    "'outbox',cloudSession ? crypto.randomUUID() : entryId,{bikeId,entryId,items,authorityGeneration:");
   return app;
+}
+
+export function premiumServiceModel(model) {
+  const updated = replaceOnce(model, "    const rawStatus=String(data.qrProcessingStatus||'processing');", [
+    '    const cloudJob = entry.invoiceJobs?.find(job => String(job.jobId) === String(data.qrJobId));',
+    "    const proven = attachment?.ocr?.reviewStatus === 'confirmed' && Boolean(attachment.ocr.confirmedAt) &&",
+    "      !cloudJob?.reason && (!data.qrProcessingError || cloudJob == null);",
+    "    const rawStatus=proven ? 'completed' : String(data.qrProcessingStatus||'processing');",
+    '    if (proven) {',
+    '      data.qrProcessingStatus = rawStatus;',
+    '      data.qrProcessingError = "";',
+    '    }'
+  ].join('\n'));
+  return replaceOnce(updated, "}else if(rawStatus==='processing'){", "}else if(rawStatus==='processing'&&!cloudJob){");
+}
+
+export function premiumFollowup(followup) {
+  const actions = 'A().cloudQueue?Boolean(cloudRetryItem(r)):failed&&(r.canRestart||r.canRetry)';
+  followup = replaceOnce(followup, actions,
+    'A().cloudQueue?(Boolean(cloudRetryItem(r)) || (failed && r.historicalQr && r.qrUrl)):failed&&(r.canRestart||r.canRetry)');
+  return replaceOnce(followup, 'if(A().cloudQueue)await submitCloudRetry([r],dialog,context);else{await A().retry(r);await load();}',
+    'if(A().cloudQueue&&cloudRetryItem(r))await submitCloudRetry([r],dialog,context);else{await A().retry(r);await load();}');
 }
 
 export function premiumPage(page, version) {

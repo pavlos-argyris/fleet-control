@@ -28,6 +28,11 @@ console.log('PASS Impact structured layout: exact 20 columns, fiscal identity, i
 
 const evidence=compactImpactEvidence(portalFixture());
 assert.ok(evidence);
+const responsive=portalFixture();
+responsive.push(structuredClone(responsive[0]));
+assert.deepEqual(compactImpactEvidence(responsive),evidence);
+responsive.at(-1).rows[1].cells[2]='Άλλη περιγραφή';
+assert.equal(compactImpactEvidence(responsive),null);
 assert.ok(!JSON.stringify(evidence).includes('ΣΥΝΘΕΤΙΚΟΣ ΛΗΠΤΗΣ'));
 assert.equal(impactPdfProof(evidence,portalText).ok,true);
 assert.equal(impactPdfProof(evidence,portalText.replace('123456789012345','123456789012346')).reason,'pdf_mark_mismatch');
@@ -58,7 +63,7 @@ assert.equal(impactPdfProof(compatible,normalizeImpactPdfNumber(compatible,padde
 for(const [mutate,reason] of [
   [t=>t[0].rows[1].cells.splice(6,0,''),'incomplete_item_row'],
   [t=>t[0].rows[1].cells.pop(),'incomplete_item_row'],
-  [t=>t.push(portalFixture()[0]),'ambiguous_item_table'],
+  [t=>{const other=portalFixture()[0];other.rows[1].cells[2]='Άλλη περιγραφή';t.push(other);},'ambiguous_item_table'],
   [t=>t[0].rows[0].cells[6]='Unknown column','ambiguous_item_table'],
   [t=>t[0].rows.pop(),'summary_amount_mismatch']
 ]){

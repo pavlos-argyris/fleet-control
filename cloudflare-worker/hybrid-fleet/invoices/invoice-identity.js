@@ -46,3 +46,21 @@ export const visibleReconciledInvoice = `NOT EXISTS (
   WHERE a.machine_id=i.machine_id AND a.service_id=i.service_id AND a.duplicate_id=i.record_id
     AND a.duplicate_revision=i.revision AND a.reversed_at IS NULL
 )`;
+
+export async function confirmedInvoiceForServiceQr(db,bucket,machineId,serviceId,qrUrl) {
+  if (!bucket || !qrUrl || !machineId || !serviceId) return null;
+  const {results}=await db.prepare(`SELECT i.record_id,i.service_id,i.data FROM fleet_records i
+    WHERE i.kind='invoice' AND i.machine_id=? AND i.service_id=? AND i.deleted=0 AND ${visibleReconciledInvoice}
+    AND COALESCE(json_extract(i.data,'$.documentOnly'),0)=0
+    AND COALESCE(json_extract(i.data,'$.reviewedAt'),'')<>'' AND json_extract(i.data,'$.qrUrl')=?
+    AND NOT EXISTS(SELECT 1 FROM fleet_records other WHERE other.kind='invoice' AND other.deleted=0
+      AND (other.machine_id<>i.machine_id OR other.service_id<>i.service_id)
+      AND COALESCE(json_extract(other.data,'$.reviewedAt'),'')<>''
+      AND json_extract(other.data,'$.qrUrl')=json_extract(i.data,'$.qrUrl'))
+    LIMIT 2`).bind(machineId,serviceId,qrUrl).all();
+  if (results.length!==1) return null;
+  const {sha256,size}=JSON.parse(results[0].data);
+  if (!/^[a-f0-9]{64}$/.test(sha256||'') || !Number.isSafeInteger(size) || size<=0) return null;
+  const object=await bucket.head('sha256/'+sha256);
+  return object?.size===size && object?.checksums?.toJSON()?.sha256===sha256 ? results[0] : null;
+}

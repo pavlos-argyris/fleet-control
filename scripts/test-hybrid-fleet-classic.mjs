@@ -30,6 +30,7 @@ const lifecycleReport=(name,sequence,options={})=>({
   pdfBase64:Buffer.from('%PDF-1.4\nSynthetic lifecycle '+sequence+'\n%%EOF').toString('base64')
 });
 const rawPdf = Buffer.from('%PDF-1.4\nSynthetic manual attachment\n%%EOF');
+const unreadPdf = Buffer.from('%PDF-1.4\nSynthetic initially unreadable invoice\n%%EOF');
 const photo = Buffer.from([255,216,255,224,0,4,0,0,255,217]);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const api = '/fleet-ui/api/';
@@ -53,7 +54,7 @@ for (const [file, module] of Object.entries(code.metafile.inputs)) {
     file + ' must access Fleet data through its domain interfaces');
 }
 let lifecycleReaderEntered, lifecycleReaderResume;
-let invoiceReads = 0, retryReads = 0, batchReads = 0, automaticKm='8800';
+let invoiceReads = 0, retryReads = 0, batchReads = 0, unreadReads = 0, automaticKm='8800';
 const runtime = new Miniflare(convertV4MiniflareOptions({
   modules:true, script:code.outputFiles[0].text, compatibilityDate:'2026-09-05',
   d1Databases:{ FLEET_DB:'classic-ui-fixture', ANDROID_DB:'classic-android-fixture' }, r2Buckets:['FLEET_DOCUMENTS'],
@@ -68,6 +69,15 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
     FLEET_CLASSIC_ASSETS:asset,
     FLEET_INVOICE_READER:async request => {
       const {qrUrl,sourceSha256}=await request.json();
+      if (sourceSha256===digest(rawPdf)) return Response.json({error:'invoice_pdf_needs_ocr_or_review'},{status:422});
+      if (qrUrl.endsWith('/unread')) {
+        const pdfBase64=unreadPdf.toString('base64');
+        if (++unreadReads===1) return Response.json({pdfBase64,rawText:'',documentOrigin:'provider-pdf',readIssue:'invoice_pdf_needs_ocr_or_review'});
+        const result=lifecycleReport('Εργασία 1','12',{plate:'ΖΧΖ 555',km:'9130'});
+        return Response.json({...result,pdfBase64,documentOrigin:'provider-pdf'});
+      }
+      if (qrUrl.endsWith('/explicit-overrides-legacy')) return Response.json(lifecycleReport('Εργασία 1','13',
+        {plate:'ΖΧΖ 555',km:'9130'}));
       if (sourceSha256===digest(lifecyclePdf)) {
         const result=lifecycleReport('Εργασία αλλαγής λαδιών','01');
         result.rawText=result.rawText.replace('Εργασία 3 1,00','Επισκευή φρένου 2,00')
@@ -209,6 +219,12 @@ try {
   assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * * *'})).outcome,'ok');
   const complete = await reply(await get('service-documents/jobs/'+queued.jobId),200);
   assert.equal(complete.status,'completed');
+  const legacyRestartPath='admin/service-documents/restart';
+  const oldId=randomUUID();
+  const recovered=await reply(await post(legacyRestartPath,{jobId:oldId,bikeId,entryId:serviceId,qrUrl:scan.value}),200);
+  assert.equal(recovered.jobId,queued.jobId);
+  assert.equal(recovered.documentId,complete.documentId);
+  await reply(await post(legacyRestartPath,{jobId:oldId,bikeId,entryId:initialId,qrUrl:scan.value}),404);
   if (beforeDisabledInvoice) {
     const after=await db.prepare("SELECT revision,data FROM fleet_records WHERE kind='service' AND record_id=?").bind(serviceId).first();
     assert.deepEqual(after,beforeDisabledInvoice,'With lifecycle disabled, a verified QR cannot change existing service state');
@@ -340,6 +356,19 @@ try {
   await page.locator('#bikeList .bike-card').waitFor();
   assert.equal(await page.evaluate(()=>window.FleetFollowupAdapter?.cloudQueue),true,
     'The packaged independent Cloudflare UI must expose the D1 invoice retry adapter');
+  const invoiceStates=await page.evaluate(({legacyInvoiced,qrUrl})=>{
+    const model=window.FleetServiceModel;
+    const old={...legacyInvoiced,updatedAt:'2026-01-01T00:00:00Z',invoiceData:{qrUrl}};
+    const failed={...old,attachments:[],invoiceData:{qrUrl,qrProcessingStatus:'error'}};
+    const queued={...old,attachments:[],invoiceData:{qrUrl,qrJobId:'queued-fixture',qrProcessingStatus:'processing'},
+      invoiceJobs:[{jobId:'queued-fixture',queueStatus:'queued'}]};
+    return [old,failed,queued].map(entry=>{
+      const {status,visible,attention}=model.qrDocumentState(entry,Date.parse('2026-12-12T12:00:00Z'));
+      return {status,visible,attention};
+    });
+  },{legacyInvoiced,qrUrl:scan.value});
+  assert.deepEqual(invoiceStates,[{status:'completed',visible:false,attention:false},
+    {status:'error',visible:true,attention:true},{status:'processing',visible:true,attention:false}]);
   assert.equal(await page.locator('#bikeCount').textContent(),'1');
   assert(await page.getByRole('heading',{name:'Τα μηχανάκια μου'}).isVisible());
   await page.getByRole('button',{name:'Άνοιγμα καρτέλας ΑΑΑ 111'}).click();
@@ -421,13 +450,13 @@ try {
   });
   const submittedFile=page.waitForResponse(response=>response.url()===base+api+'service-documents'&&response.request().method()==='POST');
   await page.locator('#historyEntrySaveButton').click();
-  await page.locator('[data-impact-confirm]').click();
   const uploaded=await submittedFile;
   assert.equal(uploaded.status(),200);
   const uploadedKey=(await uploaded.json()).attachment.key;
   const raw=await get('service-documents/'+uploadedKey.split('/').map(encodeURIComponent).join('/'));
   assert.equal(raw.status,200);
   assert.deepEqual(Buffer.from(await raw.arrayBuffer()),rawPdf);
+  assert.equal((await (await runtime.getWorker()).scheduled({cron:'* * * *'})).outcome,'ok');
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(jsErrors,[]);
   console.log('PASS Chromium original Fleet UI: PIN, mileage, service creation and correction, reminders, targeted QR and attachment links with Android blocked.');
@@ -618,6 +647,47 @@ try {
   assert.equal(matched.attachment.ocr.matchAuthority,'unique-plate-mileage-date');
   assert.ok(matched.attachment.key.includes('/'+serviceId+'/'));
   console.log('PASS atomic QR/PDF batch, duplicate ACK replay, CSRF, cron progress, immutable PDF and strict automatic service matching.');
+
+  const unread={...scan,value:'https://invoice.fixture.invalid/unread',targetedOperationId:randomUUID()};
+  const unreadJob=await reply(await post('service-documents/import-targeted-qr',unread),200);
+  await run();
+  const unreadState=await reply(await get('service-documents/jobs/'+unreadJob.jobId+'?history=1'),200);
+  assert.equal(unreadState.reason,'invoice_pdf_needs_ocr_or_review');
+  const unreadList=await reply(await get('admin/service-documents?paged=1'),200);
+  const originalPdf=unreadList.documents.find(row=>row.jobId===unreadJob.jobId);
+  assert.ok(originalPdf.key);
+  assert.equal(unreadList.documents.filter(row=>row.key===originalPdf.key).length,1);
+  const heldPdf=await get('service-documents/'+originalPdf.key.split('/').map(encodeURIComponent).join('/'));
+  assert.equal(heldPdf.status,200);
+  assert.deepEqual(Buffer.from(await heldPdf.arrayBuffer()),unreadPdf);
+  await reply(await post('service-documents/import-targeted-qr',{...unread,entryId:initialId,targetedOperationId:randomUUID()}),409);
+  await reply(await post(restartPath,{bikeId,entryId:serviceId,jobId:unreadJob.jobId,qrUrl:unread.value}),200);
+  await run();
+  const repaired=await reply(await get('service-documents/jobs/'+unreadJob.jobId+'?history=1'),200);
+  assert.equal(repaired.status,'completed',JSON.stringify(repaired));
+  assert.equal(repaired.attachment.ocr.odometerKm,'9130');
+  assert.ok(repaired.history.some(attempt=>attempt.reason==='invoice_pdf_needs_ocr_or_review'));
+  const settled=await reply(await get('admin/service-documents?paged=1'),200);
+  assert.ok(!settled.documents.some(row=>row.jobId===unreadJob.jobId));
+
+  const legacyQr='https://invoice.fixture.invalid/explicit-overrides-legacy',legacyId=randomUUID();
+  const legacyInput={operationId:legacyId,sourceId:legacyId,source:'legacy-operation',explicitId:'',
+    machineId:bikeId,serviceId:initialId,qrValue:legacyQr,sourceKey:'',sourceSha256:''};
+  await db.prepare(`INSERT INTO fleet_invoice_jobs(operation_id,fingerprint,machine_id,service_id,qr_hash,input,status,reason,available_at,initial_import)
+    VALUES(?,?,?,?,?,?,'review','original_target_conflict',?,1)`).bind(legacyId,digest(legacyId),bikeId,initialId,
+    digest(legacyQr),JSON.stringify(legacyInput),Date.now()).run();
+  const chosen={...scan,value:legacyQr,targetedOperationId:randomUUID()};
+  const choices=await Promise.all([post('service-documents/import-targeted-qr',chosen),post('service-documents/import-targeted-qr',chosen)]);
+  for (const response of choices) assert.equal((await reply(response,200)).jobId,legacyId);
+  assert.deepEqual(JSON.parse(await db.prepare('SELECT input FROM fleet_invoice_jobs WHERE operation_id=?')
+    .bind(legacyId).first('input')).priorInput,legacyInput);
+  await run();
+  const chosenInvoice=await reply(await get('service-documents/jobs/'+legacyId),200);
+  assert.equal(chosenInvoice.status,'completed');
+  assert.ok(chosenInvoice.attachment.key.includes('/'+serviceId+'/'));
+  const savedBeforeLegacy=await reply(await post(restartPath,{bikeId,entryId:serviceId,jobId:legacyId,qrUrl:scan.value}),200);
+  assert.equal(savedBeforeLegacy.invoiceId,complete.invoiceId);
+  await reply(await post('service-documents/import-targeted-qr',{...chosen,entryId:initialId,targetedOperationId:randomUUID()}),409);
 
   const fiscalRow=await db.prepare(`SELECT machine_id,service_id,record_id,revision,data FROM fleet_records
     WHERE kind='invoice' AND machine_id=? AND service_id=? AND record_id=?`)

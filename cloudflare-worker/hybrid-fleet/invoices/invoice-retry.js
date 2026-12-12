@@ -8,14 +8,24 @@ export const retryableInvoiceReasons = [
   'invoice_reader_needs_review','invoice_attempts_exhausted','invoice_reader_temporarily_unavailable',
   'invoice_provider_unavailable','invoice_browser_unavailable','invoice_source_missing','original_attachment_unverified'
 ];
+export const manuallyRetryableInvoiceReasons = [...retryableInvoiceReasons,
+  'invoice_portal_layout_review','invoice_read_incomplete','invoice_pdf_needs_ocr_or_review','invoice_identity_unverified'];
+export const reconcileInvoiceReasons = ['possible_duplicate_invoice','invoice_attempts_exhausted',
+  'invoice_lease_expired','invoice_reader_needs_review','invoice_reader_temporarily_unavailable','invoice_portal_layout_review'];
+const activeOrder = alias => `CASE ${alias}.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END`;
+export const visibleInvoiceJob = `NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs other
+  WHERE j.qr_hash<>'' AND other.qr_hash=j.qr_hash AND other.machine_id=j.machine_id AND other.service_id=j.service_id
+  AND other.status IN ('queued','running','review') AND (${activeOrder('other')},-other.available_at,other.operation_id)
+    < (${activeOrder('j')},-j.available_at,j.operation_id))`;
 const reasons = {
+  invoice_job_missing:'Η παλιά εργασία λείπει. Αν υπάρχει το αρχικό QR στο ίδιο service, μπορεί να υποβληθεί ξανά.',
   invoice_attached_elsewhere:'Το ίδιο τιμολόγιο είναι ήδη συνδεδεμένο με άλλο service.',
   possible_duplicate_invoice:'Βρέθηκε άλλη καταχώριση με την ίδια ταυτότητα τιμολογίου.',
   invoice_service_changed_retry:'Η καταχώριση service ενημερώθηκε κατά την ανάγνωση. Θα γίνει νέα προσπάθεια στην ίδια εγγραφή.',
   invoice_document_not_durable:'Το PDF δεν βρέθηκε ή η ακεραιότητά του δεν επιβεβαιώθηκε.',
   invoice_target_changed_or_duplicate:'Το service ή η εγγραφή του τιμολογίου άλλαξε κατά την ανάγνωση ή βρέθηκε διπλότυπο.',
   original_service_not_verified:'Το αρχικό service δεν βρέθηκε ή δεν έχει επαληθευτεί.',
-  original_target_conflict:'Οι αρχικές εγγραφές δείχνουν διαφορετικά service.',
+  original_target_conflict:'Η παλιά εργασία και το ιστορικό διαφωνούν για το QR ή το service.',
   original_attachment_target_conflict:'Το αρχικό αρχείο συνδέεται με άλλο service.',
   original_attachment_unverified:'Το αποθηκευμένο αρχείο δεν έχει επαληθευτεί.',
   original_document_missing:'Δεν υπάρχει διαθέσιμο πρωτότυπο PDF ή QR για ανάγνωση.',
@@ -79,6 +89,7 @@ const retryable = `j.reason IN (SELECT value FROM json_each(?))
     AND q.status IN ('queued','running','completed','already_confirmed')))
   AND NOT EXISTS(SELECT 1 FROM fleet_invoice_identity WHERE identity='qr:'||j.qr_hash)`;
 const retryReasons = JSON.stringify(retryableInvoiceReasons);
+const manualRetryReasons = JSON.stringify(manuallyRetryableInvoiceReasons);
 
 function pdfTarget(key) {
   if (typeof key!=='string' || key.length>1700) throw fleetError(400,'invalid_invoice_batch');
@@ -164,8 +175,29 @@ export async function submitFleetInvoiceRetry(env,auth,input) {
       AND (j.qr_hash='' OR NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs older WHERE older.qr_hash=j.qr_hash
         AND older.status='review' AND older.operation_id<j.operation_id
         AND older.operation_id IN (SELECT json_extract(value,'$.id') FROM json_each(?))))`)
-      .bind(now,items,id,token,retryReasons,items),
-    db.prepare(`WITH wanted AS (
+      .bind(now,items,id,token,manualRetryReasons,items),
+    enqueueStoredInvoicePdfs(db,items,now,batchGrant,[id,token]),
+    db.prepare(`INSERT INTO fleet_invoice_retry_items(batch_id,operation_id,generation,name,status,reason)
+      SELECT ?,json_extract(t.value,'$.id'),COALESCE(j.generation,0),COALESCE(json_extract(j.input,'$.name'),(SELECT json_extract(b.data,'$.name') FROM fleet_records b
+          WHERE b.kind='machine' AND b.machine_id=j.machine_id AND b.record_id=b.machine_id),'Τιμολόγιο QR'),
+        COALESCE(j.status,'review'),COALESCE(j.reason,'invoice_retry_item_unavailable')
+      FROM json_each(?) t LEFT JOIN fleet_invoice_jobs j ON j.operation_id=json_extract(t.value,'$.id')
+      WHERE ${batchGrant}`).bind(id,items,id,token),
+    db.prepare('SELECT fingerprint FROM fleet_invoice_retry_batches WHERE id=?').bind(id)
+  ]);
+  if (receipt.results[0]?.fingerprint!==fingerprint) throw fleetError(409,receipt.results.length?'invoice_operation_conflict':'invoice_retry_unavailable');
+  return {...await fleetInvoiceRetryStatus(db,id,env.FLEET_DOCUMENTS),replayed:!created.meta.changes};
+}
+
+export async function queueUploadedInvoicePdf(db,auth,key) {
+  const [item]=await retryItems([{key}]);
+  const now=Date.now();
+  await enqueueStoredInvoicePdfs(db,JSON.stringify([item]),now,
+    `${workspaceAuthoritySql} AND ${fleetWebWriteGrant}`,[auth.sessionHash,now]).run();
+}
+
+function enqueueStoredInvoicePdfs(db,items,now,grant,authority) {
+  return db.prepare(`WITH wanted AS (
       SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.machine') AS machine_id,
         json_extract(value,'$.service') AS service_id,json_extract(value,'$.record') AS record_id,
         json_extract(value,'$.source') AS source FROM json_each(?)
@@ -189,21 +221,11 @@ export async function submitFleetInvoiceRetry(env,auth,input) {
       json_object('operationId',j.id,'machineId',j.machine_id,'serviceId',j.service_id,
         'qrValue','','source','stored-pdf','sourceId',j.record_id,'sourceRevision',j.revision,
         'sourceKey',j.file_key,'sourceSha256',j.sha,'name',COALESCE(j.name,'Τιμολόγιο PDF'),'explicitId',''),0,'queued','',?,1
-    FROM pdfs j WHERE ${batchGrant} AND ${liveTarget} AND length(j.sha)=64 AND j.sha NOT GLOB '*[^a-f0-9]*'
+    FROM pdfs j WHERE ${grant} AND ${liveTarget} AND length(j.sha)=64 AND j.sha NOT GLOB '*[^a-f0-9]*'
       AND NOT EXISTS(SELECT 1 FROM fleet_invoice_identity WHERE identity='pdf:'||j.sha)
       AND NOT EXISTS(SELECT 1 FROM fleet_records c WHERE c.kind='invoice' AND c.deleted=0
         AND json_extract(c.data,'$.reviewedAt') IS NOT NULL AND json_extract(c.data,'$.sha256')=j.sha)
-    ON CONFLICT(operation_id) DO NOTHING`).bind(items,now,id,token),
-    db.prepare(`INSERT INTO fleet_invoice_retry_items(batch_id,operation_id,generation,name,status,reason)
-      SELECT ?,json_extract(t.value,'$.id'),COALESCE(j.generation,0),COALESCE(json_extract(j.input,'$.name'),(SELECT json_extract(b.data,'$.name') FROM fleet_records b
-          WHERE b.kind='machine' AND b.machine_id=j.machine_id AND b.record_id=b.machine_id),'Τιμολόγιο QR'),
-        COALESCE(j.status,'review'),COALESCE(j.reason,'invoice_retry_item_unavailable')
-      FROM json_each(?) t LEFT JOIN fleet_invoice_jobs j ON j.operation_id=json_extract(t.value,'$.id')
-      WHERE ${batchGrant}`).bind(id,items,id,token),
-    db.prepare('SELECT fingerprint FROM fleet_invoice_retry_batches WHERE id=?').bind(id)
-  ]);
-  if (receipt.results[0]?.fingerprint!==fingerprint) throw fleetError(409,receipt.results.length?'invoice_operation_conflict':'invoice_retry_unavailable');
-  return {...await fleetInvoiceRetryStatus(db,id,env.FLEET_DOCUMENTS),replayed:!created.meta.changes};
+    ON CONFLICT(operation_id) DO NOTHING`).bind(items,now,...authority);
 }
 
 export async function resumeRecoverableInvoiceJobs(env) {

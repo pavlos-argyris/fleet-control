@@ -4,7 +4,7 @@ import { fleetCard } from '../../src/snapshot-store.js';
 import { readIndexedBaselineRow, verifiedFleetArchiveReader } from '../sync/baseline-projection.js';
 import { classicVisibleInvoice, documentKey, invoiceFile } from '../documents/classic-files.js';
 import { activeMachineWhere, fleetVersionQuery } from '../machines/classic-cards.js';
-import { invoiceJobProgress, invoiceReason, retryableInvoiceReasons } from '../invoices/invoice-retry.js';
+import { invoiceJobProgress, invoiceReason, manuallyRetryableInvoiceReasons, visibleInvoiceJob } from '../invoices/invoice-retry.js';
 import { fleetError, requireClassicId } from '../shared/protocol.js';
 
 const visibleHistory = "kind IN ('service','mileage') AND deleted=0";
@@ -38,8 +38,8 @@ export async function fleetClassicBike(db, id, preview = false) {
          AND i.machine_id=l.machine_id AND i.service_id=l.service_id
          AND (json_extract(i.data,'$.attachmentKey')=l.file_key OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key))
       ORDER BY d.start_byte LIMIT 5001`, id),
-    byMachine(db, `SELECT operation_id,service_id,status,reason,input,available_at FROM fleet_invoice_jobs
-      WHERE machine_id=? AND status IN ('queued','running','review')
+    byMachine(db, `SELECT operation_id,service_id,status,reason,input,available_at FROM fleet_invoice_jobs j
+      WHERE machine_id=? AND status IN ('queued','running','review') AND ${visibleInvoiceJob}
       ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, available_at DESC LIMIT 501`, id)
   ]);
   const row = machine.results[0];
@@ -86,7 +86,7 @@ export async function fleetClassicBike(db, id, preview = false) {
         invoiceJobs:invoiceJobs.get(entry.record_id) || []}:{}),
       type: entry.kind === 'service' ? 'service' : 'check',
       attachments: files,
-      invoiceData: pending.get(entry.record_id) || files.find(file => file.ocr)?.ocr || null
+      invoiceData: pending.get(entry.record_id) || data.invoiceData || files.find(file => file.ocr)?.ocr || null
     };
   });
   return { version: stamp.results[0].version,
@@ -111,6 +111,7 @@ export function classicBikeView(result, view) {
 export async function fleetClassicQueue(db) {
   const { results } = await db.prepare(`SELECT j.machine_id,j.service_id,j.status,j.reason,j.operation_id,j.input
     FROM fleet_invoice_jobs j WHERE j.status IN ('queued','running','review')
+    AND ${visibleInvoiceJob}
     AND EXISTS(SELECT 1 FROM fleet_records s WHERE s.kind='service' AND s.machine_id=j.machine_id
       AND s.record_id=j.service_id AND s.deleted=0)
     LIMIT 501`).all();
@@ -133,12 +134,14 @@ export async function fleetClassicInvoiceList(db, cursor) {
       JOIN fleet_records s ON s.machine_id=i.machine_id AND s.kind='service' AND s.record_id=i.service_id AND s.deleted=0
       WHERE i.kind='invoice' AND i.deleted=0 AND ${classicVisibleInvoice}
       ORDER BY i.machine_id,i.record_id LIMIT 33 OFFSET ?`).bind(offset),
-    db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.reason,j.input,
+    db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.reason,j.input,raw.record_id AS original_pdf,
       json_extract(b.data,'$.name') AS bike_name,json_extract(s.data,'$.date') AS service_date,
       json_extract(s.data,'$.km') AS service_km FROM fleet_invoice_jobs j
       LEFT JOIN fleet_records b ON b.machine_id=j.machine_id AND b.kind='machine' AND b.record_id=b.machine_id AND b.deleted=0
       LEFT JOIN fleet_records s ON s.machine_id=j.machine_id AND s.kind='service' AND s.record_id=j.service_id AND s.deleted=0
-      WHERE ?=0 AND j.status IN ('queued','running','review')
+      LEFT JOIN fleet_records raw ON raw.kind='invoice' AND raw.machine_id=j.machine_id AND raw.service_id=j.service_id
+        AND raw.record_id=j.invoice_id AND raw.deleted=0 AND json_extract(raw.data,'$.documentOnly')=1
+      WHERE ?=0 AND j.status IN ('queued','running','review') AND ${visibleInvoiceJob}
       ORDER BY j.available_at,j.operation_id LIMIT 501`).bind(offset),
     db.prepare(`SELECT l.file_key,l.machine_id,l.service_id,d.details,
       json_extract(b.data,'$.name') AS bike_name,json_extract(s.data,'$.date') AS service_date
@@ -163,13 +166,14 @@ export async function fleetClassicInvoiceList(db, cursor) {
   const retrySourceKeys=new Set();
   for (const job of jobs.results) {
     const source=JSON.parse(job.input);
-    const key=source.source==='stored-pdf'?documentKey(job.machine_id,job.service_id,source.sourceRevision?'invoice':'original',source.sourceId):'';
+    const key=job.original_pdf?documentKey(job.machine_id,job.service_id,'invoice',job.original_pdf):
+      source.source==='stored-pdf'?documentKey(job.machine_id,job.service_id,source.sourceRevision?'invoice':'original',source.sourceId):'';
     if (key) retrySourceKeys.add(key);
     documents.push({ id:job.operation_id, jobId:job.operation_id, bikeId:job.machine_id, bikeName:job.bike_name,
       entryId:job.service_id, serviceDate:job.service_date, serviceKm:job.service_km,
       name:source.name||'Τιμολόγιο QR', key, queueStatus:job.status,
       status:job.status==='review'?'error':'processing', invoiceData:queueInvoiceData(job),
-      canRestart:job.status==='review'&&retryableInvoiceReasons.includes(job.reason),
+      canRestart:job.status==='review'&&manuallyRetryableInvoiceReasons.includes(job.reason),
       ...(job.status==='review'?{error:invoiceReason(job.reason||'unverified')}:{}) });
   }
   if (files.results.length>500) throw fleetError(409,'fleet_history_edit_limit');
