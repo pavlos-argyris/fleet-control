@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "mode": "publish",
-  "requestId": "fleet-f45ffc00-3f5e-4ec8-8c2a-fbdb25f18144",
-  "sourceCommit": "35c4a200f66e869d3f6b40ef3f5710b4e20ff80e",
-  "releaseVersion": "5.67.10",
-  "requestedAt": "2026-12-03T15:38:49.643Z",
-  "reason": "Publish the original-signed Server 2.16.9 update requested for issue 128."
+  "requestId": "fleet-426066c7-e565-4406-b9de-cac17b4e7a38",
+  "sourceCommit": "4655064c99ad48d4a55cebcd25f9ceef1dc904e9",
+  "releaseVersion": "5.67.11",
+  "requestedAt": "2026-12-12T03:31:05.832Z",
+  "reason": "Fleet Next Server 2.16.10 (96) με αρχική υπογραφή μετά το πλήρες exact-main CI. Η ενεργοποίηση εγγραφών lifecycle παραμένει σε χωριστή πύλη φυσικής συσκευής και απομονωμένης ανάκτησης."
 }
