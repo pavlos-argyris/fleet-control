@@ -940,7 +940,8 @@
         "scripts/test-hybrid-fleet-classic.mjs",
         "scripts/test-hybrid-fleet-baseline.mjs",
         "scripts/test-fleet-cloud-replay.mjs",
-        "scripts/test-fleet-digital-folder.mjs"
+        "scripts/test-fleet-digital-folder.mjs",
+        "scripts/test-fleet-insurance.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -988,7 +989,8 @@
         "scripts/test-fleet-cloud-replay.mjs",
         "scripts/test-hybrid-fleet-preflight.mjs",
         "scripts/test-hybrid-fleet-invoice-recovery.mjs",
-        "scripts/test-fleet-digital-folder.mjs"
+        "scripts/test-fleet-digital-folder.mjs",
+        "scripts/test-fleet-insurance.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -1019,6 +1021,26 @@
       ],
       "docs": [
         "cloudflare-worker/hybrid-fleet/ui/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-insurance",
+      "title": "Ασφάλειες μηχανών Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/insurance/"
+      ],
+      "tests": [
+        "scripts/test-fleet-insurance.mjs",
+        "scripts/test-fleet-digital-folder.mjs"
+      ],
+      "related": [
+        "hybrid-fleet",
+        "fleet-documents",
+        "fleet-sync"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/insurance/AGENTS.md"
       ]
     }
   ]
