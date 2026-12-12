@@ -65,3 +65,28 @@
 ### Εσωτερικά Συμβόλαια Εξαγωγής
 - `exportInsuranceObligations(db, now)` (`insurance/insurance-status.js`) → προς `#154` (ειδοποιήσεις & υποχρεώσεις).
 - `exportInsuranceCosts(db, { machineId, fromDate, toDate })` (`insurance/insurance-status.js`) → προς `#155` (οικονομικά· άγνωστο κόστος = `null`, ποτέ `0`).
+
+---
+
+## Φάση 3 — #153 ΚΤΕΟ (`FLEET_KTEO_ENABLED=1`, προϋποθέτει `FLEET_DIGITAL_FOLDER=1`)
+
+**Migration**: `cloudflare-worker/hybrid-fleet/migrations/0022_fleet_kteo.sql`
+**Πίνακες**: `fleet_kteo_machine_settings`, `fleet_kteo_records`, `fleet_kteo_history`
+**Επαναχρησιμοποίηση PDF**: Χρήση `#151` (`category='kteo'`, `source_module='kteo'`) χωρίς διπλά bytes.
+
+### Endpoints Web (`/api/fleet-web/v1/kteo`)
+
+| Method | Path | Περιγραφή |
+| --- | --- | --- |
+| `GET` | `/api/fleet-web/v1/kteo/summary?status=<filter>` | Μετρητές στόλου (`valid`, `dueSoon`, `overdue`, `notRequired`, `unknown`, `missingRecord`, `nextDueUnknown`) με `legalDeadlineEstimated: false`. |
+| `GET` | `/api/fleet-web/v1/kteo?machineId=<id>&includeArchived=0\|1` | Καθεστώς απαίτησης (`required`, `not_required`, `unknown`) + πλήρες ιστορικό ελέγχων. Το `unknown` δεν θεωρείται ποτέ συμμορφωμένο (`compliant: false`). |
+| `GET` | `/api/fleet-web/v1/kteo/:recordId` | Λεπτομέρειες ελέγχου + πλήρες `history`. |
+| `PUT` | `/api/fleet-web/v1/kteo/requirement` | Ορισμός απαίτησης μηχανής (`operationId`, `machineId`, `requirementStatus`, `reason`, `expectedRevision`). |
+| `POST` | `/api/fleet-web/v1/kteo/extract` | Προαιρετική δωρεάν εξαγωγή από PDF — **μηδέν εγγραφές**, εξάγει `nextDueDate` μόνο αν αναγράφεται ρητά, χωρίς υπολογισμό νομικής προθεσμίας. |
+| `POST` | `/api/fleet-web/v1/kteo` | Καταχώριση ελέγχου (`inspectionDate`, προαιρετικά `nextDueDate`, `resultStatus`, `costCents`, `file`/`existingDocumentId`). |
+| `PATCH` | `/api/fleet-web/v1/kteo/:recordId` | Χειροκίνητη διόρθωση με CAS (`expectedRevision`) και `manualFields`. |
+| `POST` | `/api/fleet-web/v1/kteo/:recordId/archive` | Αρχειοθέτηση χωρίς απώλεια PDF/ιστορικού. |
+
+### Εσωτερικά Συμβόλαια Εξαγωγής
+- `exportKteoObligations(db, now)` (`kteo/kteo-status.js`) → προς `#154`.
+- `exportKteoCosts(db, { machineId, fromDate, toDate })` (`kteo/kteo-status.js`) → προς `#155` (άγνωστο κόστος = `null`).

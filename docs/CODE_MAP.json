@@ -941,7 +941,8 @@
         "scripts/test-hybrid-fleet-baseline.mjs",
         "scripts/test-fleet-cloud-replay.mjs",
         "scripts/test-fleet-digital-folder.mjs",
-        "scripts/test-fleet-insurance.mjs"
+        "scripts/test-fleet-insurance.mjs",
+        "scripts/test-fleet-kteo.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -990,7 +991,8 @@
         "scripts/test-hybrid-fleet-preflight.mjs",
         "scripts/test-hybrid-fleet-invoice-recovery.mjs",
         "scripts/test-fleet-digital-folder.mjs",
-        "scripts/test-fleet-insurance.mjs"
+        "scripts/test-fleet-insurance.mjs",
+        "scripts/test-fleet-kteo.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -1041,6 +1043,26 @@
       ],
       "docs": [
         "cloudflare-worker/hybrid-fleet/insurance/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-kteo",
+      "title": "ΚΤΕΟ μηχανών Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/kteo/"
+      ],
+      "tests": [
+        "scripts/test-fleet-kteo.mjs",
+        "scripts/test-fleet-digital-folder.mjs"
+      ],
+      "related": [
+        "hybrid-fleet",
+        "fleet-documents",
+        "fleet-sync"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/kteo/AGENTS.md"
       ]
     }
   ]
