@@ -936,7 +936,8 @@
         "scripts/test-fleet-cloud-replay.mjs",
         "scripts/test-fleet-digital-folder.mjs",
         "scripts/test-fleet-insurance.mjs",
-        "scripts/test-fleet-kteo.mjs"
+        "scripts/test-fleet-kteo.mjs",
+        "scripts/test-fleet-notifications.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -986,7 +987,8 @@
         "scripts/test-hybrid-fleet-invoice-recovery.mjs",
         "scripts/test-fleet-digital-folder.mjs",
         "scripts/test-fleet-insurance.mjs",
-        "scripts/test-fleet-kteo.mjs"
+        "scripts/test-fleet-kteo.mjs",
+        "scripts/test-fleet-notifications.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -1057,6 +1059,27 @@
       ],
       "docs": [
         "cloudflare-worker/hybrid-fleet/kteo/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-notifications",
+      "title": "Ειδοποιήσεις και υποχρεώσεις στόλου Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/notifications/"
+      ],
+      "tests": [
+        "scripts/test-fleet-notifications.mjs",
+        "scripts/test-fleet-insurance.mjs",
+        "scripts/test-fleet-kteo.mjs"
+      ],
+      "related": [
+        "hybrid-fleet",
+        "fleet-insurance",
+        "fleet-kteo"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/notifications/AGENTS.md"
       ]
     }
   ]

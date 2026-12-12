@@ -26,7 +26,8 @@
 | UI | [ui](cloudflare-worker/hybrid-fleet/ui/AGENTS.md) | Προβολές και HTTP adapters, συσκευασία Classic, κοινή εμφάνιση |
 | Ασφάλειες | [insurance](cloudflare-worker/hybrid-fleet/insurance/AGENTS.md) | Ασφαλιστήρια (#152), κάλυψη, κενά/επικαλύψεις, εξαγωγή PDF, συμβόλαιο #154/#155 |
 | ΚΤΕΟ | [kteo](cloudflare-worker/hybrid-fleet/kteo/AGENTS.md) | Έλεγχοι ΚΤΕΟ (#153), `not_required`/`unknown`, χωρίς εικασία προθεσμιών, συμβόλαιο #154/#155 |
-| Ειδοποιήσεις, οικονομικά, συγκρίσεις | [εξαρτήσεις επόμενων εργασιών](docs/FLEET_MODULE_CONTRACTS_GR.md#επόμενα-modules) | #154, #155 και #156 αξιοποιούν τα κοινά συμβόλαια |
+| Ειδοποιήσεις & Υποχρεώσεις | [notifications](cloudflare-worker/hybrid-fleet/notifications/AGENTS.md) | Υποχρεώσεις στόλου (#154), `Europe/Athens`, dedup, ακύρωση ανανέωσης, δωρεάν admin Web Push |
+| Οικονομικά, συγκρίσεις | [εξαρτήσεις επόμενων εργασιών](docs/FLEET_MODULE_CONTRACTS_GR.md#επόμενα-modules) | #155 και #156 αξιοποιούν τα κοινά συμβόλαια #150/#152/#153 |
 
 Ο Cloudflare Worker είναι η κύρια πηγή για το Fleet μηχανών. Ο Android Server κρατά το αντίγραφο και εξυπηρετεί τα υπόλοιπα υποσυστήματα μέσω Direct. Κοινές αλλαγές API/schema, merge και release συντονίζονται στο [#158](https://github.com/pavlos-argyris/fleet-control/issues/158), με τη σειρά του [Roadmap #159](https://github.com/pavlos-argyris/fleet-control/issues/159).
 

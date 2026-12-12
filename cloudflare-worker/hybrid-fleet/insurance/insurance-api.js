@@ -1,8 +1,9 @@
-import { insuranceEnabled, insuranceWritesEnabled } from '../shared/features.js';
+import { insuranceEnabled, insuranceWritesEnabled, notificationsEnabled } from '../shared/features.js';
 import { fleetError, readBody } from '../shared/protocol.js';
 import { requireFleetWorkspaceWrite, verifiedFleetWebRead } from '../auth/web-access.js';
 import { parseMultipartPdfUpload } from '../documents/folder-validation.js';
 import { r2KeyForSha256, requireActiveMachine } from '../documents/folder-storage.js';
+import { reconcileAndDispatchNotifications } from '../notifications/obligations-engine.js';
 import { extractInsuranceFromPdfBytes } from './insurance-extract.js';
 import {
   archiveInsurancePolicy,
@@ -52,6 +53,9 @@ export async function routeFleetInsurance(request, env, respond) {
   if (request.method === 'POST' || request.method === 'PATCH') {
     if (!insuranceWritesEnabled(env)) return respond({ error: 'unavailable' }, 404);
     const auth = await requireFleetWorkspaceWrite(request, env);
+    const notifyHook = notificationsEnabled(env)
+      ? (e, mId) => reconcileAndDispatchNotifications(e, { triggerSource: 'write_hook', machineId: mId })
+      : null;
 
     if (request.method === 'POST' && parts.length === 1 && parts[0] === 'extract') {
       const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
@@ -103,22 +107,22 @@ export async function routeFleetInsurance(request, env, respond) {
           originalFilename: fields.originalFilename || filename,
           documentTitle: fields.documentTitle || '',
           bytes
-        });
+        }, notifyHook);
         return respond(result, result.replayed ? 200 : 201);
       }
       const body = await readBody(request);
-      const result = await createInsurancePolicy(env, auth, { ...(body ?? {}), bytes: undefined });
+      const result = await createInsurancePolicy(env, auth, { ...(body ?? {}), bytes: undefined }, notifyHook);
       return respond(result, result.replayed ? 200 : 201);
     }
 
     if (request.method === 'PATCH' && parts.length === 1) {
       const body = await readBody(request);
-      return respond(await updateInsurancePolicy(env, auth, parts[0], body));
+      return respond(await updateInsurancePolicy(env, auth, parts[0], body, notifyHook));
     }
 
     if (request.method === 'POST' && parts.length === 2 && parts[1] === 'archive') {
       const body = await readBody(request);
-      return respond(await archiveInsurancePolicy(env, auth, parts[0], body));
+      return respond(await archiveInsurancePolicy(env, auth, parts[0], body, notifyHook));
     }
 
     throw fleetError(404, 'unavailable');

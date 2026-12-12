@@ -1,8 +1,9 @@
-import { kteoEnabled, kteoWritesEnabled } from '../shared/features.js';
+import { kteoEnabled, kteoWritesEnabled, notificationsEnabled } from '../shared/features.js';
 import { fleetError, readBody } from '../shared/protocol.js';
 import { requireFleetWorkspaceWrite, verifiedFleetWebRead } from '../auth/web-access.js';
 import { parseMultipartPdfUpload } from '../documents/folder-validation.js';
 import { r2KeyForSha256, requireActiveMachine } from '../documents/folder-storage.js';
+import { reconcileAndDispatchNotifications } from '../notifications/obligations-engine.js';
 import { extractKteoFromPdfBytes } from './kteo-extract.js';
 import {
   archiveKteoRecord,
@@ -53,10 +54,13 @@ export async function routeFleetKteo(request, env, respond) {
   if (['POST', 'PATCH', 'PUT'].includes(request.method)) {
     if (!kteoWritesEnabled(env)) return respond({ error: 'unavailable' }, 404);
     const auth = await requireFleetWorkspaceWrite(request, env);
+    const notifyHook = notificationsEnabled(env)
+      ? (e, mId) => reconcileAndDispatchNotifications(e, { triggerSource: 'write_hook', machineId: mId })
+      : null;
 
     if (request.method === 'PUT' && parts.length === 1 && parts[0] === 'requirement') {
       const body = await readBody(request);
-      return respond(await setKteoRequirement(env, auth, body));
+      return respond(await setKteoRequirement(env, auth, body, notifyHook));
     }
 
     if (request.method === 'POST' && parts.length === 1 && parts[0] === 'extract') {
@@ -108,22 +112,22 @@ export async function routeFleetKteo(request, env, respond) {
           originalFilename: fields.originalFilename || filename,
           documentTitle: fields.documentTitle || '',
           bytes
-        });
+        }, notifyHook);
         return respond(result, result.replayed ? 200 : 201);
       }
       const body = await readBody(request);
-      const result = await createKteoRecord(env, auth, { ...(body ?? {}), bytes: undefined });
+      const result = await createKteoRecord(env, auth, { ...(body ?? {}), bytes: undefined }, notifyHook);
       return respond(result, result.replayed ? 200 : 201);
     }
 
     if (request.method === 'PATCH' && parts.length === 1) {
       const body = await readBody(request);
-      return respond(await updateKteoRecord(env, auth, parts[0], body));
+      return respond(await updateKteoRecord(env, auth, parts[0], body, notifyHook));
     }
 
     if (request.method === 'POST' && parts.length === 2 && parts[1] === 'archive') {
       const body = await readBody(request);
-      return respond(await archiveKteoRecord(env, auth, parts[0], body));
+      return respond(await archiveKteoRecord(env, auth, parts[0], body, notifyHook));
     }
 
     throw fleetError(404, 'unavailable');

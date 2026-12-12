@@ -112,6 +112,7 @@ node scripts/test-fleet-cloud-replay.mjs
 node scripts/test-fleet-digital-folder.mjs
 node scripts/test-fleet-insurance.mjs
 node scripts/test-fleet-kteo.mjs
+node scripts/test-fleet-notifications.mjs
 node scripts/test-fleet-cloud-invoice-id-parity.mjs
 node scripts/test-hybrid-fleet-impact-reader.mjs
 node scripts/test-hybrid-fleet-impact-layout.mjs

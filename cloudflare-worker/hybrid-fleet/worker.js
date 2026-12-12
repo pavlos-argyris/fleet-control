@@ -1,4 +1,4 @@
-import { invoiceProcessingEnabled, workspaceSchema } from './shared/features.js';
+import { invoiceProcessingEnabled, notificationsEnabled, workspaceSchema } from './shared/features.js';
 import { authorizeSync } from './auth/device.js';
 import { currentEpoch, pullMutations, pushMutations } from './sync/ledger.js';
 import { fleetError, readBody } from './shared/protocol.js';
@@ -25,6 +25,8 @@ import { routeFleetWebWrite } from './ui/fleet-web-write.js';
 import { routeFleetDocuments } from './documents/folder-api.js';
 import { routeFleetInsurance } from './insurance/insurance-api.js';
 import { routeFleetKteo } from './kteo/kteo-api.js';
+import { routeFleetNotifications } from './notifications/obligations-api.js';
+import { reconcileAndDispatchNotifications } from './notifications/obligations-engine.js';
 import { isComplianceSyncRoute, routeComplianceSync } from './sync/compliance-sync.js';
 import { acceptFleetWorkspaceAuthority, cloudOwnsWorkspace, fleetWorkspaceAuthority, WORKSPACE_OWNERSHIP } from './sync/workspace-authority.js';
 
@@ -50,6 +52,9 @@ export default {
   async scheduled(controller,env) {
     const mode=transferMode(env);
     if (!mode) return;
+    if (notificationsEnabled(env)) {
+      await reconcileAndDispatchNotifications(env, { triggerSource: 'cron' });
+    }
     if (baselineEnabled(env)) {
       const db=env.FLEET_DB;
       if (mode==='initial-transfer') {
@@ -102,6 +107,8 @@ export default {
       if (insurance) return insurance;
       const kteo=await routeFleetKteo(request,env,response);
       if (kteo) return kteo;
+      const notifications=await routeFleetNotifications(request,env,response);
+      if (notifications) return notifications;
       const method=routes.get(url.pathname);
       const baseline=url.pathname==='/api/fleet-sync/v1/baseline'||url.pathname.startsWith('/api/fleet-sync/v1/baseline/');
       const sourceDelta=url.pathname.startsWith(SOURCE_DELTA_ROUTE);
