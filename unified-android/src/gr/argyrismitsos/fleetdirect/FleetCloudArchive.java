@@ -37,7 +37,7 @@ final class FleetCloudArchive {
     private static final Set<String> HISTORY_FIELDS=new HashSet<>(Arrays.asList(
             "id","type","km","date","notes","tasks","workshop","cost","serviceCost","oilChanged","majorService",
             "majorServiceMilestoneKm","reviewJournal","invoiceExpectation","kmAcknowledgments","attachments",
-            "invoiceData","appointmentId","createdAt","updatedAt"));
+            "invoiceData","appointmentId","createdAt","updatedAt","serviceLifecycle"));
 
     private FleetCloudArchive() { }
 

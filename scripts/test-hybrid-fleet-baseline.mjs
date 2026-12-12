@@ -54,8 +54,12 @@ const confirmed=key=>({id:key===confirmedKey?'confirmed-original-id':'archived-o
     invoiceDate:'2026-11-25',totalAmount:'67,94',netAmount:'54,79',vatAmount:'13,15',plate:'ΑΒΤ 001'}});
 const snapshot={kind:'snapshot',version:19,updatedAt:'2026-11-24T10:00:00Z'};
 const machine={kind:'machine',machineId,data:{id:machineId,name:'ΑΒΤ 001',historyDeletedIds:[deletedId],notes:'δοκιμή '.repeat(8200)}};
+const serviceLifecycle={phase:'received',sentOn:'2026-11-23',receivedOn:'2026-11-24',
+  requestedWork:['Λάδια','Έλεγχος φρένων'],manualFields:{km:true,notes:true},
+  completion:{source:'invoice',invoiceId:'confirmed-original-id',documentId:'confirmed-original-id'},
+  workCorrections:{'confirmed-original-id:line:0':{label:'Χειροκίνητη διόρθωση'},'confirmed-original-id:line:1':{exclude:true}}};
 const service={kind:'history',machineId,recordId:serviceId,data:{id:serviceId,type:'service',km:16550,date:'2026-11-24',
-  notes:'Αλλαγή λαδιών',tasks:['Λάδια','Έλεγχος φρένων'],cost:'52,20',attachments:[{key:fileKey,renderJobId:'legacy-job'},
+  notes:'Αλλαγή λαδιών',tasks:['Λάδια','Έλεγχος φρένων'],cost:'52,20',serviceLifecycle,attachments:[{key:fileKey,renderJobId:'legacy-job'},
     confirmed(confirmedKey)],invoiceData:{qrJobId:'legacy-job',qrUrl:invoiceOrigin+'123',qrProcessingStatus:'error'}}};
 const historyOnly={kind:'history',machineId,recordId:secondServiceId,data:{id:secondServiceId,type:'service',km:9050,date:'2026-11-18',
   notes:'Προϋπάρχουσα σημείωση',tasks:['Μηχανικός έλεγχος'],invoiceData:{qrJobId:'missing-operation',qrUrl:invoiceOrigin+'history-only',
@@ -240,6 +244,7 @@ async function testSourceCatchUp() {
     'Staged changes leave the sealed recovery source available');
   assert.deepEqual(expect(await request(shadow(through),{token:ro}),200),{epoch,cursor:through,machineId,serviceId,
     service:later.data,recordSha256:digest(JSON.stringify(later))});
+  assert.deepEqual(later.data.serviceLifecycle,serviceLifecycle);
   expect(await request(shadow(through),{token:''}),401);
   expect(await request(shadow(through,otherId),{token:ro}),404);
   const invalid=encodeRows([{kind:'source-checkpoint',afterCursor:through,sourceCursor:17},changed(service,{...later,data:{...later.data,km:9}})]);
@@ -691,6 +696,7 @@ try {
   assert.deepEqual(stagedService.tasks,service.data.tasks);
   assert.equal(stagedService.date,service.data.date);
   assert.equal(stagedService.km,service.data.km);
+  assert.deepEqual(stagedService.serviceLifecycle,serviceLifecycle);
   assert.equal(initial.changes[2].data.totalAmount,'67,94');
   assert.equal(initial.changes[2].data.sha256,digest(confirmedBytes));
   assert.equal(expect(await post('/invoice-jobs',{jobs:[job]}),409).error,'baseline_invoice_import_automatic');

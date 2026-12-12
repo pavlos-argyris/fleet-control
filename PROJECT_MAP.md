@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | Μηχανές | [machines](cloudflare-worker/hybrid-fleet/machines/AGENTS.md) | Σταθερή ταυτότητα, προβολή καρτών, κανονικοποίηση στοιχείων |
 | Χιλιόμετρα | [mileage](cloudflare-worker/hybrid-fleet/mileage/AGENTS.md) | Ενδείξεις χιλιομέτρων και μετρικές από το ιστορικό |
-| Service | [maintenance](cloudflare-worker/hybrid-fleet/maintenance/AGENTS.md) | Σημειώσεις, ραντεβού, εργασίες και στόχοι service |
+| Service | [maintenance](cloudflare-worker/hybrid-fleet/maintenance/AGENTS.md) | Σημειώσεις, ραντεβού, [ροή και προβολή service](docs/FLEET_MODULE_CONTRACTS_GR.md#ροή-service-150), εργασίες και στόχοι |
 | Τιμολόγια | [invoices](cloudflare-worker/hybrid-fleet/invoices/AGENTS.md) | QRs, PDF, ουρά, επανάληψη, αντιστοίχιση, φορολογική ταυτότητα και συμφιλίωση |
 | Έγγραφα | [documents](cloudflare-worker/hybrid-fleet/documents/AGENTS.md) | Συσχετίσεις, επαλήθευση και μεταφορά ιδιωτικών αρχείων |
 | Πρόσβαση | [auth](cloudflare-worker/hybrid-fleet/auth/AGENTS.md) | PIN, browser sessions, CSRF και credential συσκευής |

@@ -251,6 +251,14 @@ for name,p in sources.items():
             return null;
         },2);
     }
+    long recordFleetWorkspaceCheckpoint(String epoch,String generation,JSONObject receipt,long cursor)throws Exception{
+        return serialized(()->{
+            try(BackendMode.Guard ignored=BackendMode.guard(context)){
+                checkFleetInvoiceAuthority(generation);
+                return FleetWorkspaceAuthority.checkpoint(db,epoch,receipt,cursor);
+            }
+        },2);
+    }
     JSONObject applyFleetWorkspace(String epoch,String generation,JSONObject receipt,JSONObject mutation)throws Exception{
         return serialized(()->{
             try(BackendMode.Guard ignored=BackendMode.guard(context)){
@@ -370,6 +378,16 @@ for name,p in sources.items():
         value=change(value,'if(command.equals("independent.adminStatus")||command.equals("independent.adminAvailable"))return new JSONObject().put("available",false);','''if(command.equals("independent.adminStatus"))return DirectServerAdmin.status(context).put("available",true);
         if(command.equals("independent.adminAvailable"))return new JSONObject().put("available",true);''')
     if name=='IndependentService.java':
+        value=change(value,'    private ConnectivityManager connectivity;','    private ConnectivityManager connectivity;\n    private ConnectivityManager.NetworkCallback fleetNetwork;')
+        value=change(value,'        scheduleHostMaintenance();','''        scheduleHostMaintenance();
+        fleetNetwork=DirectHost.watchFleetNetwork(this,connectivity,this::ready);''')
+        value=change(value,'            initialized = true;','''            initialized = true;
+            if(ready()) DirectHost.wakeFleet(this,FleetCloudWakeup.STARTUP);''')
+        value=change(value,'        stopping = true;','''        stopping = true;
+        if(fleetNetwork!=null) {
+            try { connectivity.unregisterNetworkCallback(fleetNetwork); }
+            catch (IllegalArgumentException alreadyRemoved) { }
+        }''')
         value=change(value,'        // The integrated Server supplies its process and restore initialization.','        DirectHost.initialize(this);')
         value=change(value,'        // The integrated Server supplies its own backup and OTA lane.','''        hostMaintenance = executor("host-maintenance");
         hostMaintenance.scheduleWithFixedDelay(() -> {

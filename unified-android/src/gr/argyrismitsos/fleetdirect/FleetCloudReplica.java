@@ -60,6 +60,7 @@ final class FleetCloudReplica {
             db.execSQL("CREATE TABLE IF NOT EXISTS fleet_cloud_invoice_delivery(cursor INTEGER PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE,"+
                     "mutation TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applied','review')),reason TEXT NOT NULL DEFAULT '')");
             db.execSQL("CREATE INDEX IF NOT EXISTS fleet_cloud_invoice_pending ON fleet_cloud_invoice_delivery(cursor) WHERE status='pending'");
+            db.execSQL("CREATE INDEX IF NOT EXISTS fleet_cloud_invoice_delivery_status ON fleet_cloud_invoice_delivery(status,cursor)");
             db.execSQL("CREATE TABLE IF NOT EXISTS fleet_cloud_workspace_delivery(cursor INTEGER PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE,"+
                     "mutation TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applied','review')),reason TEXT NOT NULL DEFAULT '')");
             db.execSQL("CREATE INDEX IF NOT EXISTS fleet_cloud_workspace_pending ON fleet_cloud_workspace_delivery(status,cursor)");
@@ -122,35 +123,36 @@ final class FleetCloudReplica {
                 new Object[]{cursor,operation,change.toString()});
     }
 
-    static JSONObject deliverWorkspace(Context context,String epoch,WorkspaceWriter writer)throws Exception {
+    static JSONObject deliverWorkspace(Context context,String epoch,WorkspaceWriter workspace,InvoiceWriter invoice)throws Exception {
         if (!ScopedContext.owns(context)||!epoch.matches("[a-f0-9]{32}")) throw invalidDelta();
         File location=new File(context.getNoBackupFilesDir(),"fleet-cloud-replica-"+epoch+".sqlite");
+        File directory=new File(context.getNoBackupFilesDir(),"fleet-cloud-documents");
         try (SQLiteDatabase db=SQLiteDatabase.openDatabase(location.getPath(),null,0)) {
             long cursor=readCursor(db,epoch);
-            JSONArray pending=new JSONArray();
-            try (Cursor rows=db.rawQuery("SELECT mutation FROM fleet_cloud_workspace_delivery WHERE status='pending' AND NOT EXISTS("+
-                    "SELECT 1 FROM fleet_cloud_workspace_delivery WHERE status='review') ORDER BY cursor LIMIT 12",null)) {
-                while (rows.moveToNext()) pending.put(new JSONObject(rows.getString(0)));
+            int documents=0;
+            for (FleetCloudDelivery.Entry entry: FleetCloudDelivery.pending(db)) {
+                if (entry.review) break;
+                if (entry.invoice) {
+                    if (documents==4) break;
+                    documents++;
+                    if (!deliverInvoice(db,epoch,directory,invoice,entry.mutation)) break;
+                } else if (!deliverWorkspaceChange(db,epoch,workspace,entry.mutation)) break;
             }
-            for (int i=0;i<pending.length();i++) {
-                JSONObject change=pending.getJSONObject(i);
-                JSONObject response=writer.apply(new JSONObject().put("epoch",epoch).put("change",change));
-                JSONObject receipt=new JSONObject(response.getString("body"));
-                boolean applied=response.getInt("status")==200&&"applied".equals(receipt.optString("status"))&&
-                        change.getString("operationId").equals(receipt.optString("operationId"));
-                String reason=receipt.optString("reason");
-                boolean review=response.getInt("status")==409&&"review".equals(receipt.optString("status"))&&reason.matches("fleet_cloud_[a-z_]{1,60}");
-                if (!applied&&!review) throw invalidDelta();
-                db.execSQL("UPDATE fleet_cloud_workspace_delivery SET status=?,reason=? WHERE cursor=? AND operation_id=? AND status='pending'",
-                        new Object[]{applied?"applied":"review",review?reason:"",integer(change,"cursor"),change.getString("operationId")});
-                if (review) break;
-            }
-            JSONObject result=new JSONObject().put("cursor",cursor);
-            try (Cursor counts=db.rawQuery("SELECT status,count(*) FROM fleet_cloud_workspace_delivery GROUP BY status",null)) {
-                while(counts.moveToNext()) result.put(counts.getString(0),counts.getInt(1));
-            }
-            return result;
+            return FleetCloudDelivery.status(db,cursor);
         }
+    }
+
+    private static boolean deliverWorkspaceChange(SQLiteDatabase db,String epoch,WorkspaceWriter writer,JSONObject change)throws Exception {
+        JSONObject response=writer.apply(new JSONObject().put("epoch",epoch).put("change",change));
+        JSONObject receipt=new JSONObject(response.getString("body"));
+        boolean applied=response.getInt("status")==200&&"applied".equals(receipt.optString("status"))&&
+                change.getString("operationId").equals(receipt.optString("operationId"));
+        String reason=receipt.optString("reason");
+        boolean review=response.getInt("status")==409&&"review".equals(receipt.optString("status"))&&reason.matches("fleet_cloud_[a-z_]{1,60}");
+        if (!applied&&!review) throw invalidDelta();
+        db.execSQL("UPDATE fleet_cloud_workspace_delivery SET status=?,reason=? WHERE cursor=? AND operation_id=? AND status='pending'",
+                new Object[]{applied?"applied":"review",review?reason:"",integer(change,"cursor"),change.getString("operationId")});
+        return applied;
     }
 
     /** Separate SQLite transactions are intentional. A lost acknowledgement
@@ -161,28 +163,28 @@ final class FleetCloudReplica {
         try (Cursor rows=db.rawQuery("SELECT mutation FROM fleet_cloud_invoice_delivery WHERE status='pending' ORDER BY cursor LIMIT 4",null)) {
             while (rows.moveToNext()) pending.put(new JSONObject(rows.getString(0)));
         }
-        for (int i=0;i<pending.length();i++) {
-            JSONObject change=pending.getJSONObject(i);
-            JSONObject invoice=change.getJSONObject("data");
-            String sha=invoice.getString("sha256");
-            if (!sha.matches("[a-f0-9]{64}")||Files.isSymbolicLink(directory.toPath())) throw invalidDocument();
-            File pdf=new File(directory,sha);
-            if (Files.isSymbolicLink(pdf.toPath())||!matchesDocument(pdf,sha,integer(invoice,"size"))) throw invalidDocument();
-            JSONObject response=writer.apply(new JSONObject().put("epoch",epoch).put("change",change),pdf);
-            JSONObject receipt=new JSONObject(response.getString("body"));
-            int status=response.getInt("status");
-            String reason=receipt.optString("reason");
-            JSONObject saved=receipt.optJSONObject("document");
-            boolean accepted=status==200&&"applied".equals(receipt.optString("status"))&&saved!=null&&
-                    change.getString("machineId").equals(saved.optString("bikeId"))&&change.getString("serviceId").equals(saved.optString("entryId"));
-            boolean review=status==409&&"review".equals(receipt.optString("status"))&&reason.matches("invoice_[a-z_]{1,64}");
-            if (!accepted&&!review) throw new IOException("Η τοπική καταχώριση τιμολογίου δεν επιβεβαιώθηκε.");
-            db.execSQL("UPDATE fleet_cloud_invoice_delivery SET status=?,reason=? WHERE cursor=? AND operation_id=? "+
-                    "AND (status='pending' OR (status='review' AND ?='applied'))",
-                    new Object[]{accepted?"applied":"review",review?reason:"",integer(change,"cursor"),change.getString("operationId"),
-                            accepted?"applied":"review"});
-        }
+        for (int i=0;i<pending.length();i++) deliverInvoice(db,epoch,directory,writer,pending.getJSONObject(i));
         return pending.length();
+    }
+
+    private static boolean deliverInvoice(SQLiteDatabase db,String epoch,File directory,InvoiceWriter writer,JSONObject change)throws Exception {
+        JSONObject invoice=change.getJSONObject("data");
+        String sha=invoice.getString("sha256");
+        if (!sha.matches("[a-f0-9]{64}")||Files.isSymbolicLink(directory.toPath())) throw invalidDocument();
+        File pdf=new File(directory,sha);
+        if (Files.isSymbolicLink(pdf.toPath())||!matchesDocument(pdf,sha,integer(invoice,"size"))) throw invalidDocument();
+        JSONObject response=writer.apply(new JSONObject().put("epoch",epoch).put("change",change),pdf);
+        JSONObject receipt=new JSONObject(response.getString("body"));
+        int status=response.getInt("status");
+        String reason=receipt.optString("reason");
+        JSONObject saved=receipt.optJSONObject("document");
+        boolean accepted=status==200&&"applied".equals(receipt.optString("status"))&&saved!=null&&
+                change.getString("machineId").equals(saved.optString("bikeId"))&&change.getString("serviceId").equals(saved.optString("entryId"));
+        boolean review=status==409&&"review".equals(receipt.optString("status"))&&reason.matches("invoice_[a-z_]{1,64}");
+        if (!accepted&&!review) throw new IOException("Η τοπική καταχώριση τιμολογίου δεν επιβεβαιώθηκε.");
+        db.execSQL("UPDATE fleet_cloud_invoice_delivery SET status=?,reason=? WHERE cursor=? AND operation_id=? "+
+                "AND status='pending'",new Object[]{accepted?"applied":"review",review?reason:"",integer(change,"cursor"),change.getString("operationId")});
+        return accepted;
     }
 
     static JSONObject deliver(Context context,String epoch,InvoiceWriter writer) throws Exception {

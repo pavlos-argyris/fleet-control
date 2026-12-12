@@ -994,12 +994,16 @@
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/ui/",
-        "scripts/prepare-fleet-cloud-ui.mjs"
+        "scripts/prepare-fleet-cloud-ui.mjs",
+        "scripts/preview-fleet-cloud-ui.mjs",
+        "scripts/fixtures/fleet-premium-preview.*",
+        "scripts/test-fleet-premium-ui.mjs"
       ],
       "tests": [
         "scripts/test-hybrid-fleet-classic.mjs",
         "scripts/test-service-followup.mjs",
-        "scripts/test-ui-system-browser.mjs"
+        "scripts/test-ui-system-browser.mjs",
+        "scripts/test-fleet-premium-ui.mjs"
       ],
       "related": [
         "hybrid-fleet"

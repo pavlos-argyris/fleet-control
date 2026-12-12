@@ -11,6 +11,8 @@ export const retryableInvoiceReasons = [
 const reasons = {
   invoice_attached_elsewhere:'Το ίδιο τιμολόγιο είναι ήδη συνδεδεμένο με άλλο service.',
   possible_duplicate_invoice:'Βρέθηκε άλλη καταχώριση με την ίδια ταυτότητα τιμολογίου.',
+  invoice_service_changed_retry:'Η καταχώριση service ενημερώθηκε κατά την ανάγνωση. Θα γίνει νέα προσπάθεια στην ίδια εγγραφή.',
+  invoice_document_not_durable:'Το PDF δεν βρέθηκε ή η ακεραιότητά του δεν επιβεβαιώθηκε.',
   invoice_target_changed_or_duplicate:'Το service ή η εγγραφή του τιμολογίου άλλαξε κατά την ανάγνωση ή βρέθηκε διπλότυπο.',
   original_service_not_verified:'Το αρχικό service δεν βρέθηκε ή δεν έχει επαληθευτεί.',
   original_target_conflict:'Οι αρχικές εγγραφές δείχνουν διαφορετικά service.',
@@ -56,6 +58,15 @@ export function invoiceReason(reason) {
   return Object.hasOwn(reasons,reason)?reasons[reason]:'Το παραστατικό χρειάζεται χειροκίνητο έλεγχο.';
 }
 
+export function invoiceJobProgress(status, reason, availableAt) {
+  const phase=status==='completed'||status==='already_confirmed'?'success':
+    status==='review'?'failure':status==='running'?'processing':'pending';
+  const queueStatus=status==='queued'&&reason==='invoice_browser_quota_deferred'?'deferred':status;
+  const message=invoiceReason(reason)||(phase==='success'?'Το τιμολόγιο καταχωρίστηκε.':
+    phase==='processing'?'Ανάγνωση τιμολογίου':phase==='failure'?invoiceReason('unverified'):'Σε αναμονή ανάγνωσης');
+  return {phase,queueStatus,message,...(phase==='pending'&&reason?{retryAt:availableAt}:{})};
+}
+
 const terminal = new Set(['review','completed','already_confirmed']);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const batchGrant = `EXISTS(SELECT 1 FROM fleet_invoice_retry_batches WHERE id=? AND receipt_token=?)`;
@@ -95,21 +106,40 @@ async function retryItems(items) {
   return Array.from(new Map(normalized.map(item=>[item.id,item])).values()).sort((a,b)=>a.id.localeCompare(b.id));
 }
 
-export async function fleetInvoiceRetryStatus(db,id) {
+export async function fleetInvoiceRetryStatus(db,id,bucket) {
   if (id!==null && !uuid.test(id)) throw fleetError(400,'invalid_invoice_batch');
   const batch=id ? await db.prepare('SELECT id FROM fleet_invoice_retry_batches WHERE id=?').bind(id).first() :
     await db.prepare('SELECT id FROM fleet_invoice_retry_batches ORDER BY created_at DESC LIMIT 1').first();
   if (!batch) return null;
-  const {results}=await db.prepare(`SELECT operation_id AS jobId,name,status,reason FROM fleet_invoice_retry_items
-    WHERE batch_id=? ORDER BY operation_id`).bind(batch.id).all();
+  const {results}=await db.prepare(`SELECT x.operation_id AS jobId,x.name,x.status,x.reason,
+    (SELECT CASE WHEN count(*)=1 THEN min(json_object('sha256',json_extract(i.data,'$.sha256'),
+      'size',json_extract(i.data,'$.size'))) END FROM fleet_records i WHERE i.kind='invoice'
+      AND i.machine_id=j.machine_id AND i.service_id=j.service_id AND i.deleted=0
+      AND COALESCE(json_extract(i.data,'$.reviewedAt'),'')<>''
+      AND json_extract(i.data,'$.qrUrl')=rtrim(substr(json_extract(j.input,'$.qrValue'),1,
+        instr(json_extract(j.input,'$.qrValue')||'#','#')-1))) AS confirmed
+    FROM fleet_invoice_retry_items x LEFT JOIN fleet_invoice_jobs j
+      ON x.status='already_confirmed' AND j.operation_id=x.operation_id
+    WHERE batch_id=? ORDER BY x.operation_id`).bind(batch.id).all();
+  const checked=new Map();
+  const items=await Promise.all(results.map(async ({confirmed,...item})=>{
+    if (item.status!=='already_confirmed') return item;
+    const data=confirmed?JSON.parse(confirmed):null;
+    if (bucket && /^[a-f0-9]{64}$/.test(data?.sha256||'') && Number.isSafeInteger(data?.size) && data.size>0) {
+      if (!checked.has(data.sha256)) checked.set(data.sha256,bucket.head('sha256/'+data.sha256));
+      const file=await checked.get(data.sha256);
+      if (file?.size===data.size && file?.checksums?.toJSON()?.sha256===data.sha256) return item;
+    }
+    return {...item,status:'review',reason:'invoice_document_not_durable'};
+  }));
   const counts={queued:0,running:0,completed:0,review:0,deferred:0};
-  for (const item of results) {
+  for (const item of items) {
     if (item.status==='already_confirmed') counts.completed++;
     else if (item.status==='queued' && item.reason==='invoice_browser_quota_deferred') counts.deferred++;
     else counts[item.status]++;
   }
-  return {id:batch.id,total:results.length,counts,active:results.some(item=>!terminal.has(item.status)),
-    failures:results.filter(item=>item.status==='review').map(item=>({...item,error:invoiceReason(item.reason)}))};
+  return {id:batch.id,total:items.length,counts,active:items.some(item=>!terminal.has(item.status)),
+    failures:items.filter(item=>item.status==='review').map(item=>({...item,error:invoiceReason(item.reason)}))};
 }
 
 export async function submitFleetInvoiceRetry(env,auth,input) {
@@ -121,7 +151,7 @@ export async function submitFleetInvoiceRetry(env,auth,input) {
   const existing=await db.prepare('SELECT fingerprint FROM fleet_invoice_retry_batches WHERE id=?').bind(id).first();
   if (existing) {
     if (existing.fingerprint!==fingerprint) throw fleetError(409,'invoice_operation_conflict');
-    return {...await fleetInvoiceRetryStatus(db,id),replayed:true};
+    return {...await fleetInvoiceRetryStatus(db,id,env.FLEET_DOCUMENTS),replayed:true};
   }
   const [created,,,,receipt]=await db.batch([
     db.prepare(`INSERT INTO fleet_invoice_retry_batches(id,receipt_token,fingerprint,created_at)
@@ -173,7 +203,7 @@ export async function submitFleetInvoiceRetry(env,auth,input) {
     db.prepare('SELECT fingerprint FROM fleet_invoice_retry_batches WHERE id=?').bind(id)
   ]);
   if (receipt.results[0]?.fingerprint!==fingerprint) throw fleetError(409,receipt.results.length?'invoice_operation_conflict':'invoice_retry_unavailable');
-  return {...await fleetInvoiceRetryStatus(db,id),replayed:!created.meta.changes};
+  return {...await fleetInvoiceRetryStatus(db,id,env.FLEET_DOCUMENTS),replayed:!created.meta.changes};
 }
 
 export async function resumeRecoverableInvoiceJobs(env) {

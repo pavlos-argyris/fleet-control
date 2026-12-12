@@ -71,6 +71,8 @@ public final class NativeDatabaseSnapshot {
                 JSONArray objects=query(sql,"SELECT key,local_name,name,content_type,size,sha256 FROM native_objects WHERE deleted_at IS NULL ORDER BY key").getJSONArray("results");
                 live.beginTransaction();try{for(int i=0;i<objects.length();i++){String name=objects.getJSONObject(i).getString("local_name");if(!BusinessObjects.validLocalName(name))throw new IOException("Μη έγκυρο ιδιωτικό όνομα τιμολογίου στο backup.");live.execSQL("INSERT INTO native_backup_pins(capture_id,local_name) VALUES(?,?)",new Object[]{id,name});}live.setTransactionSuccessful();}finally{live.endTransaction();}
                 JSONObject manifest=inventory(sql).put("schemaVersion",1).put("applicationId",APPLICATION_ID).put("capturedAt",new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX",Locale.US).format(new Date())).put("objects",objects).put("sessionsExcluded",true).put("deviceIdentityExcluded",true);
+                JSONObject fleetCloud=fleetCloudCoverage(sql);
+                if(fleetCloud!=null)manifest.put("fleetCloud",fleetCloud);
                 copy.close();copy=null;
                 if(snapshot.length()>PortableBackupCipher.MAX_DATABASE_BYTES)throw new IOException("Η βάση backup υπερβαίνει το όριο 1 GB.");manifest.put("size",snapshot.length()).put("sha256",digest(snapshot));complete=true;return new Capture(id,snapshot,manifest,objects);
             }finally{if(copy!=null)copy.close();if(!complete){snapshot.delete();try{release(live,id);}catch(Exception ignored){}}}
@@ -96,6 +98,7 @@ public final class NativeDatabaseSnapshot {
     }
     private static void verifyOpened(BusinessSqlite sql,JSONObject manifest,String realm,String generation)throws Exception{
         integrity(sql);
+        verifyFleetCloudCoverage(sql,manifest);
         if(first(sql,"PRAGMA application_id").getInt("application_id")!=APPLICATION_ID||!inventory(sql).getString("schemaInventorySha256").equals(manifest.getString("schemaInventorySha256")))throw new IOException("Δεν συμφωνούν οι πίνακες/εγγραφές της βάσης backup.");
         for(String name:EPHEMERAL)if(table(sql,name)&&first(sql,"SELECT COUNT(*) n FROM "+identifier(name)).getLong("n")!=0)throw new IOException("Το backup περιλαμβάνει ενεργές προσωρινές συνεδρίες.");
         JSONObject state=first(sql,"SELECT phase,generation,realm,data_hash FROM native_primary_state WHERE id=1");boolean valid=state!=null&&(generation.isEmpty()?state.optString("phase").equals("needs_recovery")&&state.optString("generation").isEmpty():state.optString("phase").equals("recovering")&&generation.equals(state.optString("generation"))&&realm.equals(state.optString("realm"))&&manifest.getString("sha256").equals(state.optString("data_hash")));if(!valid)throw new IOException("Το backup δεν έχει ασφαλή κατάσταση ανάκτησης.");
@@ -107,6 +110,24 @@ public final class NativeDatabaseSnapshot {
             for(String key:new String[]{"key","local_name","name","content_type","size","sha256"})if(!row.get(key).toString().equals(object.get(key).toString()))throw new IOException("Διαφορετικά στοιχεία ιδιωτικού αρχείου στη βάση backup.");
             if(!BusinessObjects.validLocalName(object.getString("local_name"))||!object.getString("sha256").matches("[a-f0-9]{64}")||object.getLong("size")<=0||!keys.add(object.getString("key"))||!names.add(object.getString("local_name")))throw new IOException("Μη έγκυρος κατάλογος ιδιωτικών αρχείων backup.");
         }
+    }
+    private static JSONObject fleetCloudCoverage(BusinessSqlite sql)throws Exception{
+        if(!table(sql,"fleet_cloud_backup_checkpoint"))return null;
+        JSONObject checkpoint=first(sql,"SELECT epoch,cutover_cursor,applied_cursor FROM fleet_cloud_backup_checkpoint WHERE id=1");
+        if(checkpoint==null)return null;
+        String epoch=checkpoint.getString("epoch");
+        long cutover=checkpoint.getLong("cutover_cursor"),applied=checkpoint.getLong("applied_cursor");
+        if(!epoch.matches("[a-f0-9]{32}")||cutover<0||applied<cutover||applied>9007199254740991L||
+                first(sql,"SELECT 1 AS ok FROM fleet_cloud_workspace_authority WHERE id=1 AND epoch=? AND journal_cursor=? AND confirmed=1 AND replay=0",epoch,cutover)==null)
+            throw new IOException("Δεν επαληθεύτηκε ο δείκτης Fleet στο αντίγραφο SQLite.");
+        return new JSONObject().put("epoch",epoch).put("cutoverCursor",cutover).put("appliedCursor",applied);
+    }
+    private static void verifyFleetCloudCoverage(BusinessSqlite sql,JSONObject manifest)throws Exception{
+        JSONObject actual=fleetCloudCoverage(sql),expected=manifest.optJSONObject("fleetCloud");
+        if(actual==null&&!manifest.has("fleetCloud"))return;
+        if(actual==null||expected==null||!actual.getString("epoch").equals(expected.optString("epoch"))||
+                actual.getLong("cutoverCursor")!=expected.optLong("cutoverCursor",-1)||actual.getLong("appliedCursor")!=expected.optLong("appliedCursor",-1))
+            throw new IOException("Ο δείκτης Fleet του SQLite δεν συμφωνεί με το backup.");
     }
     /** After the one journalled state transition, only counts/schema/session/object evidence may differ in bytes. */
     public static void verifyRecovering(File file,JSONObject manifest,String realm,String generation)throws Exception{
@@ -121,7 +142,7 @@ public final class NativeDatabaseSnapshot {
             db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READWRITE);BusinessSqlite sql=new BusinessSqlite(db);verifyOpened(sql,manifest);
             db.beginTransaction();try{db.execSQL("CREATE TABLE native_restore_probe(id TEXT PRIMARY KEY,value TEXT)");db.execSQL("INSERT INTO native_restore_probe VALUES('probe','Ελληνικά 🛵')");if(!first(sql,"SELECT value FROM native_restore_probe WHERE id='probe'").getString("value").equals("Ελληνικά 🛵"))throw new IOException("Απέτυχε πραγματική ανάγνωση/εγγραφή της βάσης ανάκτησης.");}finally{db.endTransaction();}
             if(table(sql,"native_restore_probe"))throw new IOException("Απέτυχε η πραγματική αναίρεση της δοκιμαστικής εγγραφής.");
-            return new JSONObject().put("isolated",true).put("restoreVerified",true).put("sqliteIntegrity",true).put("contentMatches",true).put("sourceRevalidationRequired",true).put("tables",manifest.getJSONArray("tables").length()).put("databaseSha256",manifest.getString("sha256")).put("sessionsExcluded",true).put("requiresRecoveryHandover",true);
+            return new JSONObject().put("isolated",true).put("restoreVerified",true).put("sqliteIntegrity",true).put("contentMatches",true).put("sourceRevalidationRequired",true).put("tables",manifest.getJSONArray("tables").length()).put("databaseSha256",manifest.getString("sha256")).put("sessionsExcluded",true).put("requiresRecoveryHandover",true).put("fleetCloud",manifest.optJSONObject("fleetCloud"));
         }finally{if(db!=null)db.close();for(String suffix:new String[]{"","-journal","-wal","-shm"}){File part=new File(file.getPath()+suffix);if(part.exists()&&!part.delete())throw new IOException("Δεν καθαρίστηκε ο προσωρινός χώρος δοκιμής βάσης.");}}
     }
 }
