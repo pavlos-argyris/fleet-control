@@ -24,6 +24,7 @@ import { routeFleetClassicWrite } from './ui/classic-write.js';
 import { routeFleetWebWrite } from './ui/fleet-web-write.js';
 import { routeFleetDocuments } from './documents/folder-api.js';
 import { routeFleetInsurance } from './insurance/insurance-api.js';
+import { routeFleetKteo } from './kteo/kteo-api.js';
 import { isComplianceSyncRoute, routeComplianceSync } from './sync/compliance-sync.js';
 import { acceptFleetWorkspaceAuthority, cloudOwnsWorkspace, fleetWorkspaceAuthority, WORKSPACE_OWNERSHIP } from './sync/workspace-authority.js';
 
@@ -99,6 +100,8 @@ export default {
       if (folderDocs) return folderDocs;
       const insurance=await routeFleetInsurance(request,env,response);
       if (insurance) return insurance;
+      const kteo=await routeFleetKteo(request,env,response);
+      if (kteo) return kteo;
       const method=routes.get(url.pathname);
       const baseline=url.pathname==='/api/fleet-sync/v1/baseline'||url.pathname.startsWith('/api/fleet-sync/v1/baseline/');
       const sourceDelta=url.pathname.startsWith(SOURCE_DELTA_ROUTE);

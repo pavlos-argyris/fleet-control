@@ -17,3 +17,6 @@ export const complianceSyncEnabled = env => digitalFolderEnabled(env) || env.FLE
 
 export const insuranceEnabled = env => digitalFolderEnabled(env) && env.FLEET_INSURANCE_ENABLED === '1';
 export const insuranceWritesEnabled = env => workspaceEnabled(env) && insuranceEnabled(env);
+
+export const kteoEnabled = env => digitalFolderEnabled(env) && env.FLEET_KTEO_ENABLED === '1';
+export const kteoWritesEnabled = env => workspaceEnabled(env) && kteoEnabled(env);
