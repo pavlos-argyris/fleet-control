@@ -12,7 +12,7 @@ import { fleetHistoryMetrics } from '../mileage/history-metrics.js';
 import { requireFleetWorkspaceWrite, routeFleetWebWrite } from './fleet-web-write.js';
 import { fleetError, readBody, requireClassicId, sha256 } from '../shared/protocol.js';
 import { classicInvoiceJobState } from './classic-invoice-status.js';
-import { invoiceReason, submitFleetInvoiceRetry } from '../invoices/invoice-retry.js';
+import { invoiceReason, queueUploadedInvoicePdf, submitFleetInvoiceRetry } from '../invoices/invoice-retry.js';
 import { restartFleetInvoiceJob } from '../invoices/invoice-jobs.js';
 import { classicSourcePhoto, uploadClassicDocument } from '../documents/classic-upload.js';
 
@@ -187,7 +187,11 @@ export async function routeFleetClassicWrite(request,env,respond) {
   const edit = /^admin\/fleet\/([^/]+)\/history\/([^/]+)\/edit$/.exec(path);
   if (path === 'service-documents') {
     const auth = await requireFleetWorkspaceWrite(request,env);
-    return respond(await uploadClassicDocument(request,env,auth));
+    const saved=await uploadClassicDocument(request,env,auth);
+    if (saved.attachment.contentType==='application/pdf' && invoiceProcessingEnabled(env) && env.FLEET_INVOICE_READER) {
+      await queueUploadedInvoicePdf(env.FLEET_DB,auth,saved.attachment.key);
+    }
+    return respond(saved);
   }
   if (invoicePaths.has(path)) {
     await requireFleetWorkspaceWrite(request,env);

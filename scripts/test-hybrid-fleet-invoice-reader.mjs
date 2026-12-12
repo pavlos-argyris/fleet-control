@@ -95,7 +95,11 @@ assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),oversized)).s
 console.log('OK gated portal fallback: exact provider, no JS, constrained resources, real synthetic PDF text, provenance, retry and PDF limits.');
 
 const different={...enabled,FLEET_BROWSER:{quickAction:async()=>new Response(bytes,{headers:{'content-type':'application/pdf'}})}};
-assert.equal((await portal.fetch(req({qrUrl:host,sourceSha256:''}),different)).status,422);
+const disputed=await portal.fetch(req({qrUrl:host,sourceSha256:''}),different);
+assert.equal(disputed.status,200);
+const disputedReport=await disputed.json();
+assert.equal(disputedReport.readIssue,'invoice_portal_pdf_disagreement');
+assert.deepEqual(Uint8Array.from(atob(disputedReport.pdfBase64),c=>c.charCodeAt(0)),bytes);
 const malformed=createInvoiceReader({pdfjs,fetcher:async()=>new Response('<html>fixture</html>',{headers:{'content-type':'text/html'}}),readPortal:async()=>[]});
 assert.equal((await malformed.fetch(req({qrUrl:host,sourceSha256:''}),enabled)).status,422);
 assert.equal(renders,1);

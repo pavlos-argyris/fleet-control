@@ -15,6 +15,8 @@ const target = `EXISTS(SELECT 1 FROM fleet_records s JOIN fleet_records b ON b.m
   WHERE s.kind='service' AND s.machine_id=? AND s.record_id=? AND s.deleted=0)`;
 const matchingDocument = `SELECT record_id,service_id,data FROM fleet_records
   WHERE kind='invoice' AND machine_id=? AND service_id=? AND record_id=? AND deleted=0`;
+const jobGrant = `EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE operation_id=? AND fingerprint=?
+  AND machine_id=? AND service_id=? AND status='running' AND lease_token=? AND lease_until>?)`;
 
 export async function classicSourcePhoto(db,machine,service,key) {
   const prefix='service-documents/fleet-ui/'+[machine,service,'invoice'].map(encodeURIComponent).join('/')+'/';
@@ -50,13 +52,12 @@ async function uploadForm(request) {
   }
 }
 
-async function reserveDocument(db,auth,machine,service,sha,size,limit) {
-  const now=Date.now();
+async function reserveDocument(db,grant,authority,machine,service,sha,size,limit) {
   const [,receipt]=await db.batch([
     db.prepare(`INSERT INTO fleet_initial_media(sha256,size) SELECT ?,?
-      WHERE ${target} AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
+      WHERE ${target} AND ${workspaceAuthoritySql} AND ${grant}
       AND (SELECT bytes FROM fleet_initial_media_usage WHERE id=1)<=?-?
-      ON CONFLICT(sha256) DO NOTHING`).bind(sha,size,machine,service,auth.sessionHash,now,limit,size),
+      ON CONFLICT(sha256) DO NOTHING`).bind(sha,size,machine,service,...authority,limit,size),
     db.prepare('SELECT size FROM fleet_initial_media WHERE sha256=?').bind(sha)
   ]);
   if (receipt.results[0]?.size!==size) throw fleetError(409,'fleet_upload_capacity');
@@ -79,24 +80,38 @@ export async function uploadClassicDocument(request,env,auth) {
   }
   const bytes=new Uint8Array(await file.arrayBuffer());
   if (!workspaceDocumentSignature(bytes,file.type)) throw fleetError(415,'fleet_upload_type');
-  const sha=await sha256(bytes), id='document:'+sha, key='sha256/'+sha;
   const name=file.name.normalize('NFC').replace(/[\/\\\u0000-\u001f\u007f]/g,'_').trim().slice(0,200);
   if (!name) throw fleetError(400,'fleet_upload_form');
+  return persistServiceDocument(env,{machine,service,bytes,name,type:file.type,uploadId,maxBytes},
+    fleetWebWriteGrant,()=>[auth.sessionHash,Date.now()]);
+}
+
+export async function keepTargetedInvoicePdf(env,job,row,bytes) {
+  const maxBytes=initialTransferLimits(env).media;
+  if (!documentWritesEnabled(env)||!maxBytes||bytes.length>MAX_WORKSPACE_DOCUMENT_BYTES) return;
+  return persistServiceDocument(env,{machine:job.machineId,service:job.serviceId,bytes,
+    name:'Τιμολόγιο QR.pdf',type:'application/pdf',uploadId:'',maxBytes},jobGrant,
+  ()=>[row.operation_id,row.fingerprint,job.machineId,job.serviceId,row.lease_token,Date.now()]);
+}
+
+async function persistServiceDocument(env,{machine,service,bytes,name,type,uploadId,maxBytes},grant,authority) {
+  const db=env.FLEET_DB,size=bytes.length;
+  const sha=await sha256(bytes), id='document:'+sha, key='sha256/'+sha;
   const prior=await db.prepare(matchingDocument).bind(machine,service,id).first();
 
-  await reserveDocument(db,auth,machine,service,sha,file.size,maxBytes);
+  await reserveDocument(db,grant,authority(),machine,service,sha,size,maxBytes);
   const stored=(prior && await env.FLEET_DOCUMENTS.head(key)) ||
-    await env.FLEET_DOCUMENTS.put(key,bytes,{sha256:sha,onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:file.type}});
+    await env.FLEET_DOCUMENTS.put(key,bytes,{sha256:sha,onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:type}});
   const verified=stored || await env.FLEET_DOCUMENTS.head(key);
-  if (!verified || verified.checksums?.toJSON()?.sha256!==sha || verified.size!==file.size ||
-      verified.httpMetadata?.contentType!==file.type) throw fleetError(409,'fleet_upload_proof');
+  if (!verified || verified.checksums?.toJSON()?.sha256!==sha || verified.size!==size ||
+      verified.httpMetadata?.contentType!==type) throw fleetError(409,'fleet_upload_proof');
   if (prior) return {attachment:invoiceFile(machine,prior,true),replayed:true};
 
-  const operationId=await workspaceDocumentOperation(machine,service,sha),now=new Date().toISOString(),clock=Date.now();
-  const data=stableReviewJson({documentOnly:true,name,contentType:file.type,size:file.size,sha256:sha,uploadedAt:now,uploadId});
+  const operationId=await workspaceDocumentOperation(machine,service,sha),now=new Date().toISOString();
+  const data=stableReviewJson({documentOnly:true,name,contentType:type,size,sha256:sha,uploadedAt:now,uploadId});
   const [written,receipt]=await db.batch([
     db.prepare(`INSERT INTO fleet_mutations(operation_id,fingerprint,kind,machine_id,record_id,service_id,revision,deleted,data,committed_at)
-      SELECT ?,?,'invoice',?,?,?,1,0,?,? WHERE ${target} AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
+      SELECT ?,?,'invoice',?,?,?,1,0,?,? WHERE ${target} AND ${workspaceAuthoritySql} AND ${grant}
       AND NOT EXISTS(SELECT 1 FROM fleet_records WHERE kind='invoice' AND deleted=0 AND json_extract(data,'$.sha256')=?)
       AND NOT EXISTS(SELECT 1 FROM fleet_baseline_rows WHERE kind='document' AND json_extract(details,'$.sha256')=?)
       AND 10>(SELECT
@@ -107,7 +122,7 @@ export async function uploadClassicDocument(request,env,auth) {
             AND i.machine_id=l.machine_id AND i.service_id=l.service_id
             AND (json_extract(i.data,'$.attachmentKey')=l.file_key OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key))))
       ON CONFLICT(operation_id) DO NOTHING`).bind(operationId,sha,machine,id,service,data,now,
-        machine,service,auth.sessionHash,clock,sha,sha,machine,service,machine,service),
+        machine,service,...authority(),sha,sha,machine,service,machine,service),
     db.prepare(matchingDocument).bind(machine,service,id)
   ]);
   const row=receipt.results[0];

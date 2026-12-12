@@ -207,7 +207,25 @@ export function impactPdfProof(tables,rawText){
 // Retain only the exact invoice evidence, not customer address, portal HTML,
 // URLs, scripts, or unrelated tables. Revalidate it on both ledger and Android.
 export function compactImpactEvidence(tables){
-  if(!parseImpactTables(tables).ok)return null;
+  let original=parseImpactTables(tables);
+  if(original.reason==='ambiguous_item_table'){
+    // Some portals emit both desktop and responsive versions of the same
+    // table. Remove only exact item copies after normalizing known columns.
+    const seen=new Set();
+    tables=tables.map(t=>{
+      const header=t.rows.findIndex(itemLayout);
+      if(header<0)return t;
+      const layout=itemLayout(t.rows[header]),records=t.rows.slice(header+1);
+      if(!records.length||records.length>MAX_INVOICE_ITEMS||
+          records.some(row=>!validRow(row)||row.cells.length!==layout.headers.length))return t;
+      const signature=JSON.stringify(records.map(row=>itemCells(row,layout)));
+      if(seen.has(signature))return {...t,rows:t.rows.slice(0,header)};
+      seen.add(signature);
+      return t;
+    });
+    original=parseImpactTables(tables);
+  }
+  if(!original.ok)return null;
   const labels=new Set(['Σύνολο Καθαρού Ποσού','Σύνολο Καθαρής Αξίας','Σύνολο Φ.Π.Α','Σύνολο ΦΠΑ','Συνολική Αξία','Σειρά Παραστατικού','ΑΑ Παραστατικού','Ημερομηνία Έκδοσης','Μοναδικός Αριθμός Καταχώρησης Παραστατικού','Σχόλια','Παρατηρήσεις'].map(fold));
   const evidence=[];
   for(const t of tables){
@@ -227,7 +245,7 @@ export function compactImpactEvidence(tables){
     if(rows.length)evidence.push({section:t.section==='issuer'?'issuer':'',rows});
   }
   if(new TextEncoder().encode(JSON.stringify(evidence)).length>48*1024)return null;
-  const compact=parseImpactTables(evidence),original=parseImpactTables(tables);
+  const compact=parseImpactTables(evidence);
   if(!compact.ok||JSON.stringify(compact.data)!==JSON.stringify(original.data))return null;
   return evidence;
 }

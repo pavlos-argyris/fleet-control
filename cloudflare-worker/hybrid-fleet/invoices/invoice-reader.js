@@ -119,8 +119,13 @@ export function createInvoiceReader({pdfjs,fetcher=fetch,readPortal=readImpactTa
         bytes=await sourcePdf(env,body.sourceSha256);
         documentOrigin='stored-pdf';
       }
-      let rawText=await extractInvoicePdfText(pdfjs,bytes);
-      if(portalTables){
+      let rawText='',readIssue='';
+      try { rawText=await extractInvoicePdfText(pdfjs,bytes); }
+      catch(error) {
+        if (error.code!=='invoice_pdf_needs_ocr_or_review'||documentOrigin==='stored-pdf') throw error;
+        readIssue=error.code;
+      }
+      if(portalTables&&!readIssue){
         let proof=impactPdfProof(portalTables,rawText);
         if(proof.reason==='pdf_fiscal_mismatch'){
           const normalized=normalizeImpactPdfNumber(portalTables,rawText);
@@ -129,9 +134,9 @@ export function createInvoiceReader({pdfjs,fetcher=fetch,readPortal=readImpactTa
             proof=impactPdfProof(portalTables,rawText);
           }
         }
-        if(!proof.ok)throw new ReaderProblem('invoice_portal_pdf_disagreement');
+        if(!proof.ok)readIssue='invoice_portal_pdf_disagreement';
       }
-      return reply({pdfBase64:base64(bytes),rawText,documentOrigin,...(portalTables?{portalTables}:{})});
+      return reply({pdfBase64:base64(bytes),rawText,documentOrigin,...(portalTables?{portalTables}:{}),...(readIssue?{readIssue}:{})});
     } catch(error) {
       const known=typeof error?.code==='string'&&/^invoice_[a-z_]+$|^invalid_invoice_reader_request$/.test(error.code);
       return reply({error:known?error.code:'invoice_reader_temporarily_unavailable'},
