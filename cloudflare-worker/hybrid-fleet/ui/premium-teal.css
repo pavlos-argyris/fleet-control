@@ -579,37 +579,64 @@ html[data-fleet-ui="premium"] .fleet-overview {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-  margin: 0 0 12px;
+  margin: 0 0 10px !important;
 }
 
 @media (max-width: 767px) {
   html[data-fleet-ui="premium"] .fleet-overview {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 5px !important;
+    margin: 0 0 8px !important;
   }
 }
 
-html[data-fleet-ui="premium"] .overview-stat {
+html[data-fleet-ui="premium"] .overview-stat,
+html[data-fleet-ui="premium"] .fleet-overview .overview-stat {
   background: var(--sb-surface) !important;
   background-image: none !important;
   border: 1px solid var(--sb-border) !important;
   border-radius: var(--sb-radius-sm);
-  padding: 9px 11px;
+  padding: 8px 10px !important;
   box-shadow: none !important;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   text-align: left;
   min-height: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+html[data-fleet-ui="premium"] .overview-stat:hover {
+  background: var(--sb-tab) !important;
+  border-color: var(--sb-muted) !important;
+}
+
+html[data-fleet-ui="premium"] .overview-stat::after {
+  display: none !important;
+  content: none !important;
 }
 
 html[data-fleet-ui="premium"] .overview-stat-icon {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 7px;
   background: var(--sb-soft) !important;
   color: var(--sb-secondary) !important;
   flex: none;
+}
+
+@media (max-width: 767px) {
+  html[data-fleet-ui="premium"] .fleet-overview .overview-stat {
+    padding: 6px 6px !important;
+    flex-direction: column !important;
+    align-items: center;
+    text-align: center;
+    gap: 2px;
+  }
+
+  html[data-fleet-ui="premium"] .overview-stat-icon {
+    display: none !important;
+  }
 }
 
 html[data-fleet-ui="premium"] .overview-stat-icon.amber-icon {
@@ -624,11 +651,12 @@ html[data-fleet-ui="premium"] .overview-stat-icon.red-icon {
 
 html[data-fleet-ui="premium"] .overview-stat-copy {
   min-width: 0;
+  width: 100%;
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy small {
   display: block;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   color: var(--sb-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -636,10 +664,18 @@ html[data-fleet-ui="premium"] .overview-stat-copy small {
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy strong {
-  font-size: 1.15rem;
+  font-size: 1.08rem;
   font-weight: 800;
   color: var(--sb-ink);
   line-height: 1.15;
+}
+
+html[data-fleet-ui="premium"] .overview-stat.overdue-stat .overview-stat-copy strong {
+  color: var(--sb-danger);
+}
+
+html[data-fleet-ui="premium"] .overview-stat.attention-meter.has-alerts .overview-stat-copy strong {
+  color: var(--sb-warn-ink);
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy em {
@@ -653,72 +689,33 @@ html[data-fleet-ui="premium"] .fleet-alert {
   color: var(--sb-warn-ink) !important;
   border: 1px solid #FDE68A !important;
   border-radius: var(--sb-radius-sm);
-  padding: 10px 12px;
-  margin: 0 0 10px;
+  padding: 7px 11px !important;
+  margin: 0 0 8px !important;
   box-shadow: none !important;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 html[data-fleet-ui="premium"] .fleet-alert .alert-symbol {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
   background: rgba(180, 83, 9, 0.12);
   color: var(--sb-warn-ink);
+  flex: none;
 }
 
 html[data-fleet-ui="premium"] .fleet-alert strong,
 html[data-fleet-ui="premium"] .fleet-alert p {
   color: var(--sb-ink);
-  font-size: 0.85rem;
+  font-size: 0.8rem;
+  line-height: 1.3;
   margin: 0;
 }
 
 html[data-fleet-ui="premium"] .quick-check-launcher {
-  background: var(--sb-surface) !important;
-  background-image: none !important;
-  border: 1px solid var(--sb-border) !important;
-  border-radius: var(--sb-radius);
-  padding: 10px 14px !important;
-  margin: 0 0 12px;
-  box-shadow: none !important;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-html[data-fleet-ui="premium"] .quick-check-launcher .section-title-row {
-  margin: 0;
-  align-items: center;
-  gap: 10px;
-}
-
-html[data-fleet-ui="premium"] .quick-check-launcher .section-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--sb-radius-sm);
-  background: var(--sb-soft);
-  color: var(--sb-secondary);
-}
-
-html[data-fleet-ui="premium"] .quick-check-launcher .eyebrow,
-html[data-fleet-ui="premium"] .quick-check-launcher p {
-  display: none;
-}
-
-html[data-fleet-ui="premium"] .quick-check-launcher h2 {
-  font-size: 0.95rem;
-  margin: 0;
-}
-
-html[data-fleet-ui="premium"] .quick-check-launcher #openQuickCheckButton {
-  width: auto;
-  flex: none;
-  padding: 8px 14px;
-  min-height: 40px;
-}
-
-@media (max-width: 767px) {
-  html[data-fleet-ui="premium"] .quick-check-launcher {
-    display: none;
-  }
+  display: none !important;
 }
 
 /* Fleet List Panel & Toolbar (Mockup 01) */
@@ -726,6 +723,7 @@ html[data-fleet-ui="premium"] .fleet-list-panel {
   background: transparent !important;
   border: 0 !important;
   padding: 0 !important;
+  margin-top: 0 !important;
   box-shadow: none !important;
 }
 
@@ -733,12 +731,18 @@ html[data-fleet-ui="premium"] .list-heading.ui-fleet-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 8px;
+  margin: 0 0 8px !important;
+}
+
+html[data-fleet-ui="premium"] .list-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 html[data-fleet-ui="premium"] .list-heading.ui-fleet-heading h2 {
-  font-size: 1.12rem;
+  font-size: 1.06rem;
   margin: 0;
 }
 
@@ -750,21 +754,21 @@ html[data-fleet-ui="premium"] .list-status {
   background: var(--sb-surface);
   border: 1px solid var(--sb-border);
   color: var(--sb-secondary);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 650;
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
 }
 
 html[data-fleet-ui="premium"] .ui-fleet-search {
   display: block;
-  margin-bottom: 10px;
+  margin: 0 0 8px !important;
 }
 
 html[data-fleet-ui="premium"] #uiFleetSearch {
   width: 100%;
-  min-height: 44px;
-  padding: 10px 14px;
+  min-height: 40px;
+  padding: 8px 12px;
   background: var(--sb-surface);
   border: 1px solid var(--sb-border);
   border-radius: var(--sb-radius-sm);
@@ -775,14 +779,14 @@ html[data-fleet-ui="premium"] #uiFleetSearch {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 
 .sb-filter-group {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .sb-chip-btn {
@@ -790,11 +794,17 @@ html[data-fleet-ui="premium"] #uiFleetSearch {
   background: var(--sb-tab);
   color: var(--sb-secondary);
   border-radius: var(--sb-radius-sm);
-  padding: 7px 11px;
-  font-size: 0.8rem;
+  padding: 6px 10px;
+  font-size: 0.78rem;
   font-weight: 650;
   min-height: 36px;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.sb-chip-btn:hover {
+  background: var(--sb-soft);
+  color: var(--sb-ink);
 }
 
 .sb-chip-btn.active {
@@ -806,7 +816,7 @@ html[data-fleet-ui="premium"] #uiFleetSearch {
 .sb-view-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 /* Tiles Grid with Perimeter Stroke (Mockup 01) */
@@ -852,17 +862,28 @@ html[data-fleet-ui="premium"] #bikeList .bike-card {
   background-image: none !important;
   border: 0 !important;
   border-radius: var(--sb-radius) !important;
-  padding: 15px 10px 13px !important;
-  min-height: 114px;
+  padding: 14px 10px 13px !important;
+  min-height: 108px;
   width: 100%;
   min-width: 0;
   box-shadow: none !important;
   overflow: hidden;
   cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+html[data-fleet-ui="premium"] #bikeList .bike-card::before,
+html[data-fleet-ui="premium"] #bikeList .bike-card::after {
+  display: none !important;
+  content: none !important;
 }
 
 html[data-fleet-ui="premium"] #bikeList .bike-card:hover {
   background: #F4F6F9 !important;
+}
+
+html[data-fleet-ui="premium"] #bikeList .bike-card:active {
+  background: var(--sb-tab) !important;
 }
 
 html[data-fleet-ui="premium"] #bikeList .bike-card[data-ui-filtered="true"],
@@ -906,14 +927,14 @@ html[data-fleet-ui="premium"] #bikeList .bike-card[data-sb-hidden="true"] {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   width: 100%;
   min-width: 0;
 }
 
 html[data-fleet-ui="premium"] #bikeList .bike-card h3 {
   margin: 0;
-  font-size: clamp(1.02rem, 2.2vw, 1.24rem);
+  font-size: clamp(1.12rem, 2.5vw, 1.3rem);
   font-weight: 800;
   color: var(--sb-ink);
   line-height: 1.2;
@@ -930,7 +951,7 @@ html[data-fleet-ui="premium"] #bikeList .bike-card h3 {
 }
 
 .sb-tile-remaining {
-  font-size: 0.76rem;
+  font-size: 0.77rem;
   font-weight: 600;
   color: var(--sb-muted);
   line-height: 1.25;
@@ -950,8 +971,13 @@ html[data-fleet-ui="premium"] #bikeList .bike-card h3 {
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
+  border: 0 !important;
   background: var(--sb-tab);
   color: var(--sb-secondary);
+}
+
+.sb-tile-state::before {
+  display: none !important;
 }
 
 .sb-tile-state.soon,
@@ -1264,6 +1290,7 @@ html[data-fleet-ui="premium"] .detail-status-top {
 
 html[data-fleet-ui="premium"] #detailStatusBadge.status-badge {
   padding: 4px 10px;
+  border: 0 !important;
   border-radius: 6px;
   font-size: 0.8rem;
   font-weight: 700;
@@ -1443,6 +1470,10 @@ html[data-fleet-ui="premium"] .detail-actions {
   grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   gap: 10px !important;
   margin-bottom: 12px;
+}
+
+html[data-fleet-ui="premium"] .detail-actions button {
+  min-height: 46px;
 }
 
 html[data-fleet-ui="premium"] .detail-actions #detailCheckButton,
@@ -1811,31 +1842,63 @@ html[data-fleet-ui="premium"] #detailHistory .history-document-main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 html[data-fleet-ui="premium"] #detailHistory .history-entry-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
 }
 
 html[data-fleet-ui="premium"] #detailHistory .document-button,
 html[data-fleet-ui="premium"] #detailHistory .document-download-button,
-html[data-fleet-ui="premium"] #detailHistory [data-edit-history] {
+html[data-fleet-ui="premium"] #detailHistory .document-delete-button,
+html[data-fleet-ui="premium"] #detailHistory .document-retry-button,
+html[data-fleet-ui="premium"] #detailHistory [data-edit-history],
+html[data-fleet-ui="premium"] #detailHistory [data-delete-history] {
   background: var(--sb-tab) !important;
   color: var(--sb-secondary) !important;
   border: 1px solid var(--sb-border) !important;
-  border-radius: 6px;
-  padding: 5px 9px;
-  min-height: 32px;
-  font-size: 0.78rem;
+  border-radius: 8px;
+  padding: 9px 13px;
+  min-height: 44px;
+  min-width: 44px;
+  font-size: 0.84rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+html[data-fleet-ui="premium"] #detailHistory .document-button:hover,
+html[data-fleet-ui="premium"] #detailHistory .document-download-button:hover,
+html[data-fleet-ui="premium"] #detailHistory [data-edit-history]:hover {
+  background: var(--sb-soft) !important;
+  color: var(--sb-ink) !important;
+}
+
+html[data-fleet-ui="premium"] #detailHistory .document-delete-button,
+html[data-fleet-ui="premium"] #detailHistory [data-delete-history] {
+  background: var(--sb-danger-bg) !important;
+  color: var(--sb-danger) !important;
+  border-color: #FECACA !important;
+}
+
+@media (max-width: 430px) {
+  html[data-fleet-ui="premium"] #detailHistory .history-entry {
+    padding: 13px 13px !important;
+    gap: 0 10px;
+  }
+
+  html[data-fleet-ui="premium"] #detailHistory .sb-history-footer {
+    gap: 10px;
+  }
 }
 
 html[data-fleet-ui="premium"] .history-filters {
