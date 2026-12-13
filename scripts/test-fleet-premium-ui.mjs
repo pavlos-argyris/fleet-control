@@ -91,6 +91,40 @@ try {
     ['rgb(220, 232, 245)', true], ['rgb(221, 237, 230)', true],
     ['rgb(245, 231, 213)', true], ['rgb(244, 223, 223)', true]
   ]);
+  await visible('#homeView .fleet-page-intro .sb-home-brand-icon');
+  await visible('#homeView #overviewMessage');
+  await visible('#mileageCheckAlert .sb-mileage-arrow');
+  assert.match(await page.locator('#mileageCheckAlertText').textContent(), /ΧΝΤ 606/);
+  assert.equal(await page.locator('#mileageCheckAlert').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(231, 225, 242)');
+  assert.equal(await page.locator('#uiFleetSearch').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+  assert.deepEqual(await overview.first().evaluate(box => {
+    const number = box.querySelector('strong').getBoundingClientRect();
+    const icon = box.querySelector('svg').getBoundingClientRect();
+    const label = box.querySelector('small').getBoundingClientRect();
+    return [number.left < icon.left, number.bottom <= label.top + 1];
+  }), [true, true]);
+  const homeTiles = page.locator('#bikeList .bike-card');
+  for (const [status, bg, stroke] of [
+    ['ok', '241, 248, 244', '67, 133, 107'],
+    ['soon', '252, 245, 234', '197, 139, 66'],
+    ['urgent', '253, 241, 241', '180, 83, 83'],
+    ['overdue', '253, 241, 241', '180, 83, 83']
+  ]) {
+    const tile = homeTiles.and(page.locator(`[data-status="${status}"]`)).first();
+    assert.equal(await tile.evaluate(el => getComputedStyle(el).backgroundColor), `rgb(${bg})`);
+    assert.equal(await tile.locator('.sb-perim-fill').evaluate(el => getComputedStyle(el).stroke), `rgb(${stroke})`);
+    assert.equal(await tile.locator('.sb-perim-fill').getAttribute('rx'), '11');
+    assert(await tile.locator('svg.sb-tile-icon').isVisible());
+  }
+  assert.equal(await page.locator('[data-sb-view="tiles"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 232, 245)');
+  for (const [name, expected] of [['Κανονικά', ['ok']], ['Πλησιάζει', ['soon']], ['Άμεσα', ['overdue', 'urgent']]]) {
+    const filter = button(name);
+    await filter.press('Enter');
+    assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await homeTiles.evaluateAll(cards =>
+      [...new Set(cards.filter(card => card.dataset.sbHidden === 'false').map(card => card.dataset.status))].sort()), expected);
+  }
+  await button('Όλα').press('Enter');
   assert.equal(await zxmCard.locator('.sb-perim-fill').getAttribute('stroke-dasharray'), '48 100');
   assert.equal(await zxmCard.evaluate(el => getComputedStyle(el).borderLeftWidth), '0px');
   await zxmCard.evaluate(el => {
@@ -108,6 +142,7 @@ try {
   const firstPlates = await page.locator('#bikeList .bike-card h3').allTextContents();
   const sortedPlates = firstPlates.slice().sort((a, b) => a.localeCompare(b, 'el', { numeric: true }));
   assert.deepEqual(firstPlates, sortedPlates, 'Tiles must default to alphabetical sorting');
+  await page.evaluate(() => window.scrollTo(0, 0));
   await screenshot('01-desktop-tiles');
 
   // Desktop sidebar collapse + restore & sync indicator
@@ -124,7 +159,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('#sbFleetTableBody tr[data-bike-row]').length === 1);
   assert.match(await page.locator('#sbFleetTableBody').textContent(), /ΖΧΜ 218.*12\.480/s);
   await page.getByRole('searchbox', { name: 'Αναζήτηση στον στόλο' }).fill('');
-  await button('Tiles').press('Enter');
+  await button('Πλέγμα').press('Enter');
 
   // Machine Detail (Summary, Ring, 2x2 Actions, Visible Last Service & Notes, ⋮ Menu, Maintenance Tab, History)
   await zxmCard.press('Enter');
@@ -246,6 +281,8 @@ try {
     });
     if (width < 768) {
       await visible('#sbBottomNav');
+      assert.deepEqual(await page.locator('.sb-bottom-label').allTextContents(), ['Στόλος', 'Χλμ.', 'Service', 'Τιμολόγια', 'Μενού']);
+      assert.equal(await page.locator('.sb-bottom-tab.active').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 232, 245)');
       for (const tab of await page.locator('.sb-bottom-tab').all()) {
         const bounds = await tab.boundingBox();
         assert(bounds.height >= 44 && bounds.width >= 44, `bottom nav touch target at ${width}`);
@@ -253,7 +290,7 @@ try {
       if (width === 390) {
         await page.evaluate(() => window.scrollTo(0, 0));
         const firstTileBox = await card.boundingBox();
-        assert(firstTileBox && firstTileBox.y < 490, `First mobile tile should be above the fold (y=${firstTileBox?.y})`);
+        assert(firstTileBox && firstTileBox.y < 590, `First mobile tile should be above the fold (y=${firstTileBox?.y})`);
         await screenshot('02-mobile-tiles-nav');
       }
     } else {

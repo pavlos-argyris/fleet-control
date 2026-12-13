@@ -189,7 +189,7 @@ async function smokeTest() {
         uiHtml.includes('data-fleet-theme="light"') &&
         uiHtml.includes('content="#E8ECF0"') &&
         uiHtml.includes(`?build=${tested}`) &&
-        cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') &&
+        cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') && css.includes('--sb-tile-healthy: #F1F8F4') &&
         sessionRes.status === 401 &&
         sessionPayload.error === 'session_required'
       ) {

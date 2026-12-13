@@ -301,8 +301,8 @@
     bottomNav.className = 'sb-bottom-nav';
     bottomNav.setAttribute('aria-label', 'Κάτω μπάρα πλοήγησης');
     bottomNav.innerHTML = [
-      ['fleet', 'layout-grid', 'Μηχανάκια', true],
-      ['kilometers', 'gauge', 'Χιλιόμετρα', false],
+      ['fleet', 'layout-grid', 'Στόλος', true],
+      ['kilometers', 'gauge', 'Χλμ.', false],
       ['service', 'wrench', 'Service', false],
       ['invoices', 'receipt-text', 'Τιμολόγια', false],
       ['menu', 'menu', 'Μενού', false]
@@ -455,15 +455,15 @@
       controls.className = 'sb-fleet-controls';
       controls.innerHTML = `
         <div class="sb-filter-group" role="group" aria-label="Φίλτρα κατάστασης">
-          <button type="button" class="sb-chip-btn active" data-sb-filter="all">Όλα</button>
-          <button type="button" class="sb-chip-btn" data-sb-filter="ok">Κανονικά</button>
-          <button type="button" class="sb-chip-btn" data-sb-filter="attention">Πλησιάζει</button>
-          <button type="button" class="sb-chip-btn" data-sb-filter="overdue">Εκπρόθεσμα</button>
+          <button type="button" class="sb-chip-btn active" data-sb-filter="all" aria-pressed="true">Όλα</button>
+          <button type="button" class="sb-chip-btn" data-sb-filter="ok" aria-pressed="false">Κανονικά</button>
+          <button type="button" class="sb-chip-btn" data-sb-filter="attention" aria-pressed="false">Πλησιάζει</button>
+          <button type="button" class="sb-chip-btn" data-sb-filter="urgent" aria-pressed="false">Άμεσα</button>
         </div>
         <div class="sb-view-group" role="group" aria-label="Προβολή και ταξινόμηση">
           <button type="button" class="sb-chip-btn" id="sbSortToggle" aria-pressed="false">Ταξινόμηση: Α–Ω</button>
-          <button type="button" class="sb-chip-btn active" data-sb-view="tiles">Tiles</button>
-          <button type="button" class="sb-chip-btn" data-sb-view="table">Λίστα</button>
+          <button type="button" class="sb-chip-btn active" data-sb-view="tiles" aria-label="Πλέγμα">${svgIcon('layout-grid')}</button>
+          <button type="button" class="sb-chip-btn" data-sb-view="table" aria-label="Λίστα">${svgIcon('clipboard-list')}</button>
         </div>`;
       fleetSearchWrap.after(controls);
 
@@ -479,14 +479,19 @@
 
       html.dataset.fleetView = fleetView;
       controls.querySelectorAll('[data-sb-view]').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.sbView === fleetView);
+        const active = btn.dataset.sbView === fleetView;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', String(active));
       });
 
       controls.addEventListener('click', e => {
         const fBtn = e.target.closest('[data-sb-filter]');
         if (fBtn) {
           fleetFilter = fBtn.dataset.sbFilter;
-          controls.querySelectorAll('[data-sb-filter]').forEach(b => b.classList.toggle('active', b === fBtn));
+          controls.querySelectorAll('[data-sb-filter]').forEach(button => {
+            button.classList.toggle('active', button === fBtn);
+            button.setAttribute('aria-pressed', String(button === fBtn));
+          });
           applyFleetControls();
           return;
         }
@@ -495,7 +500,10 @@
           fleetView = vBtn.dataset.sbView;
           html.dataset.fleetView = fleetView;
           try { localStorage.setItem('fleet-sb-view', fleetView); } catch {}
-          controls.querySelectorAll('[data-sb-view]').forEach(b => b.classList.toggle('active', b === vBtn));
+          controls.querySelectorAll('[data-sb-view]').forEach(button => {
+            button.classList.toggle('active', button === vBtn);
+            button.setAttribute('aria-pressed', String(button === vBtn));
+          });
           tableWrap.hidden = fleetView !== 'table';
           applyFleetControls();
           return;
@@ -508,6 +516,21 @@
           applyFleetControls();
         }
       });
+    }
+
+    const homeIntro = doc.querySelector('#homeView .fleet-page-intro');
+    if (homeIntro) {
+      const brand = svgIconToNode('layout-grid');
+      brand.classList.add('sb-home-brand-icon');
+      homeIntro.prepend(brand);
+    }
+    const mileageAlert = doc.getElementById('mileageCheckAlert');
+    if (mileageAlert) {
+      const icon = mileageAlert.querySelector('.alert-symbol');
+      if (icon) icon.replaceChildren(svgIconToNode('gauge'));
+      const arrow = svgIconToNode('chevron-right');
+      arrow.classList.add('sb-mileage-arrow');
+      mileageAlert.append(arrow);
     }
 
     const overviewIcons = { all: 'layout-grid', ok: 'check-circle', attention: 'clock', overdue: 'alert-circle' };
@@ -588,8 +611,8 @@
           const st = card.dataset.status || 'ok';
           const matchFilter = fleetFilter === 'all'
             || (fleetFilter === 'ok' && st === 'ok')
-            || (fleetFilter === 'attention' && (st === 'soon' || st === 'urgent' || st === 'overdue'))
-            || (fleetFilter === 'overdue' && st === 'overdue');
+            || (fleetFilter === 'attention' && st === 'soon')
+            || (fleetFilter === 'urgent' && (st === 'urgent' || st === 'overdue'));
           const nextHidden = String(!matchFilter);
           if (card.dataset.sbHidden !== nextHidden) card.dataset.sbHidden = nextHidden;
           const visible = card.dataset.uiFiltered !== 'true' && nextHidden !== 'true';
