@@ -122,7 +122,20 @@ export function parseImpactTables(tables){
       rows.push({description, code:c[1], quantity:c[3], unit:c[4],
         netAmount:canonicalMoney(net), vatAmount:canonicalMoney(vat), totalAmount:canonicalMoney(gross)});
     }
-    const pairs=tables.flatMap(t=>t.rows.filter(r=>validRow(r)&&r.cells.length===2).map(r=>({section:t.section,label:fold(val(r.cells[0])),value:val(r.cells[1])})));
+    const pairs=[];
+    for(const t of tables){
+      let sec=t.section||'';
+      for(const r of t.rows){
+        if(!r.nested&&!r.unsafe&&(r.cells.length===1||(r.cells.length===2&&!val(r.cells[1])))){
+          const h=fold(val(r.cells[0]));
+          if(h==='στοιχεια εκδοτη')sec='issuer';
+          else if(h==='στοιχεια πελατη'||h==='στοιχεια ληπτη')sec='customer';
+          else if(h.startsWith('στοιχεια '))sec='';
+          continue;
+        }
+        if(validRow(r)&&r.cells.length===2)pairs.push({section:sec,label:fold(val(r.cells[0])),value:val(r.cells[1])});
+      }
+    }
     const all=(...labels)=>pairs.filter(p=>labels.map(fold).includes(p.label)).map(p=>p.value);
     const net=uniqueValue(all('Σύνολο Καθαρού Ποσού','Σύνολο Καθαρής Αξίας'),money,'net_missing_or_conflicting');
     const vat=uniqueValue(all('Σύνολο Φ.Π.Α','Σύνολο ΦΠΑ'),money,'vat_missing_or_conflicting');
@@ -239,10 +252,23 @@ export function compactImpactEvidence(tables){
         ...t.rows.slice(header+1).map(r=>({cells:itemCells(r,layout)}))
       ]});
     }
-    const rows=t.rows.filter(r=>validRow(r)&&r.cells.length===2&&
-      (labels.has(fold(val(r.cells[0])))||(t.section==='issuer'&&fold(val(r.cells[0]))===fold('Επωνυμία'))))
-      .map(r=>({cells:cells(r)}));
-    if(rows.length)evidence.push({section:t.section==='issuer'?'issuer':'',rows});
+    let sec=t.section||'';
+    const generalRows=[], issuerRows=[];
+    for(const r of t.rows){
+      if(!r.nested&&!r.unsafe&&(r.cells.length===1||(r.cells.length===2&&!val(r.cells[1])))){
+        const h=fold(val(r.cells[0]));
+        if(h==='στοιχεια εκδοτη')sec='issuer';
+        else if(h==='στοιχεια πελατη'||h==='στοιχεια ληπτη')sec='customer';
+        else if(h.startsWith('στοιχεια '))sec='';
+        continue;
+      }
+      if(!validRow(r)||r.cells.length!==2)continue;
+      const lbl=fold(val(r.cells[0]));
+      if(sec==='issuer'&&lbl===fold('Επωνυμία'))issuerRows.push({cells:cells(r)});
+      else if(labels.has(lbl))generalRows.push({cells:cells(r)});
+    }
+    if(issuerRows.length)evidence.push({section:'issuer',rows:issuerRows});
+    if(generalRows.length)evidence.push({section:'',rows:generalRows});
   }
   if(new TextEncoder().encode(JSON.stringify(evidence)).length>48*1024)return null;
   const compact=parseImpactTables(evidence);

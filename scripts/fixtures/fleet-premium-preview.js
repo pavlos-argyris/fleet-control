@@ -119,7 +119,7 @@
     intake.elements.machine.replaceChildren(...bikes.map(bike=>new Option(bike.name,bike.id)));
   }
   window.addEventListener('fleet:section',event=>{
-    if (event.detail === 'service') {
+    if (event.detail === 'service' && !document.getElementById('sbServiceHub')) {
       event.preventDefault();
       currentView ||= Array.from(shell.querySelectorAll('#app > .view')).find(view=>!view.classList.contains('is-hidden'));
       if (currentView) currentView.hidden = true;

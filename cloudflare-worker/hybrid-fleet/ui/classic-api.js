@@ -1,5 +1,5 @@
 import { classicUiEnabled, fleetWebReadEnabled, serviceLifecycleEnabled } from '../shared/features.js';
-import { classicBikeView, fleetClassicBike, fleetClassicInvoiceList } from './classic-data.js';
+import { classicBikeView, fleetClassicBike, fleetClassicInvoiceList, fleetClassicPartsHistory } from './classic-data.js';
 import { classicInvoiceJobState } from './classic-invoice-status.js';
 import { fleetClassicCards } from '../machines/classic-cards.js';
 import { routeFleetWebRead, verifiedFleetWebRead } from './fleet-web-read.js';
@@ -47,7 +47,7 @@ export async function routeFleetClassicRead(request, env, respond) {
   if (!['sync', 'sync/bike', 'snapshot', 'service-documents/target', 'admin/service-documents',
       'admin/service-documents/summary', 'admin/service-documents/job-inspect',
       'admin/service-documents/retry-batch', 'admin/service-appointments', 'admin/maintenance-settings',
-      'admin/vehicles/archived', 'admin/service-trash'].includes(path) &&
+      'admin/parts-history', 'admin/vehicles/archived', 'admin/service-trash'].includes(path) &&
       !path.startsWith(filePrefix + 'jobs/')) return null;
   await verifiedFleetWebRead(request, env);
   if (path === 'snapshot') return respond(await fleetClassicCards(db, null));
@@ -58,6 +58,9 @@ export async function routeFleetClassicRead(request, env, respond) {
       params.get('audit') === '1' ? readCentralSettingsAudit(db) : Promise.resolve([])
     ]);
     return respond({ settings: central.config, revision: central.revision, updatedAt: central.updatedAt, bikeOverrides, audit });
+  }
+  if (path === 'admin/parts-history') {
+    return respond(await fleetClassicPartsHistory(db, params));
   }
   if (path === 'admin/service-documents/summary') {
     return respond(await invoiceSummary(db));

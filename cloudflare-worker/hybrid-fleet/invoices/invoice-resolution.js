@@ -5,6 +5,7 @@ import { verifiedServiceTarget } from '../maintenance/classic-maintenance.js';
 import { fleetError, requireClassicId, sha256, validFleetRecordId, validOperationId } from '../shared/protocol.js';
 import { workspaceAuthoritySql } from '../sync/workspace-authority.js';
 import { confirmedInvoiceForServiceQr, documentQr, visibleReconciledInvoice } from './invoice-identity.js';
+import { resolveInvoiceSupplier } from './supplier-normalization.js';
 import { invoiceJobProgress, invoiceReason, manuallyRetryableInvoiceReasons, visibleInvoiceJob } from './invoice-retry.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 
@@ -198,6 +199,11 @@ export async function inspectInvoiceJob(db, bucket, jobId) {
 
   const matchingInvoices = await Promise.all(matchingRes.results.map(async row => {
     const data = JSON.parse(row.data);
+    const resolvedSup = resolveInvoiceSupplier({
+      supplier: data.supplier,
+      rawText: data.rawText,
+      portalTables: data.portalTables
+    });
     const verified = await r2Verified(bucket, data.sha256, data.size);
     return {
       invoiceId: row.record_id,
@@ -209,7 +215,7 @@ export async function inspectInvoiceJob(db, bucket, jobId) {
       invoiceDate: data.invoiceDate || '',
       invoiceNumber: data.invoiceNumber || '',
       totalAmount: data.totalAmount || '',
-      supplier: data.supplier || '',
+      supplier: resolvedSup.supplier || data.supplier || '',
       reviewedAt: data.reviewedAt || '',
       sha256: data.sha256 || '',
       r2Verified: verified,
@@ -585,4 +591,108 @@ export async function reopenInvoiceJob(env, auth, input) {
 
   if (!written.meta.changes) throw fleetError(409, 'invoice_resolution_conflict');
   return { reopened: true, jobId, status: job.status, reason: job.reason };
+}
+
+/**
+ * Retroactively normalizes confirmed supplier names (e.g. recipient leaked as supplier
+ * -> YAMAHA ΝΟΥΛΑΣ Ο.Ε.) on stored invoice records via workspace ledger mutations
+ * with dry-run support, idempotency, and zero loss of rawText, PDFs, or fiscal IDs.
+ */
+export async function backfillInvoiceSuppliers(env, auth, input) {
+  const db = env.FLEET_DB;
+  await ensureSchema0024(db);
+  const dryRun = input?.dryRun === true;
+  if (!dryRun && input?.confirm !== true) {
+    throw fleetError(400, 'invalid_supplier_backfill');
+  }
+  const { results } = await db.prepare(`
+    SELECT i.machine_id, i.service_id, i.record_id, i.revision, i.data,
+      s.data AS service_data
+    FROM fleet_records i
+    LEFT JOIN fleet_records s ON s.kind='service' AND s.machine_id=i.machine_id AND s.record_id=i.service_id AND s.deleted=0
+    WHERE i.kind='invoice' AND i.deleted=0 AND ${visibleReconciledInvoice}
+      AND COALESCE(json_extract(i.data,'$.documentOnly'),0)=0
+      AND COALESCE(json_extract(i.data,'$.reviewedAt'),'')<>''
+    ORDER BY i.machine_id, i.record_id LIMIT 500
+  `).all();
+
+  const candidates = [];
+  for (const row of results) {
+    const inv = JSON.parse(row.data);
+    const svc = row.service_data ? JSON.parse(row.service_data) : {};
+    const manualWorkshop = Boolean(svc.serviceLifecycle?.manualFields?.workshop && svc.workshop);
+    const resolved = resolveInvoiceSupplier({
+      supplier: inv.supplier,
+      rawText: inv.rawText,
+      portalTables: inv.portalTables,
+      workshop: svc.workshop || '',
+      manualWorkshop
+    });
+    const nextSupplier = resolved.supplier || '';
+    const currSupplier = String(inv.supplier || '').trim();
+    if (!resolved.normalized || nextSupplier === currSupplier) continue;
+    if (resolved.source !== 'canonical-yamaha-noulas' && resolved.source !== 'issuer-recovered' && resolved.source !== 'manual') continue;
+    candidates.push({
+      machineId: row.machine_id,
+      serviceId: row.service_id,
+      recordId: row.record_id,
+      revision: row.revision,
+      beforeSupplier: currSupplier,
+      afterSupplier: nextSupplier,
+      source: resolved.source,
+      inv
+    });
+  }
+
+  if (dryRun || !candidates.length) {
+    return {
+      dryRun,
+      scanned: results.length,
+      matched: candidates.length,
+      updated: 0,
+      changes: candidates.map(c => ({
+        bikeId: c.machineId,
+        entryId: c.serviceId,
+        invoiceId: c.recordId,
+        source: c.source,
+        replaced: Boolean(c.beforeSupplier)
+      }))
+    };
+  }
+
+  let updated = 0;
+  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  for (const item of candidates) {
+    const nextData = {
+      ...item.inv,
+      supplier: item.afterSupplier,
+      rawSupplier: item.inv.rawSupplier || item.beforeSupplier
+    };
+    const serialized = stableReviewJson(nextData);
+    const opHash = await sha256(stableReviewJson({
+      action: 'supplier_backfill',
+      machineId: item.machineId,
+      recordId: item.recordId,
+      revision: item.revision,
+      supplier: item.afterSupplier
+    }));
+    const opId = 'supplier-backfill:' + opHash.slice(0, 32);
+    const fp = await sha256(serialized);
+    const [mut] = await db.batch([
+      db.prepare(`INSERT INTO fleet_mutations(operation_id,fingerprint,kind,machine_id,record_id,service_id,revision,deleted,data,committed_at)
+        SELECT ?,?,'invoice',?,?,?,?,0,?,?
+        WHERE ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
+          AND EXISTS(SELECT 1 FROM fleet_records WHERE kind='invoice' AND machine_id=? AND record_id=? AND revision=? AND deleted=0)
+        ON CONFLICT(operation_id) DO NOTHING`)
+        .bind(opId, fp, item.machineId, item.recordId, item.serviceId, item.revision + 1, serialized, now,
+          auth.sessionHash, nowMs, item.machineId, item.recordId, item.revision),
+      db.prepare(`INSERT INTO fleet_workspace_journal(operation_id, before_data)
+        SELECT ?, ? WHERE EXISTS(SELECT 1 FROM fleet_mutations WHERE operation_id=?)
+        ON CONFLICT(operation_id) DO NOTHING`)
+        .bind(opId, JSON.stringify(item.inv), opId)
+    ]);
+    if (mut.meta.changes) updated++;
+  }
+  return { dryRun: false, scanned: results.length, matched: candidates.length, updated };
 }

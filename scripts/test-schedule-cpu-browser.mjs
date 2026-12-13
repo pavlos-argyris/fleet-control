@@ -12,7 +12,7 @@ try{for(const [mode,width,height] of [['desktop',1440,1000],['mobile',390,844],[
  const today=localDate(Date.now(),'Europe/Athens'),dow=new Date(today+'T12:00Z').getUTCDay(),week=addCalendarDays(today,dow===0?-6:1-dow);
  await req('/api/admin/schedule-week','POST',{draft:true,assignments:[{employeeId:employee.id,date:week,templateId:template.id,withoutVehicle:true}]});
  let failReads=true,failPost=false,failAfterSave=false,posts=0,holdWeek='',releaseOld;
- const context=await browser.newContext({viewport:{width,height},locale:'el-GR',serviceWorkers:'block'}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const context=await browser.newContext({viewport:{width,height},locale:'el-GR',timezoneId:'Europe/Athens',serviceWorkers:'block'}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
  await context.addInitScript(({token,user})=>{localStorage.setItem('fleet-control-auth-token',token);localStorage.setItem('fleet-control-user-cache',JSON.stringify(user));},{token,user});
  await context.route('**/*',async route=>{
   const url=new URL(route.request().url()),request=route.request();if(url.protocol==='file:')return route.continue();

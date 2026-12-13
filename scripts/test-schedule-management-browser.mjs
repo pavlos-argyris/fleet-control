@@ -17,7 +17,7 @@ try{for(const [mode,width,height] of [['desktop',1440,1000],['mobile',390,844],[
  const e=(await request('/api/admin/employees','POST',{fullName:'Διανομέας δοκιμής '+mode,loginEnabled:false})).data.employee;
  db.sqlite.prepare("INSERT INTO vehicle_registry(bike_id,name,odometer,status,updated_at) VALUES(?, 'BTO 123',100,'available',?)").run(bikeId,new Date().toISOString());
  const today=localDate(Date.now(),'Europe/Athens'),day=new Date(today+'T12:00Z').getUTCDay(),week=addCalendarDays(today,day===0?-6:1-day);
- const context=await browser.newContext({viewport:{width,height},locale:'el-GR',serviceWorkers:'block'}),page=await context.newPage(),errors=[];
+ const context=await browser.newContext({viewport:{width,height},locale:'el-GR',timezoneId:'Europe/Athens',serviceWorkers:'block'}),page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await context.addInitScript(({token,user})=>{localStorage.setItem('fleet-control-auth-token',token);localStorage.setItem('fleet-control-user-cache',JSON.stringify(user));},{token,user});
  await context.route('**/*',async route=>{

@@ -6,6 +6,7 @@ import { visibleReconciledInvoice } from '../invoices/invoice-identity.js';
 import { fleetHistoryMetrics } from '../mileage/history-metrics.js';
 import { fleetError, validFleetRecordId } from '../shared/protocol.js';
 import { classifyTransferredNotes, confirmedServiceWork, distinctServiceInvoices, serviceInvoiceFacts, withConfirmedMaintenance } from './service-work.js';
+import { confirmedServiceItems } from './service-items.js';
 
 const operations = globalThis.FleetOperationsModel;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -92,6 +93,7 @@ export function serviceLifecycleView(entry, invoices) {
     invoice.invoiceId===saved.invoiceId || invoice.relatedInvoiceIds?.includes(saved.invoiceId));
   const completion=verifiedCompletion ? saved : (invoiceRecordedAt?{source:'invoice',at:invoiceRecordedAt}:null);
   const confirmedWork=confirmedServiceWork(entry,invoices);
+  const confirmedItems=confirmedServiceItems(entry,invoices);
   const transferredNotes=Array.isArray(meta?.transferredNotes) ? meta.transferredNotes : [];
   const noteClassification=classifyTransferredNotes(transferredNotes,confirmedWork);
   const lifecycle=meta?.phase==='cancelled' ? 'cancelled' : (completion ? 'completed' : meta?.phase || null);
@@ -105,7 +107,7 @@ export function serviceLifecycleView(entry, invoices) {
       unconfirmedSentNotes:noteClassification.unconfirmed,
       noteDecisions:noteClassification.decisions
     }:{}),
-    confirmedWork, manualFields:meta?.manualFields || {},
+    confirmedWork, confirmedItems, manualFields:meta?.manualFields || {},
     invoices:documents, invoiceTotalCents, invoiceTotalsComplete};
 }
 

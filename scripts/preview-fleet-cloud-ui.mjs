@@ -112,7 +112,7 @@ try {
   const login = await checked(await setup('/api/fleet-web/v1/login',{pin:previewPin}));
   const auth = { Cookie:login.headers.getSetCookie().find(value=>value.startsWith('__Host-fleetSession=')).split(';')[0], 'X-Fleet-CSRF':(await login.json()).csrf };
   const vehicles = [
-    ['ΖΧΜ 218',12480,12000],['ΜΚΡ 415',8860,8000],['ΡΝΕ 302',18120,17000],
+    ['ΖΧΜ 218',12480,12000],['ΜΚΡ 415',8860,8000],['ΡΝΕ 302',32500,30192],
     ['ΒΚΧ 572',6450,6000],['ΧΝΤ 606',15312,15000],['ΕΖΚ 941',3280,3000],
     ['ΚΡΜ 747',9710,9000],['ΝΕΧ 528',10490,10000],['ΥΝΡ 629',24470,24000],
     ['ΜΡΥ 015',12450,12000],['ΑΒΓ 0154',8300,8000]
@@ -162,6 +162,31 @@ try {
         id: svc2, type: 'service', km: Math.max(0, lastServiceKm - 2000), date: olderDate,
         oilChanged: false, tasks: ['Γενικός έλεγχος'], workshop: 'Συνθετικό συνεργείο', cost: '22.00'
       };
+    }
+    if (name === 'ΡΝΕ 302') {
+      const dMid = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
+      const dOld = new Date(Date.now() - 240 * 86400000).toISOString().slice(0, 10);
+      history[0].km = 30192;
+      history[0].tasks = ['Σιαγώνες φρένων', 'Αλλαγή λαδιών'];
+      history[0].workshop = 'ΝΟΥΛΑΣ Ο.Ε.';
+      history[0].cost = '45.00';
+      const snapRne = await checked(await setup('/fleet-ui/api/sync/bike', { bike: { id, name, lastServiceKm: 30192, intervalKm: 3000, history } }, auth));
+      void snapRne;
+      for (const [svcDate, svcKm] of [[dMid, 21800], [dOld, 13450]]) {
+        const snapRes = await checked(await runtime.dispatchFetch(origin + '/fleet-ui/api/sync/bike?view=history&id=' + id, { headers: auth }));
+        const snap = await snapRes.json();
+        await checked(await setup('/fleet-ui/api/sync/bike', {
+          bike: {
+            ...snap.bike,
+            history: [...snap.bike.history, {
+              id: randomUUID(), type: 'service', km: svcKm, date: svcDate,
+              oilChanged: false, tasks: ['Σιαγώνες φρένων'], workshop: 'YAMAHA ΝΟΥΛΑΣ Ο.Ε.', cost: '18.00'
+            }]
+          }
+        }, auth));
+      }
+      await checked(await setup('/fleet-ui/api/sync/bike', { mileage: { id: randomUUID(), bikeId: id, km: 32500, date: checkDate } }, auth));
+      continue;
     }
     await checked(await setup('/fleet-ui/api/sync/bike',{bike:{id,name,lastServiceKm,intervalKm:1000,history}},auth));
     if (secondSvc) {
@@ -226,29 +251,54 @@ try {
   }
   const nowIso2 = nowIso;
   void nowIso2;
+  const mpyLineItems = [
+    'Μεγάλο service',
+    'Αλλαγή λαδιών',
+    'Λάδι κινητήρα YAMALUBE 10W-40',
+    'Φίλτρο λαδιού',
+    'Σιαγώνες φρένων',
+    'Μπουζί NGK C7HSA',
+    'Ελαστικό 2.50–17',
+    'Ελαστικό 2.75–17',
+    'Αεροθάλαμος',
+    'Κάλυμμα μαρσπιέ οδηγού'
+  ];
+  const mpyRawText = [
+    'Στοιχεία Εκδότη',
+    'Επωνυμία: ΝΟΥΛΑΣ Ο.Ε.',
+    'ΑΦΜ: 099999999',
+    'Στοιχεία Πελάτη',
+    'Επωνυμία: ΣΥΝΘΕΤΙΚΟΣ ΠΕΛΑΤΗΣ Ο.Ε.',
+    'Κωδικός Περιγραφή Ποσότητα Τελικό',
+    ...mpyLineItems.map(t => `${t} 1 Τεμάχια 5,00`),
+    'Συνολική Αξία: 50,00'
+  ].join('\n');
   const invRows = [
     [mpyId, mpySvc1, randomUUID(), {
       name: 'ΤΔΑ-00105.pdf', contentType: 'application/pdf', sha256: mpyPdf.sha256, size: mpyPdf.size,
       reviewedAt: nowIso, qrUrl: 'https://invoice.fixture.invalid/verified/mpy-015',
-      supplier: 'Moto Service Athens', invoiceNumber: 'ΤΔΑ-105', invoiceDate: recentDate,
-      totalAmount: '38.50', workPerformed: 'Αλλαγή λαδιών',
-      lineItems: [{ description: 'Αλλαγή λαδιών 10W40', quantity: '1' }], rawText: mpyPdf.rawText
+      supplier: 'ΣΥΝΘΕΤΙΚΟΣ ΠΕΛΑΤΗΣ Ο.Ε.', invoiceNumber: 'ΤΔΑ-105', invoiceDate: recentDate,
+      totalAmount: '50.00', workPerformed: mpyLineItems.join('\n'),
+      lineItems: mpyLineItems, rawText: mpyRawText
     }],
     [abgId, abgSvc1, randomUUID(), {
       name: 'ΤΔΑ-00201.pdf', contentType: 'application/pdf', sha256: abgPdf1.sha256, size: abgPdf1.size,
       reviewedAt: nowIso, qrUrl: 'https://invoice.fixture.invalid/verified/abg-201',
-      supplier: 'Alpha Moto', invoiceNumber: 'ΤΔΑ-201', invoiceDate: recentDate, totalAmount: '38.50',
-      workPerformed: 'Αλλαγή λαδιών, Έλεγχος φρένων'
+      supplier: 'ΜΟΤΟ ΚΕΝΤΡΟ ΑΘΗΝΩΝ', invoiceNumber: 'ΤΔΑ-201', invoiceDate: recentDate, totalAmount: '38.50',
+      workPerformed: 'Αλλαγή λαδιών\nΈλεγχος φρένων',
+      lineItems: ['Αλλαγή λαδιών', 'Έλεγχος φρένων']
     }],
     [abgId, abgSvc1, randomUUID(), {
       name: 'ΤΔΑ-00202.pdf', contentType: 'application/pdf', sha256: abgPdf2.sha256, size: abgPdf2.size,
-      reviewedAt: nowIso, supplier: 'Alpha Moto', invoiceNumber: 'ΤΔΑ-202', invoiceDate: recentDate, totalAmount: '15.00',
-      workPerformed: 'Συμπλήρωμα υγρών'
+      reviewedAt: nowIso, supplier: 'ΜΟΤΟ ΚΕΝΤΡΟ ΑΘΗΝΩΝ', invoiceNumber: 'ΤΔΑ-202', invoiceDate: recentDate, totalAmount: '15.00',
+      workPerformed: 'Συμπλήρωμα υγρών',
+      lineItems: ['Συμπλήρωμα υγρών']
     }],
     [abgId, abgSvc2, randomUUID(), {
       name: 'ΑΠΥ-00199.pdf', contentType: 'application/pdf', sha256: abgNoQrPdf.sha256, size: abgNoQrPdf.size,
       reviewedAt: nowIso, supplier: 'Moto Express', invoiceNumber: 'ΑΠΥ-199', invoiceDate: olderDate, totalAmount: '22.00',
-      workPerformed: 'Γενικός έλεγχος'
+      workPerformed: 'Γενικός έλεγχος\nΦίλτρο αέρα\nΜπουζί NGK CR7HSA',
+      lineItems: ['Γενικός έλεγχος', 'Φίλτρο αέρα', 'Μπουζί NGK CR7HSA']
     }]
   ];
   for (const [mId, sId, recId, invData] of invRows) {

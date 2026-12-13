@@ -1,4 +1,5 @@
 import { visibleReconciledInvoice } from '../invoices/invoice-identity.js';
+import { resolveInvoiceSupplier } from '../invoices/supplier-normalization.js';
 
 export const classicVisibleInvoice = `(${visibleReconciledInvoice}) AND (NOT COALESCE(json_extract(i.data,'$.documentOnly'),0) OR NOT EXISTS(
   SELECT 1 FROM fleet_records c WHERE c.kind='invoice' AND c.machine_id=i.machine_id AND c.deleted=0
@@ -9,13 +10,26 @@ export function documentKey(machineId, serviceId, source, id) {
   return 'service-documents/fleet-ui/' + [machineId, serviceId, source, id].map(encodeURIComponent).join('/');
 }
 
-export function invoiceFile(machineId, row, preview) {
+export function invoiceFile(machineId, row, preview, options = {}) {
   const invoice = JSON.parse(row.data);
   const key = documentKey(machineId, row.service_id, 'invoice', row.record_id);
   if (invoice.documentOnly) return {id:row.record_id,key,name:invoice.name,originalName:invoice.name,
     size:invoice.size,contentType:invoice.contentType,uploadedAt:invoice.uploadedAt,uploadId:invoice.uploadId,
     ...(invoice.contentType==='application/pdf'?{cloudPdfRetry:true}:{})};
   const { portalTables, sourcePhotoKey, attachmentKey, sourceSha256, ...ocr } = invoice;
+  if (!options.preserveRawSupplier) {
+    const resolvedSup = resolveInvoiceSupplier({
+      supplier: ocr.supplier,
+      rawText: invoice.rawText,
+      portalTables,
+      workshop: options.workshop || '',
+      manualWorkshop: options.manualWorkshop === true
+    });
+    if (resolvedSup.supplier) ocr.supplier = resolvedSup.supplier;
+    else if (resolvedSup.replacedRecipient) delete ocr.supplier;
+    if (resolvedSup.rawSupplier && !ocr.rawSupplier) ocr.rawSupplier = resolvedSup.rawSupplier;
+    if (resolvedSup.needsReview) ocr.supplierNeedsReview = true;
+  }
   if (preview && ocr.rawText) {
     delete ocr.rawText;
     ocr.hasRawText = true;
