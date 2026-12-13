@@ -1,3 +1,5 @@
+import '../database/schema-0024.js';
+import { ensureSchema0024 } from '../database/schema-0024.js';
 import './maintenance-engine.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { fleetWebWriteGrant } from '../auth/pin.js';
@@ -7,6 +9,7 @@ import { workspaceAuthoritySql } from '../sync/workspace-authority.js';
 const engine = globalThis.FleetMaintenanceEngine;
 
 export async function readCentralSettings(db) {
+  await ensureSchema0024(db);
   try {
     const row = await db.prepare(
       'SELECT revision, config, updated_at, updated_by FROM fleet_central_settings WHERE id=1'
@@ -36,6 +39,7 @@ export async function readCentralSettings(db) {
 }
 
 export async function readCentralSettingsAudit(db, limit = 25) {
+  await ensureSchema0024(db);
   try {
     const { results } = await db.prepare(
       `SELECT id, revision, before_config, after_config, reason, actor, created_at
@@ -56,6 +60,7 @@ export async function readCentralSettingsAudit(db, limit = 25) {
 }
 
 export async function readAllBikeOverrides(db) {
+  await ensureSchema0024(db);
   try {
     const { results } = await db.prepare(
       'SELECT machine_id, revision, config, updated_at FROM fleet_bike_maintenance_overrides'
@@ -78,6 +83,7 @@ export async function readAllBikeOverrides(db) {
 
 export async function readBikeOverride(db, machineId) {
   if (!validFleetRecordId(machineId)) throw fleetError(400, 'invalid_fleet_target');
+  await ensureSchema0024(db);
   try {
     const row = await db.prepare(
       'SELECT revision, config, updated_at FROM fleet_bike_maintenance_overrides WHERE machine_id=?'
@@ -96,6 +102,7 @@ export async function readBikeOverride(db, machineId) {
 }
 
 export async function maintenanceConfigVersion(db) {
+  await ensureSchema0024(db);
   try {
     const [central, ov] = await db.batch([
       db.prepare('SELECT COALESCE(MAX(revision), 0) AS rev FROM fleet_central_settings'),

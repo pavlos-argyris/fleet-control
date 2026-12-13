@@ -186,6 +186,83 @@ try {
   const summary5 = await checked(await call('/fleet-ui/api/admin/service-documents/summary', null, auth));
   assert.equal(summary5.reviewCount, 0, 'All review items resolved -> reviewCount must equal 0');
 
+  // 5. Cold-DB (0001-0023 ONLY, no pre-run 0024 SQL) regression: Worker self-initializes 0024 safely via FLEET_DB
+  const coldRuntime = new Miniflare(convertV4MiniflareOptions({
+    modules: true, script: code.outputFiles[0].text, compatibilityDate: '2026-09-05',
+    d1Databases: { FLEET_DB: 'resolution-180-cold-db' }, r2Buckets: ['FLEET_DOCUMENTS'],
+    bindings: {
+      FLEET_REHEARSAL_ENABLED: '1', FLEET_WEB_READ_ENABLED: '1', FLEET_CLASSIC_UI: '1',
+      FLEET_WORKSPACE_SCHEMA: '1', FLEET_WORKSPACE_AUTHORITY: '1', FLEET_WORKSPACE_DOCUMENTS: '1',
+      FLEET_WORKSPACE_MAINTENANCE: '1', FLEET_SERVICE_LIFECYCLE: '1', FLEET_INVOICE_PROCESSING: '1',
+      FLEET_INVOICE_HOSTS: 'invoice.fixture.invalid',
+      FLEET_RECOVERY_CREDENTIAL_SHA256: createHash('sha256').update(recovery).digest('hex'),
+      FLEET_PIN_PEPPER: 'resolution-test-pepper-'.repeat(3)
+    }
+  }));
+  try {
+    const coldDb = await coldRuntime.getD1Database('FLEET_DB');
+    for (const file of (await readdir(migrationRoot)).sort()) {
+      if (file.startsWith('0024_')) continue;
+      const sql = (await readFile(path.join(migrationRoot, file), 'utf8')).replace(/^--.*$/gm, '');
+      const trigger = sql.indexOf('CREATE TRIGGER');
+      const stmts = (trigger === -1 ? sql : sql.slice(0, trigger)).split(';').filter(v => v.trim());
+      if (trigger !== -1) stmts.push(sql.slice(trigger));
+      await coldDb.batch(stmts.map(v => coldDb.prepare(v)));
+    }
+    await coldDb.prepare("INSERT INTO fleet_workspace_authority SELECT 1,epoch,'owner',0,0,0,1 FROM fleet_rehearsal_state").run();
+    await coldDb.prepare("INSERT INTO fleet_invoice_stage VALUES(1,'synthetic',0,1)").run();
+
+    const coldCall = (route, body, headers = {}) => coldRuntime.dispatchFetch(origin + route, {
+      method: body ? 'POST' : 'GET',
+      headers: { Origin: origin, ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    await checked(await coldCall('/api/fleet-web/v1/enroll', { pin, recoveryCredential: recovery }));
+    const coldLogin = await coldCall('/api/fleet-web/v1/login', { pin });
+    const coldAuth = {
+      Cookie: coldLogin.headers.getSetCookie().find(v => v.startsWith('__Host-fleetSession=')).split(';')[0],
+      'X-Fleet-CSRF': (await coldLogin.json()).csrf
+    };
+
+    const coldBikeId = randomUUID(), coldSvcId = randomUUID(), coldJobId = randomUUID();
+    const coldQr = 'https://invoice.fixture.invalid/cold-1';
+    const coldQrHash = createHash('sha256').update(coldQr).digest('hex');
+    await checked(await coldCall('/fleet-ui/api/sync/bike', {
+      bike: { id: coldBikeId, name: 'ΚΜΡ 101', lastServiceKm: 4100, intervalKm: 1000,
+        history: [{ id: coldSvcId, type: 'service', km: 4100, date: '2026-11-16', oilChanged: true, tasks: ['Λάδια'] }] }
+    }, coldAuth));
+    await coldDb.prepare(`INSERT INTO fleet_invoice_jobs(operation_id,fingerprint,machine_id,service_id,qr_hash,input,initial_import,status,reason,attempts,available_at)
+      VALUES(?,?,?,?,?,?,0,'review','original_target_conflict',1,?)`)
+      .bind(coldJobId, 'fp-cold-1', coldBikeId, coldSvcId, coldQrHash, JSON.stringify({ qrUrl: coldQr, name: 'ColdRow.pdf' }), Date.now()).run();
+
+    const preRecords = await coldDb.prepare('SELECT COUNT(*) AS n FROM fleet_records').first();
+    const preJobs = await coldDb.prepare('SELECT COUNT(*) AS n FROM fleet_invoice_jobs').first();
+    const coldSummary = await checked(await coldCall('/fleet-ui/api/admin/service-documents/summary', null, coldAuth));
+    assert.equal(coldSummary.reviewCount, 1);
+    const coldSettings = await checked(await coldCall('/fleet-ui/api/admin/maintenance-settings', null, coldAuth));
+    assert.equal(coldSettings.revision, 0);
+    assert.equal(coldSettings.settings.mileageCheckStaleDays, 7);
+    const coldDismiss = await checked(await coldCall('/fleet-ui/api/admin/service-documents/dismiss', {
+      jobId: coldJobId, reason: 'Έλεγχος cold DB 0024', confirm: true
+    }, coldAuth));
+    assert.equal(coldDismiss.dismissed, true);
+    const coldReopen = await checked(await coldCall('/fleet-ui/api/admin/service-documents/reopen', {
+      jobId: coldJobId, reason: 'Επαναφορά cold DB 0024', confirm: true
+    }, coldAuth));
+    assert.equal(coldReopen.reopened, true);
+
+    const { results: created0024 } = await coldDb.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('fleet_central_settings','fleet_central_settings_audit','fleet_bike_maintenance_overrides','fleet_invoice_resolution_audit','fleet_invoice_dismissed')"
+    ).all();
+    assert.equal(created0024.length, 5, 'ensureSchema0024 must create all 5 tables on a 0001-0023 D1 database');
+    const postRecords = await coldDb.prepare('SELECT COUNT(*) AS n FROM fleet_records').first();
+    const postJobs = await coldDb.prepare('SELECT COUNT(*) AS n FROM fleet_invoice_jobs').first();
+    assert.equal(postRecords.n, preRecords.n);
+    assert.equal(postJobs.n, preJobs.n);
+  } finally {
+    await coldRuntime.dispose();
+  }
+
   console.log('PASS test-fleet-invoice-resolution.mjs');
 } finally {
   await runtime.dispose();

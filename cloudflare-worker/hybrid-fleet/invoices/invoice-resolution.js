@@ -1,3 +1,4 @@
+import { ensureSchema0024 } from '../database/schema-0024.js';
 import { fleetWebWriteGrant } from '../auth/pin.js';
 import { classicVisibleInvoice, documentKey, invoiceFile } from '../documents/classic-files.js';
 import { verifiedServiceTarget } from '../maintenance/classic-maintenance.js';
@@ -18,6 +19,7 @@ async function r2Verified(bucket, sha, size) {
 }
 
 export async function invoiceSummary(db) {
+  await ensureSchema0024(db);
   const [stamp, jobsRes, unreviewedRes, baselineFilesRes, dismissedRes] = await Promise.all([
     db.prepare('SELECT COALESCE(MAX(cursor),0) AS version FROM fleet_mutations').first(),
     db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.reason,j.input,raw.record_id AS original_pdf
@@ -88,6 +90,7 @@ export async function invoiceSummary(db) {
 }
 
 export async function listDismissedInvoiceJobs(db) {
+  await ensureSchema0024(db);
   const { results } = await db.prepare(`
     SELECT d.job_id,d.machine_id,d.service_id,d.reason AS dismiss_reason,d.dismissed_at,d.dismissed_by,
       j.status AS job_status,j.reason AS job_reason,j.input,
@@ -156,6 +159,7 @@ export async function listJobTargets(db) {
 }
 
 export async function inspectInvoiceJob(db, bucket, jobId) {
+  await ensureSchema0024(db);
   const id = requireClassicId(jobId);
   const job = await db.prepare(`SELECT j.*,
     json_extract(b.data,'$.name') AS bike_name,
@@ -257,6 +261,7 @@ export async function inspectInvoiceJob(db, bucket, jobId) {
 
 export async function checkExistingInvoiceForJob(env, auth, input) {
   const db = env.FLEET_DB;
+  await ensureSchema0024(db);
   const bucket = env.FLEET_DOCUMENTS;
   const jobId = input?.jobId;
   if (!validOperationId(jobId || '')) throw fleetError(400, 'invalid_invoice_job');
@@ -361,6 +366,7 @@ export async function checkExistingInvoiceForJob(env, auth, input) {
 
 export async function manualLinkInvoiceJob(env, auth, input) {
   const db = env.FLEET_DB;
+  await ensureSchema0024(db);
   const bucket = env.FLEET_DOCUMENTS;
   const { jobId, bikeId, entryId, previewOnly = false, confirm = false } = input || {};
   if (!validOperationId(jobId || '') || !validFleetRecordId(bikeId) || !validFleetRecordId(entryId)) {
@@ -504,6 +510,7 @@ export async function manualLinkInvoiceJob(env, auth, input) {
 
 export async function dismissInvoiceJob(env, auth, input) {
   const db = env.FLEET_DB;
+  await ensureSchema0024(db);
   const { jobId, reason, confirm } = input || {};
   const cleanReason = typeof reason === 'string' ? reason.trim() : '';
   if (!validOperationId(jobId || '') || confirm !== true || cleanReason.length < 3 || cleanReason.length > 500) {
@@ -547,6 +554,7 @@ export async function dismissInvoiceJob(env, auth, input) {
 
 export async function reopenInvoiceJob(env, auth, input) {
   const db = env.FLEET_DB;
+  await ensureSchema0024(db);
   const { jobId, reason, confirm } = input || {};
   const cleanReason = typeof reason === 'string' ? reason.trim() : '';
   if (!validOperationId(jobId || '') || confirm !== true || cleanReason.length < 3 || cleanReason.length > 500) {

@@ -1,3 +1,4 @@
+import { ensureSchema0024 } from '../database/schema-0024.js';
 import '../maintenance/maintenance-engine.js';
 import { readBikeOverride, readCentralSettings } from '../maintenance/maintenance-settings.js';
 import { serviceLifecycleView } from '../maintenance/service-lifecycle.js';
@@ -28,6 +29,7 @@ function queueInvoiceData(job) {
 
 export async function fleetClassicBike(db, id, preview = false) {
   requireClassicId(id);
+  await ensureSchema0024(db);
   const [stamp, machine, history, invoices, documents, jobs, dismissedRes, central, bikeOverride] = await Promise.all([
     db.prepare(fleetVersionQuery).first(),
     byMachine(db, `SELECT record_id,revision,data FROM fleet_records WHERE ${activeMachineWhere} AND machine_id=?`, id).first(),
@@ -142,6 +144,7 @@ export function classicBikeView(result, view) {
 }
 
 export async function fleetClassicQueue(db) {
+  await ensureSchema0024(db);
   const { results } = await db.prepare(`SELECT j.machine_id,j.service_id,j.status,j.reason,j.operation_id,j.input
     FROM fleet_invoice_jobs j WHERE j.status IN ('queued','running','review')
     AND ${visibleInvoiceJob}
@@ -155,6 +158,7 @@ export async function fleetClassicQueue(db) {
 
 export async function fleetClassicInvoiceList(db, cursor) {
   if (cursor && !/^\d{1,16}:\d{1,5}$/.test(cursor)) throw fleetError(400, 'invalid_fleet_target');
+  await ensureSchema0024(db);
   const [basis, offset = 0] = (cursor || '').split(':').map(Number);
   const [stamp, invoiceRows, jobs, files] = await db.batch([
     db.prepare(fleetVersionQuery),
