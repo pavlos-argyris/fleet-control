@@ -21,6 +21,10 @@ html[data-fleet-ui="premium"] {
   --sb-urgent-bg: #F4DFDF;
   --sb-urgent-ink: #B45353;
   --sb-confirmed: #43856B;
+  --sb-tile-healthy: #F1F8F4;
+  --sb-tile-soon: #FCF5EA;
+  --sb-tile-urgent: #FDF1F1;
+  --sb-tile-warning-stroke: #C58B42;
   --sb-soft: #E2E8F0;
   --sb-tab: #EEF1F5;
   --sb-border: #CBD5E1;
@@ -508,6 +512,8 @@ html[data-fleet-ui="premium"] button:focus-visible {
   font-weight: 600;
   cursor: pointer;
   min-width: 0;
+  min-height: 44px;
+  border-radius: var(--sb-radius-sm);
 }
 
 .sb-bottom-icon {
@@ -532,13 +538,9 @@ html[data-fleet-ui="premium"] button:focus-visible {
 }
 
 .sb-bottom-tab.active {
-  color: var(--sb-ink);
+  background: var(--sb-major-bg);
+  color: var(--sb-major-ink);
   font-weight: 700;
-}
-
-.sb-bottom-tab.active .sb-bottom-icon {
-  background: var(--sb-soft);
-  color: var(--sb-ink);
 }
 
 @media (min-width: 768px) {
@@ -556,8 +558,22 @@ html[data-fleet-ui="premium"] .fleet-page-intro {
   margin: 0 !important;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
+}
+
+html[data-fleet-ui="premium"] .fleet-page-intro > div {
+  flex: 1;
+  min-width: 0;
+}
+
+html[data-fleet-ui="premium"] .fleet-page-intro .eyebrow {
+  display: none;
+}
+
+.sb-home-brand-icon {
+  color: var(--sb-primary);
+  width: 30px;
+  height: 30px;
 }
 
 html[data-fleet-ui="premium"] .fleet-page-intro h2 {
@@ -583,7 +599,7 @@ html[data-fleet-ui="premium"] .fleet-live-chip {
 }
 
 @media (max-width: 767px) {
-  html[data-fleet-ui="premium"] .fleet-page-intro {
+  html[data-fleet-ui="premium"] .fleet-live-chip {
     display: none;
   }
 }
@@ -637,14 +653,14 @@ html[data-fleet-ui="premium"] .fleet-overview .overview-stat {
   background: var(--sb-card-bg) !important;
   border: 1px solid transparent !important;
   border-radius: var(--sb-radius-sm);
-  padding: 6px 9px !important;
+  padding: 7px 10px !important;
   box-shadow: none !important;
-  display: flex;
-  flex-direction: row !important;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "count icon" "label label";
   align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  min-height: 48px;
+  gap: 1px 5px;
+  min-height: 60px;
   min-width: 0;
   text-align: left;
 }
@@ -663,27 +679,27 @@ html[data-fleet-ui="premium"] .overview-stat-icon {
   height: 24px;
   color: var(--sb-card-ink) !important;
   background: transparent !important;
+  grid-area: icon;
   display: grid !important;
   place-items: center;
-  flex: none;
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  text-align: left;
+  display: contents;
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy small {
-  order: 1;
+  grid-area: label;
+  text-align: left;
   font-size: 0.72rem;
   line-height: 1.15;
   color: var(--sb-ink);
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy strong {
-  font-size: 1.35rem;
+  grid-area: count;
+  justify-self: start;
+  font-size: 1.5rem;
   font-weight: 800;
   color: var(--sb-card-ink);
   line-height: 1.06;
@@ -723,6 +739,24 @@ html[data-fleet-ui="premium"] .fleet-alert p {
   font-size: 0.8rem;
   line-height: 1.3;
   margin: 0;
+}
+
+html[data-fleet-ui="premium"] #mileageCheckAlert {
+  background: var(--sb-mileage-bg) !important;
+  border-color: transparent !important;
+  min-height: 44px;
+  text-align: left;
+}
+
+html[data-fleet-ui="premium"] #mileageCheckAlert .alert-symbol,
+#mileageCheckAlert .sb-mileage-arrow {
+  color: var(--sb-mileage-ink);
+  background: transparent;
+}
+
+#mileageCheckAlert .sb-mileage-arrow {
+  margin-inline-start: auto;
+  flex: none;
 }
 
 html[data-fleet-ui="premium"] .quick-check-launcher {
@@ -778,9 +812,9 @@ html[data-fleet-ui="premium"] .ui-fleet-search {
 
 html[data-fleet-ui="premium"] #uiFleetSearch {
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 8px 12px;
-  background: var(--sb-surface);
+  background: #FFFFFF;
   border: 1px solid var(--sb-border);
   border-radius: var(--sb-radius-sm);
 }
@@ -822,6 +856,56 @@ html[data-fleet-ui="premium"] #uiFleetSearch {
   background: var(--sb-primary);
   border-color: var(--sb-primary);
   color: #FFFFFF;
+}
+
+.sb-chip-btn[data-sb-filter="all"] {
+  --sb-filter-bg: var(--sb-primary);
+  --sb-filter-ink: #FFFFFF;
+}
+
+.sb-chip-btn[data-sb-filter="ok"] {
+  --sb-filter-bg: var(--sb-oil-bg);
+  --sb-filter-ink: var(--sb-oil-ink);
+}
+
+.sb-chip-btn[data-sb-filter="attention"] {
+  --sb-filter-bg: var(--sb-repair-bg);
+  --sb-filter-ink: var(--sb-repair-ink);
+}
+
+.sb-chip-btn[data-sb-filter="urgent"] {
+  --sb-filter-bg: var(--sb-urgent-bg);
+  --sb-filter-ink: var(--sb-urgent-ink);
+}
+
+.sb-chip-btn[data-sb-filter] {
+  background: var(--sb-filter-bg);
+  color: var(--sb-ink);
+  border-color: transparent;
+}
+
+.sb-chip-btn[data-sb-filter="all"] {
+  color: var(--sb-filter-ink);
+}
+
+.sb-chip-btn[data-sb-filter]:is(:hover, .active) {
+  border-color: var(--sb-filter-ink);
+}
+
+.sb-chip-btn[data-sb-filter].active {
+  box-shadow: inset 0 0 0 1px var(--sb-filter-ink);
+}
+
+.sb-chip-btn[data-sb-view] {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+}
+
+.sb-chip-btn[data-sb-view].active {
+  background: var(--sb-major-bg);
+  border-color: var(--sb-major-ink);
+  color: var(--sb-major-ink);
 }
 
 .sb-view-group {
@@ -869,12 +953,12 @@ html[data-fleet-ui="premium"] #bikeList .bike-card {
   align-items: center;
   justify-content: center;
   text-align: center;
-  background: var(--sb-surface) !important;
+  background: var(--sb-tile-bg, var(--sb-surface)) !important;
   background-image: none !important;
   border: 0 !important;
   border-radius: var(--sb-radius) !important;
-  padding: 14px 10px 13px !important;
-  min-height: 108px;
+  padding: 10px !important;
+  min-height: 110px;
   width: 100%;
   min-width: 0;
   box-shadow: none !important;
@@ -889,12 +973,26 @@ html[data-fleet-ui="premium"] #bikeList .bike-card::after {
   content: none !important;
 }
 
-html[data-fleet-ui="premium"] #bikeList .bike-card:hover {
-  background: #F4F6F9 !important;
+html[data-fleet-ui="premium"] #bikeList .bike-card[data-status="ok"] {
+  --sb-tile-bg: var(--sb-tile-healthy);
+  --sb-tile-stroke: var(--sb-confirmed);
+  --sb-tile-ink: var(--sb-oil-ink);
 }
 
-html[data-fleet-ui="premium"] #bikeList .bike-card:active {
-  background: var(--sb-tab) !important;
+html[data-fleet-ui="premium"] #bikeList .bike-card[data-status="soon"] {
+  --sb-tile-bg: var(--sb-tile-soon);
+  --sb-tile-stroke: var(--sb-tile-warning-stroke);
+  --sb-tile-ink: var(--sb-warn-ink);
+}
+
+html[data-fleet-ui="premium"] #bikeList .bike-card:is([data-status="urgent"], [data-status="overdue"]) {
+  --sb-tile-bg: var(--sb-tile-urgent);
+  --sb-tile-stroke: var(--sb-urgent-ink);
+  --sb-tile-ink: var(--sb-urgent-ink);
+}
+
+html[data-fleet-ui="premium"] #bikeList .bike-card:hover .sb-perim-track {
+  stroke: var(--sb-muted);
 }
 
 html[data-fleet-ui="premium"] #bikeList .bike-card[data-ui-filtered="true"],
@@ -918,7 +1016,7 @@ html[data-fleet-ui="premium"] #bikeList .bike-card[data-sb-hidden="true"] {
 
 .sb-perim-fill {
   fill: none;
-  stroke: var(--sb-oil-ink);
+  stroke: var(--sb-tile-stroke);
   stroke-width: 3.5;
   stroke-linecap: round;
 }
@@ -927,13 +1025,10 @@ html[data-fleet-ui="premium"] #bikeList .bike-card[data-sb-hidden="true"] {
   visibility: hidden;
 }
 
-.bike-card[data-status="soon"] .sb-perim-fill {
-  stroke: var(--sb-repair-ink);
-}
-
-.bike-card[data-status="urgent"] .sb-perim-fill,
-.bike-card[data-status="overdue"] .sb-perim-fill {
-  stroke: var(--sb-urgent-ink);
+.sb-tile-icon {
+  color: var(--sb-tile-ink);
+  width: 17px;
+  height: 17px;
 }
 
 .sb-tile-body {
@@ -968,17 +1063,8 @@ html[data-fleet-ui="premium"] #bikeList .bike-card h3 {
 .sb-tile-remaining {
   font-size: 0.77rem;
   font-weight: 600;
-  color: var(--sb-muted);
+  color: var(--sb-tile-ink);
   line-height: 1.25;
-}
-
-.bike-card[data-status="soon"] .sb-tile-remaining,
-.bike-card[data-status="urgent"] .sb-tile-remaining {
-  color: var(--sb-warn-ink);
-}
-
-.bike-card[data-status="overdue"] .sb-tile-remaining {
-  color: var(--sb-danger);
 }
 
 .sb-tile-state {

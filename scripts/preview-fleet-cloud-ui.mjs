@@ -116,6 +116,7 @@ try {
     ['ΒΚΧ 572',6450,6000],['ΧΝΤ 606',15312,15000],['ΕΖΚ 941',3280,3000],
     ['ΚΡΜ 747',9710,9000],['ΝΕΧ 528',10490,10000],['ΥΝΡ 629',24470,24000]
   ];
+  const staleCheckDate = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
   const recentDate = new Date(Date.now()-3*86400000).toISOString().slice(0,10);
   const checkDate = new Date().toISOString().slice(0,10);
   for (const [name,km,lastServiceKm] of vehicles) {
@@ -123,7 +124,8 @@ try {
     const history = [{id:randomUUID(),type:'service',km:lastServiceKm,date:recentDate,
       oilChanged:true,tasks:['Αλλαγή λαδιών','Έλεγχος φρένων'],workshop:'Συνθετικό συνεργείο',cost:'38.50'}];
     await checked(await setup('/fleet-ui/api/sync/bike',{bike:{id,name,lastServiceKm,intervalKm:1000,history}},auth));
-    await checked(await setup('/fleet-ui/api/sync/bike',{mileage:{id:randomUUID(),bikeId:id,km,date:checkDate}},auth));
+    const mileageDate = name === 'ΧΝΤ 606' ? staleCheckDate : checkDate;
+    await checked(await setup('/fleet-ui/api/sync/bike',{mileage:{id:randomUUID(),bikeId:id,km,date:mileageDate}},auth));
     if (lifecyclePreview && name === 'ΜΚΡ 415') {
       await checked(await setup('/fleet-ui/api/admin/service-lifecycle',{
         operationId:randomUUID(),action:'plan',bikeId:id,entryId:randomUUID(),revision:0,

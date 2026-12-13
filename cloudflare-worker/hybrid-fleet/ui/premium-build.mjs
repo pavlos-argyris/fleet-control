@@ -69,6 +69,7 @@ export function premiumApp(app) {
     '            <rect class="sb-perim-fill" x="2" y="2" width="166" height="106" rx="11" pathLength="100" stroke-dasharray="${progress} 100" vector-effect="non-scaling-stroke"/>',
     '          </svg>',
     '          <span class="sb-tile-body">',
+    '            <svg class="sb-icon sb-tile-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm16 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM4 17l5-8h8l3 8M9 9l2 8h4l3-6M15 5h3l1 5M6 9h4"/></svg>',
     '            <h3>${escapeHtml(bike.name)}</h3>',
     '            <span class="sb-tile-km">${formatKm(bike.currentKm)}</span>',
     '            <span class="sb-tile-remaining">${escapeHtml(remainingLabel)}</span>',
