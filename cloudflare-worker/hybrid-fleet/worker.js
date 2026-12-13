@@ -22,6 +22,8 @@ import { routeFleetClassicPage } from './ui/classic-assets.js';
 import { routeFleetClassicRead } from './ui/classic-api.js';
 import { routeFleetClassicWrite } from './ui/classic-write.js';
 import { routeFleetWebWrite } from './ui/fleet-web-write.js';
+import { routeFleetDocuments } from './documents/folder-api.js';
+import { isComplianceSyncRoute, routeComplianceSync } from './sync/compliance-sync.js';
 import { acceptFleetWorkspaceAuthority, cloudOwnsWorkspace, fleetWorkspaceAuthority, WORKSPACE_OWNERSHIP } from './sync/workspace-authority.js';
 
 const routes = new Map([
@@ -92,10 +94,13 @@ export default {
       if (classicWrite) return classicWrite;
       const edited=await routeFleetWebWrite(request,env,response);
       if (edited) return edited;
+      const folderDocs=await routeFleetDocuments(request,env,response);
+      if (folderDocs) return folderDocs;
       const method=routes.get(url.pathname);
       const baseline=url.pathname==='/api/fleet-sync/v1/baseline'||url.pathname.startsWith('/api/fleet-sync/v1/baseline/');
       const sourceDelta=url.pathname.startsWith(SOURCE_DELTA_ROUTE);
-      if (!method&&!baseline&&!sourceDelta) return response({error:'unavailable'},404);
+      const complianceSync=isComplianceSyncRoute(url.pathname);
+      if (!method&&!baseline&&!sourceDelta&&!complianceSync) return response({error:'unavailable'},404);
       if (method&&request.method!==method) return response({error:'method_not_allowed'},405);
       const db=env.FLEET_DB;
       const credential=await authorizeSync(request,db);
@@ -124,6 +129,7 @@ export default {
       }
       if (baseline) return await routeBaseline(request,env,credential,epoch,response)||response({error:'unavailable'},404);
       if (sourceDelta) return await routeSourceDelta(request,url.pathname,env,credential,epoch,response);
+      if (complianceSync) return await routeComplianceSync(request,env,credential,epoch,response);
       if (['/api/fleet-sync/v1/mutations','/api/fleet-sync/v1/delta','/api/fleet-sync/v1/invoice-document'].includes(url.pathname)&&
           !await baselineReadyForQueue(env)) {
         throw fleetError(409,'baseline_working_ledger_unready');

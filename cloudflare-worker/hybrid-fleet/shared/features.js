@@ -10,3 +10,7 @@ export const workspaceSchema = env => env.FLEET_WORKSPACE_SCHEMA === '1';
 export const workspaceEnabled = env => workspaceSchema(env) && env.FLEET_WORKSPACE_AUTHORITY === '1';
 
 export const serviceLifecycleEnabled = env => workspaceEnabled(env) && maintenanceWritesEnabled(env) && env.FLEET_SERVICE_LIFECYCLE === '1';
+
+export const digitalFolderEnabled = env => fleetWebReadEnabled(env) && env.FLEET_DIGITAL_FOLDER === '1';
+export const digitalFolderWritesEnabled = env => workspaceEnabled(env) && digitalFolderEnabled(env);
+export const complianceSyncEnabled = env => digitalFolderEnabled(env) || env.FLEET_COMPLIANCE_SYNC === '1';

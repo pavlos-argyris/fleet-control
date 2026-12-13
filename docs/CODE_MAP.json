@@ -933,12 +933,14 @@
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/documents/",
-        "server-runtime/fleet-cloud-document.js"
+        "server-runtime/fleet-cloud-document.js",
+        "server-runtime/fleet-cloud-compliance.js"
       ],
       "tests": [
         "scripts/test-hybrid-fleet-classic.mjs",
         "scripts/test-hybrid-fleet-baseline.mjs",
-        "scripts/test-fleet-cloud-replay.mjs"
+        "scripts/test-fleet-cloud-replay.mjs",
+        "scripts/test-fleet-digital-folder.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -985,7 +987,8 @@
         "scripts/test-hybrid-fleet-baseline.mjs",
         "scripts/test-fleet-cloud-replay.mjs",
         "scripts/test-hybrid-fleet-preflight.mjs",
-        "scripts/test-hybrid-fleet-invoice-recovery.mjs"
+        "scripts/test-hybrid-fleet-invoice-recovery.mjs",
+        "scripts/test-fleet-digital-folder.mjs"
       ],
       "related": [
         "hybrid-fleet"
