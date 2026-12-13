@@ -84,6 +84,27 @@ try {
   assert.equal(await zxmCard.locator('.sb-tile-state').count(), 0, 'Healthy tile must omit redundant badge');
   const beforePseudo = await zxmCard.evaluate(el => getComputedStyle(el, '::before').content);
   assert(beforePseudo === 'none' || beforePseudo === '', `Leaked ::before pseudo-element on tile: ${beforePseudo}`);
+  const overview = page.locator('.fleet-overview .overview-stat');
+  assert.deepEqual(await overview.evaluateAll(cards => cards.map(card => [
+    getComputedStyle(card).backgroundColor, Boolean(card.querySelector('.overview-stat-icon svg.sb-icon'))
+  ])), [
+    ['rgb(220, 232, 245)', true], ['rgb(221, 237, 230)', true],
+    ['rgb(245, 231, 213)', true], ['rgb(244, 223, 223)', true]
+  ]);
+  assert.equal(await zxmCard.locator('.sb-perim-fill').getAttribute('stroke-dasharray'), '48 100');
+  assert.equal(await zxmCard.evaluate(el => getComputedStyle(el).borderLeftWidth), '0px');
+  await zxmCard.evaluate(el => {
+    window.fleetTileMutations = 0;
+    new MutationObserver(records => window.fleetTileMutations += records.length)
+      .observe(el.closest('#bikeList'), { childList: true, subtree: true, attributes: true });
+  });
+  const tileMutations = await page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const count = window.fleetTileMutations;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    return window.fleetTileMutations - count;
+  });
+  assert.equal(tileMutations, 0, 'Tiles must settle without recurring DOM mutations');
   const firstPlates = await page.locator('#bikeList .bike-card h3').allTextContents();
   const sortedPlates = firstPlates.slice().sort((a, b) => a.localeCompare(b, 'el', { numeric: true }));
   assert.deepEqual(firstPlates, sortedPlates, 'Tiles must default to alphabetical sorting');
@@ -112,6 +133,15 @@ try {
   await visible('#sbDetailMenuButton');
   assert(await page.locator('#detailArchiveButton').isHidden(), 'Delete button must move out of summary into ⋮ menu');
   assert.equal(await page.locator('#detailStatusCard').evaluate(el => getComputedStyle(el).backgroundImage), 'none');
+  assert.equal(await page.locator('#sbSummaryRingFill').getAttribute('stroke-dasharray'), '48 100');
+  assert.equal(await page.locator('#sbSummaryRingFill').evaluate(el => getComputedStyle(el).stroke), 'rgb(54, 118, 93)');
+  assert.deepEqual(await page.locator('.detail-actions button:visible').evaluateAll(actions => actions.map(action => [
+    getComputedStyle(action).backgroundColor, Boolean(action.querySelector('svg.sb-icon')),
+    action.getBoundingClientRect().height >= 44
+  ])), [
+    ['rgb(220, 232, 245)', true, true], ['rgb(221, 237, 230)', true, true],
+    ['rgb(231, 225, 242)', true, true], ['rgb(245, 231, 213)', true, true]
+  ]);
   await screenshot('05-desktop-detail-summary');
 
   // Check ⋮ menu shows Delete
@@ -130,6 +160,14 @@ try {
   await visible('#detailHistory .history-entry');
   assert.equal(await page.locator('.pt-history-tasks').count(), 0, 'History tasks must not be collapsed behind details');
   await page.locator('#detailHistory .service-task-list li').first().waitFor({ state: 'visible' });
+  const oilHeader = page.locator('[data-history-category="oil"] .sb-history-header').first();
+  await page.locator('[data-history-filter="all"]').press('Enter');
+  const mileageHeader = page.locator('[data-history-category="mileage"] .sb-history-header').first();
+  assert.match(await oilHeader.textContent(), /Αλλαγή λαδιών.*38[.,]50/s);
+  assert.match(await mileageHeader.textContent(), /Έλεγχος χιλιομέτρων/);
+  assert.equal(await oilHeader.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(221, 237, 230)');
+  assert.equal(await mileageHeader.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(231, 225, 242)');
+  assert.equal(await oilHeader.locator('time[datetime]').count(), 1);
   for (const actBtn of await page.locator('#detailHistory [data-edit-history], #detailHistory .document-button, #detailHistory .document-download-button').all()) {
     const b = await actBtn.boundingBox();
     assert(b && b.height >= 44 && b.width >= 44, `History action touch target < 44px: ${JSON.stringify(b)}`);
@@ -163,6 +201,7 @@ try {
     };
   });
   assert.doesNotMatch(lifecycleMarkup, /<details class="pt-history-tasks">/);
+  assert.match(lifecycleMarkup, /sb-confirmed-icon/);
   assert.match(lifecycleMarkup, /Παραλαβή.*11\/12\/2026/);
   assert.match(lifecycleMarkup, /Επιβεβαιωμένες εργασίες.*Ρύθμιση αλυσίδας.*Ζητήθηκαν.*Έλεγχος &lt;φρένων&gt;/);
   assert.deepEqual(ids, [['sample-confirmation', 'sample-invoice:line:0', 'sample-invoice:line:1']]);
@@ -187,6 +226,7 @@ try {
   await assertNoOverflow('mobile detail summary 390');
   await screenshot('06-mobile-detail-summary');
   await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').press('Enter');
+  await page.locator('[data-history-filter="service"]').press('Enter');
   await assertNoOverflow('mobile detail history 390');
   await screenshot('08-mobile-detail-history');
 
@@ -197,6 +237,13 @@ try {
     await page.setViewportSize({ width, height: 860 });
     await delay(60);
     await assertNoOverflow('home ' + width);
+    assert.equal(await page.locator('.fleet-overview').evaluate(el =>
+      getComputedStyle(el).gridTemplateColumns.split(' ').length), width < 768 ? 2 : 4);
+    await page.waitForFunction(() => {
+      const tile = document.querySelector('#bikeList .bike-card');
+      const svg = tile.querySelector('.sb-perimeter');
+      return Math.abs(svg.viewBox.baseVal.width - tile.getBoundingClientRect().width) <= 1;
+    });
     if (width < 768) {
       await visible('#sbBottomNav');
       for (const tab of await page.locator('.sb-bottom-tab').all()) {
@@ -204,8 +251,9 @@ try {
         assert(bounds.height >= 44 && bounds.width >= 44, `bottom nav touch target at ${width}`);
       }
       if (width === 390) {
+        await page.evaluate(() => window.scrollTo(0, 0));
         const firstTileBox = await card.boundingBox();
-        assert(firstTileBox && firstTileBox.y < 320, `First mobile tile should start near top without excessive scroll (y=${firstTileBox?.y})`);
+        assert(firstTileBox && firstTileBox.y < 490, `First mobile tile should be above the fold (y=${firstTileBox?.y})`);
         await screenshot('02-mobile-tiles-nav');
       }
     } else {
@@ -302,8 +350,23 @@ try {
     await button('Καταχώρηση παραλαβής').click();
     await page.getByText('Παραλήφθηκε · αναμονή τιμολογίου', { exact: true }).waitFor();
   }
+  // The actual Cloud mileage queue accepts input offline and flushes once connected.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#sbBottomNav [data-sb-route="kilometers"]').press('Enter');
+  await visible('#quickCheckView');
+  await page.locator('#quickBikePicker').press('Enter');
+  await page.locator('#bikePickerList .picker-bike-option').filter({ hasText: 'ΖΧΜ 218' }).click();
+  await context.setOffline(true);
+  await page.locator('#quickCurrentKm').fill('12481');
+  await page.locator('#quickCheckForm button[type="submit"]').press('Enter');
+  await page.locator('#quickMileageQueue').getByText('1 σε αναμονή αποστολής').waitFor();
+  const sentMileage = page.waitForResponse(response => response.url().endsWith('/api/sync/bike') &&
+    response.request().method() === 'POST' && response.request().postDataJSON().mileage?.km === 12481);
+  await context.setOffline(false);
+  assert.equal((await sentMileage).status(), 200);
+  await page.locator('#quickMileageQueue').waitFor({ state: 'hidden' });
   assert.deepEqual(runtimeErrors, []);
-  console.log('PASS Slate Blue Minimal: PIN, 7 responsive widths (320-1920), light-only, perimeter SVGs, full-screen picker, circular ring, visible bullets, 3-card Service hub, null .checked guard, Workerd QR lifecycle and manual corrections.');
+  console.log('PASS Slate Blue Soft Color: PIN, 7 responsive widths (320–1920), pastel cards and actions, idle DOM, perimeter SVGs, full-screen picker, status ring, visible work, offline mileage retry and Workerd QR lifecycle.');
 } finally {
   await browser?.close();
   if (server.exitCode === null) {

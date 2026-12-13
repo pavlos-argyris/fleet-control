@@ -61,7 +61,7 @@ export function premiumApp(app) {
     '      const remainingLabel = status.remainingKm < 0',
     '        ? "Εκπρόθεσμο " + formatKm(Math.abs(status.remainingKm))',
     '        : "Service σε " + formatKm(status.remainingKm);',
-    '      const stateText = status.key === "overdue" ? "Εκπρόθεσμο" : (status.key === "soon" || status.key === "urgent" ? "Πλησιάζει" : "");',
+    '      const stateText = status.key === "ok" ? "" : escapeHtml(status.label);',
     '      return `',
     '        <button class="bike-card" type="button" data-bike-id="${escapeHtml(bike.id)}" data-status="${status.key}" data-sb-pct="${progress}" data-sb-remaining="${Number(status.remainingKm)}" data-sb-current-km="${Number(bike.currentKm) || 0}" data-sb-next-km="${Number(bike.nextServiceKm) || 0}" data-sb-interval="${Number(bike.intervalKm) || 0}"${mileageCheckIsStale(bike) ? \' data-mileage-check="stale"\' : \'\'} aria-label="Άνοιγμα καρτέλας ${escapeHtml(bike.name)} · ${escapeHtml(status.label)}">',
     '          <svg class="sb-perimeter" viewBox="0 0 170 110" preserveAspectRatio="none" aria-hidden="true">',
@@ -104,6 +104,17 @@ export function premiumApp(app) {
     '      const taskList = lifecycleMarkup || (tasks.length');
   app = replaceOnce(app, '        : "";\n      const oilBadge = isService',
     '        : "");\n      const oilBadge = isService');
+  app = replaceOnce(app, 'const title = isService\n        ? (/^Αρχική/.test(entry.notes || "") ? "Αρχική ένδειξη" : "Σέρβις")\n        : "Έλεγχος χιλιομέτρων";',
+    [
+      'const initial = isService && /^Αρχική/.test(entry.notes || "");',
+      '      const category = !isService ? "mileage" : initial ? "service"',
+      '        : entry.majorService ? "major" : entry.oilChanged ? "oil"',
+      '        : (Object.hasOwn(entry, "lifecycle") ? entry.confirmedWork?.map(row => row?.label) || [] : entry.tasks || [])',
+      '          .some(label => typeof label === "string" && /^Επισκευή(?:$|[\\s:])/iu.test(label.normalize("NFC").trim())) ? "repair" : "service";',
+      '      const title = initial ? "Αρχική ένδειξη" : ({ mileage: "Έλεγχος χιλιομέτρων", major: "Μεγάλο service",',
+      '        oil: "Αλλαγή λαδιών", repair: "Επισκευές", service: "Σέρβις" })[category];'
+    ].join('\n'));
+  app = replaceOnce(app, 'data-history-entry="${escapeHtml(entry.id)}">', 'data-history-entry="${escapeHtml(entry.id)}" data-history-category="${category}">');
   app = replaceOnce(app, 'elements.detailHistory.innerHTML = historyEntries.map(function (entry) {',
     'const historyMarkup = historyEntries.map(function (entry) {');
   app = replaceOnce(app, '    refreshWigglyProgressRings(elements.detailHistory);', [
@@ -146,7 +157,13 @@ export function premiumApp(app) {
     '  window.FleetFollowupAdapter={'
   ].join('\n'));
   app = replaceOnce(app, "  const maintenanceButton=document.createElement('button');maintenanceButton.type='button';maintenanceButton.className='secondary-button';maintenanceButton.textContent='Συντήρηση ανά εργασία';",
-    "  const maintenanceButton=document.createElement('button');maintenanceButton.id='detailMaintenanceButton';maintenanceButton.type='button';maintenanceButton.className='secondary-button';maintenanceButton.textContent='Συντήρηση';");
+    [
+      '  const maintenanceButton = document.createElement("button");',
+      '  maintenanceButton.id = "detailMaintenanceButton";',
+      '  maintenanceButton.type = "button";',
+      '  maintenanceButton.className = "secondary-button";',
+      '  maintenanceButton.innerHTML = \'<svg class="sb-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"/></svg> Συντήρηση\';'
+    ].join('\n'));
   for (const [from,to] of [
     ['current.qrProcessingStage || "Σε επεξεργασία από τον Server"','current.qrProcessingStage || "Στην ουρά του Fleet"'],
     ['progress: 5, stage: "Σε επεξεργασία από τον Server"','progress: 0, stage: "Στην ουρά του Fleet"'],

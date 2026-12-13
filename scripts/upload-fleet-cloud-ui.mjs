@@ -7,8 +7,7 @@ import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = 'dd86cb83-6180-4bbd-b9ba-2fea5fb31479';
-const latestUploaded = 'dd86cb83-6180-4bbd-b9ba-2fea5fb31479';
+const previous = '8db29589-0f23-4202-b824-43547a0e186e';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -41,18 +40,10 @@ async function request(path, { method = 'GET', body, token = process.env.CLOUDFL
 }
 
 const workerInfo = resource => request(`${script}/${resource}`);
-async function verifyRemoteVersion() {
+async function verifyRemoteVersion(expectedLatest = previous) {
   const [deployments, versions] = await Promise.all([workerInfo('deployments'), workerInfo('versions')]);
   assert.deepEqual(deployments.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
-  const topId = versions.items[0]?.id;
-  if (topId !== latestUploaded) {
-    const topVersion = await workerInfo('versions/' + topId);
-    assert.equal(
-      topVersion.annotations?.['workers/tag'],
-      'fleet-ui-e1c38a61239d119d4ba6e7772f59ff98f6abfbe6',
-      'Unexpected Worker version uploaded: ' + topId
-    );
-  }
+  assert.equal(versions.items[0]?.id, expectedLatest, 'Unexpected latest Worker version');
   assert.equal(execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }).split('\t')[0], tested);
 }
 const [settings, subdomain, version] = await Promise.all([
@@ -154,7 +145,7 @@ assert.ok(completion, 'Missing verified asset upload receipt');
 const main = 'worker.js';
 const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
   compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
-  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'Slate Blue Minimal UI (PR #177)'},
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'Slate Blue Soft Color (#158)'},
   assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
 const form = new FormData();
 form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
@@ -181,25 +172,30 @@ async function deployWorker(versionId, message) {
 async function smokeTest() {
   const uiUrl = 'https://fleet-control-fleet.pavlosargyris.workers.dev/fleet-ui/';
   const sessionUrl = 'https://fleet-control-fleet.pavlosargyris.workers.dev/api/fleet-web/v1/session';
+  const stylesheet = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.css'));
+  assert.ok(stylesheet, 'Missing the tested Fleet stylesheet');
+  const cssUrl = new URL(`${stylesheet}?build=${tested}`, uiUrl);
   let last = 'no response';
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
-      const [uiRes, sessionRes] = await Promise.all([
+      const [uiRes, sessionRes, cssRes] = await Promise.all([
         fetch(uiUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
-        fetch(sessionUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) })
+        fetch(sessionUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
+        fetch(cssUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) })
       ]);
-      const [uiHtml, sessionPayload] = await Promise.all([uiRes.text(), sessionRes.json()]);
+      const [uiHtml, sessionPayload, css] = await Promise.all([uiRes.text(), sessionRes.json(), cssRes.text()]);
       if (
         uiRes.status === 200 &&
         uiHtml.includes('data-fleet-theme="light"') &&
         uiHtml.includes('content="#E8ECF0"') &&
         uiHtml.includes(`?build=${tested}`) &&
+        cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') &&
         sessionRes.status === 401 &&
         sessionPayload.error === 'session_required'
       ) {
         return;
       }
-      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} session ${sessionRes.status} ${JSON.stringify(sessionPayload)}`;
+      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} CSS ${cssRes.status} session ${sessionRes.status} ${sessionPayload.error}`;
     } catch (error) {
       last = String(error);
     }
@@ -208,18 +204,20 @@ async function smokeTest() {
   throw new Error('Production smoke test failed: ' + last);
 }
 
-let activated = false;
+await verifyRemoteVersion(uploaded.id);
+let activation;
 try {
-  await deployWorker(uploaded.id, 'Activate Slate Blue Minimal UI (PR #177)');
-  activated = true;
+  activation = await deployWorker(uploaded.id, 'Activate Slate Blue Soft Color (#158)');
   const after = await workerInfo('deployments');
   assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
   await smokeTest();
 } catch (error) {
   console.error('Activation/smoke failure:', error);
-  if (activated) {
+  if (activation) {
+    const active = (await workerInfo('deployments')).deployments[0];
+    assert.equal(active.id, activation.id, 'Production changed after activation. Review the current deployment before rollback.');
     console.error('Rolling back to previous active Worker version:', previous);
-    await deployWorker(previous, 'Automatic rollback after failed Slate Blue Minimal UI check');
+    await deployWorker(previous, 'Automatic rollback after failed Slate Blue Soft Color check');
   }
   throw error;
 }

@@ -78,6 +78,14 @@ jobs:
         env:
           FLEET_READER_EXPORT: '1'
           FLEET_CLASSIC_BROWSER: '1'
+          FLEET_SCREENSHOT_DIR: .build/fleet-cloud-ui-screenshots
+      - name: Save synthetic Fleet Cloud UI screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-cloud-ui-screenshots
+          path: .build/fleet-cloud-ui-screenshots/
+          if-no-files-found: error
+          retention-days: 7
       - name: Save tested private invoice reader bundle
         uses: actions/upload-artifact@v4
         with:
