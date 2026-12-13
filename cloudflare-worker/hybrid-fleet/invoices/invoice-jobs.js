@@ -1,3 +1,4 @@
+import { ensureSchema0024 } from '../database/schema-0024.js';
 import { workspacePlanMutations, workspaceRecordsUnchanged } from '../database/workspace-write.js';
 import { invoiceLifecycleChanges } from '../maintenance/service-lifecycle.js';
 import { invoiceProcessingEnabled, serviceLifecycleEnabled } from '../shared/features.js';
@@ -110,6 +111,7 @@ export async function stageInvoiceJobs(env,credential,epoch,input) {
   }
   const hostnames=(env.FLEET_INVOICE_HOSTS||'').split(',').map(host=>host.trim().toLowerCase()).filter(Boolean);
   const db=env.FLEET_DB;
+  await ensureSchema0024(db);
   const receipts=[];
   for (const {job,input,fingerprint} of jobs) {
     const qr=safeQr(job.qrValue,hostnames),qrHash=qr?await sha256(qr):'';
@@ -259,6 +261,7 @@ export async function invoiceQueueStatus(db) {
 
 export async function restartFleetInvoiceJob(env, auth, { operationId, machineId, serviceId, qrValue }) {
   const db = env.FLEET_DB;
+  await ensureSchema0024(db);
   if (!validFleetRecordId(machineId) || !validFleetRecordId(serviceId) ||
       typeof operationId !== 'string' || (operationId && !validOperationId(operationId))) {
     throw fleetError(400,'invalid_invoice_job');
@@ -557,6 +560,7 @@ export function nextInvoiceBrowserDay(now) {
 export async function runInvoiceQueue(env,initialHandoff=false) {
   if (!invoiceProcessingEnabled(env) || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) return;
   const db=env.FLEET_DB,now=Date.now();
+  await ensureSchema0024(db);
   if (!initialHandoff) await resumeRecoverableInvoiceJobs(env);
   const row=await db.prepare(`UPDATE fleet_invoice_jobs SET status='running',lease_token=?,lease_until=?,attempts=attempts+1
     WHERE operation_id=(SELECT operation_id FROM fleet_invoice_jobs j WHERE (?=0 OR j.initial_import=1)

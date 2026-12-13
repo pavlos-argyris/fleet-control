@@ -158,56 +158,6 @@ assert.deepEqual(candidate.resources.script_runtime, runtime, 'The candidate cha
 assert.ok(sameBindings(candidate.resources.bindings,[...bindings.values()]), 'The candidate changed Worker bindings');
 console.log(`Staged Fleet Worker Version ID: ${uploaded.id}`);
 
-async function d1Query(sql, params = []) {
-  const result = await request(`/accounts/${account}/d1/database/${database}/query`, {
-    method: 'POST',
-    body: JSON.stringify({ sql, params })
-  });
-  const statements = Array.isArray(result) ? result : [result];
-  for (const statement of statements) {
-    assert.equal(statement.success, true, 'D1 query failed: ' + JSON.stringify(statement));
-  }
-  return statements.flatMap(statement => statement.results || []);
-}
-
-async function applyMigration0024IfNeeded() {
-  const tables = ['fleet_central_settings', 'fleet_central_settings_audit', 'fleet_bike_maintenance_overrides', 'fleet_invoice_resolution_audit', 'fleet_invoice_dismissed'];
-  const existing = await d1Query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('fleet_central_settings','fleet_central_settings_audit','fleet_bike_maintenance_overrides','fleet_invoice_resolution_audit','fleet_invoice_dismissed')");
-  if (existing.length === tables.length) {
-    console.log('D1 migration 0024 tables already present; skipping.');
-    return;
-  }
-  const countTable = async t => Number((await d1Query(`SELECT count(*) AS n FROM ${t}`))[0]?.n ?? 0);
-  const tracked = ['fleet_sync_credentials', 'fleet_records', 'fleet_mutations', 'fleet_invoice_jobs', 'fleet_pin_owner'];
-  const beforeCounts = {};
-  for (const t of tracked) beforeCounts[t] = await countTable(t);
-
-  let backup = await request(`/accounts/${account}/d1/database/${database}/export`, {
-    method: 'POST',
-    body: JSON.stringify({ output_format: 'polling', dump_options: { compatibility: 'd1' } })
-  });
-  for (let i = 0; i < 40 && backup.status === 'active'; i++) {
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    backup = await request(`/accounts/${account}/d1/database/${database}/export`, {
-      method: 'POST',
-      body: JSON.stringify({ output_format: 'polling', current_bookmark: backup.at_bookmark })
-    });
-  }
-  assert.equal(backup.status, 'complete', 'Production D1 pre-migration backup export did not complete');
-  if (process.env.GITHUB_STEP_SUMMARY && backup.result?.filename) {
-    writeFileSync(process.env.GITHUB_STEP_SUMMARY, `## Issue #180 D1 Backup\n- Export: ${backup.result.filename}\n- Bookmark: ${backup.at_bookmark || ''}\n`, { flag: 'a' });
-  }
-  const sql = readFileSync('cloudflare-worker/hybrid-fleet/migrations/0024_fleet_maintenance_and_invoice_resolution.sql', 'utf8')
-    .replace(/^--.*$/gm, '');
-  await d1Query(sql);
-  const verify = await d1Query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('fleet_central_settings','fleet_central_settings_audit','fleet_bike_maintenance_overrides','fleet_invoice_resolution_audit','fleet_invoice_dismissed')");
-  assert.equal(verify.length, tables.length, 'D1 migration 0024 verification failed');
-  const afterCounts = {};
-  for (const t of tracked) afterCounts[t] = await countTable(t);
-  assert.deepEqual(afterCounts, beforeCounts, 'Migration 0024 unexpectedly altered existing production table row counts');
-  console.log('Applied D1 migration 0024 cleanly after verified D1 backup export.');
-}
-
 async function deployWorker(versionId, message) {
   return request(`${script}/deployments`, {
     method: 'POST',
@@ -263,7 +213,6 @@ async function smokeTest() {
 }
 
 await verifyRemoteVersion(uploaded.id);
-await applyMigration0024IfNeeded();
 let activation;
 try {
   activation = await deployWorker(uploaded.id, 'Activate #180 Slate Blue Home, Maintenance & Invoices (#158)');

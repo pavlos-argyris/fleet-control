@@ -1,3 +1,4 @@
+import { ensureSchema0024 } from '../database/schema-0024.js';
 import { invoiceAutoRecoveryEnabled } from '../shared/features.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { fleetError, sha256, validFleetRecordId } from '../shared/protocol.js';
@@ -162,6 +163,7 @@ export async function submitFleetInvoiceRetry(env,auth,input) {
     throw fleetError(400,'invalid_invoice_batch');
   }
   const db=env.FLEET_DB,id=input.batchId,now=Date.now(),token=crypto.randomUUID();
+  await ensureSchema0024(db);
   const items=JSON.stringify(await retryItems(input.items)),fingerprint=await sha256(items);
   const existing=await db.prepare('SELECT fingerprint FROM fleet_invoice_retry_batches WHERE id=?').bind(id).first();
   if (existing) {
@@ -235,6 +237,7 @@ function enqueueStoredInvoicePdfs(db,items,now,grant,authority) {
 export async function resumeRecoverableInvoiceJobs(env) {
   if (!invoiceAutoRecoveryEnabled(env)) return;
   const db=env.FLEET_DB,now=Date.now();
+  await ensureSchema0024(db);
   await db.prepare(`UPDATE fleet_invoice_jobs AS j SET recovery_checked=1,
     status=CASE WHEN ${retryable} THEN 'queued' ELSE status END,
     available_at=?,attempts=0,generation=generation+1

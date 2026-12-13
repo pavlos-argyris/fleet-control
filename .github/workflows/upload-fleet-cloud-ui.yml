@@ -56,4 +56,4 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/upload-fleet-cloud-ui.mjs
-# Combined release request: #180 Slate Blue Home, Maintenance & Invoices (#158), verified active baseline 92fff5c9.
+# Combined release request: #180 runtime schema 0024 initializer via FLEET_DB (#158).
