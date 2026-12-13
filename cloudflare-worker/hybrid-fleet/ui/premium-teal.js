@@ -11,10 +11,13 @@
   try { localStorage.removeItem('fleet-cloud-theme'); } catch {}
 
   // Ensure stale service workers / caches never block updated Cloud UI assets
+  // Preserve our push-only /fleet-ui/sw.js registration.
   try {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.getRegistrations().then(regs => {
         for (const reg of regs) {
+          const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+          if (scriptUrl.endsWith('/fleet-ui/sw.js')) continue;
           if (!reg.scope || reg.scope.includes('/fleet-ui')) reg.unregister().catch(() => {});
         }
       }).catch(() => {});
@@ -57,7 +60,9 @@
     'qr-code': 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h3v3h-3z M18 14h3v3h-3z M14 18h3v3h-3z M18 18h3v3h-3z',
     'send': 'M22 2 11 13 M22 2 15 22 11 13 2 9 22 2',
     'undo': 'M3 7v6h6 M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13',
-    'shield-check': 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z M9 12l2 2 4-4'
+    'shield-check': 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z M9 12l2 2 4-4',
+    'folder-open': 'M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v2H2V6Z M2 10h20l-2 9a2 2 0 0 1-2 1H6a2 2 0 0 1-2-1l-2-9Z',
+    'bell': 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9 M13.73 21a2 2 0 0 1-3.46 0'
   };
 
   function svgIcon(name, cls) {
@@ -386,7 +391,9 @@
         ${navButtonMarkup('kilometers', 'gauge', 'Ενημέρωση χιλιομέτρων', 'Γρήγορη καταχώριση', false)}
         ${navButtonMarkup('service', 'wrench', 'Service', 'Συνεργείο και συντήρηση', false)}
         ${navButtonMarkup('invoices', 'receipt-text', 'Τιμολόγια', 'Σάρωση και έλεγχος', false, '<span class="sb-nav-badge" data-sb-invoice-badge hidden></span>')}
-        ${navButtonMarkup('cost', 'bar-chart-3', 'Οικονομικά', 'Κόστος συντήρησης', false)}
+        ${navButtonMarkup('folder', 'folder-open', 'Ψηφιακός φάκελος στόλου', 'Άδειες, ασφαλιστήρια και ΚΤΕΟ', false)}
+        ${navButtonMarkup('obligations', 'bell', 'Υποχρεώσεις στόλου', 'Λήξεις ασφαλειών & ΚΤΕΟ', false, '<span class="sb-nav-badge" data-sb-obligations-badge hidden></span>')}
+        ${navButtonMarkup('cost', 'bar-chart-3', 'Οικονομικά στόλου', 'Σύνοψη & σύγκριση εξόδων', false)}
       </nav>
       <div class="sb-sidebar-footer">
         <div id="sbPreviewChip" class="sb-preview-chip" hidden></div>
@@ -509,7 +516,9 @@
         ${menuRow('kilometers', 'gauge', 'Ενημέρωση χιλιομέτρων', 'Γρήγορη καταχώριση')}
         ${menuRow('service', 'wrench', 'Service', 'Συνεργείο και συντήρηση')}
         ${menuRow('invoices', 'receipt-text', 'Τιμολόγια', 'Σάρωση και έλεγχος')}
-        ${menuRow('cost', 'bar-chart-3', 'Οικονομικά', 'Κόστος συντήρησης')}
+        ${menuRow('folder', 'folder-open', 'Ψηφιακός φάκελος στόλου', 'Άδειες, ασφαλιστήρια και ΚΤΕΟ')}
+        ${menuRow('obligations', 'bell', 'Υποχρεώσεις στόλου', 'Λήξεις ασφαλειών, ΚΤΕΟ & ειδοποιήσεις')}
+        ${menuRow('cost', 'bar-chart-3', 'Οικονομικά στόλου', 'Σύνοψη & σύγκριση εξόδων')}
         <hr class="sb-divider">
         ${menuActionRow('settings', 'settings', 'Ρυθμίσεις', 'Συντήρηση στόλου, PIN & εργαλεία')}
         ${menuActionRow('lock', 'lock', 'Κλείδωμα εφαρμογής / Αποσύνδεση', 'Κατάσταση πρόσβασης')}
@@ -830,6 +839,20 @@
       maintTab.textContent = 'Συντήρηση';
       if (filesTab) filesTab.before(maintTab); else detailTabs.append(maintTab);
 
+      const docsTab = doc.createElement('button');
+      docsTab.type = 'button';
+      docsTab.dataset.uiBikeTab = 'documents';
+      docsTab.setAttribute('aria-pressed', 'false');
+      docsTab.textContent = 'Έγγραφα';
+      detailTabs.append(docsTab);
+
+      const finTab = doc.createElement('button');
+      finTab.type = 'button';
+      finTab.dataset.uiBikeTab = 'financials';
+      finTab.setAttribute('aria-pressed', 'false');
+      finTab.textContent = 'Οικονομικά';
+      detailTabs.append(finTab);
+
       const filesPanel = doc.querySelector('[data-ui-bike-panel="files"]');
       const maintPanel = doc.createElement('section');
       maintPanel.id = 'sbBikeMaintenance';
@@ -846,6 +869,19 @@
         </div>
         <div id="sbMaintList" class="sb-maint-grid"></div>`;
       if (filesPanel) filesPanel.before(maintPanel);
+
+      const docsPanel = doc.createElement('section');
+      docsPanel.id = 'sbBikeDocuments';
+      docsPanel.className = 'ui-bike-panel';
+      docsPanel.dataset.uiBikePanel = 'documents';
+      docsPanel.hidden = true;
+      const finPanel = doc.createElement('section');
+      finPanel.id = 'sbBikeFinancials';
+      finPanel.className = 'ui-bike-panel';
+      finPanel.dataset.uiBikePanel = 'financials';
+      finPanel.hidden = true;
+      if (filesPanel) filesPanel.after(docsPanel, finPanel);
+      else detailTabs.closest('#detailView')?.append(docsPanel, finPanel);
 
       doc.getElementById('sbEditPlansBtn')?.addEventListener('click', () => {
         openBikeMaintenanceDialog().catch(err => root.FleetFollowupAdapter?.toast?.(err?.message || 'Δεν άνοιξε η συντήρηση.'));
@@ -864,37 +900,55 @@
       const origSetBikeContext = root.FleetUI?.setBikeContext;
       if (root.FleetUI && typeof origSetBikeTab === 'function') {
         let activeTab = root.FleetUI.currentBikeTab?.() || 'summary';
+        const customTabs = new Set(['maintenance', 'documents', 'financials']);
         root.FleetUI.setBikeTab = (name, move = true) => {
-          if (name === 'maintenance') {
-            activeTab = 'maintenance';
-            doc.querySelectorAll('[data-ui-bike-panel]').forEach(p => { p.hidden = p.dataset.uiBikePanel !== 'maintenance'; });
+          if (customTabs.has(name)) {
+            activeTab = name;
+            doc.querySelectorAll('[data-ui-bike-panel]').forEach(p => { p.hidden = p.dataset.uiBikePanel !== name; });
             doc.querySelectorAll('[data-ui-bike-tab]').forEach(b => {
-              const on = b.dataset.uiBikeTab === 'maintenance';
+              const on = b.dataset.uiBikeTab === name;
               b.classList.toggle('active', on);
               b.setAttribute('aria-pressed', String(on));
             });
-            renderMaintenancePanel().catch(() => {});
+            if (name === 'maintenance') renderMaintenancePanel().catch(() => {});
+            root.dispatchEvent(new CustomEvent('fleet:bike-tab-change', {
+              detail: { tab: name, bikeId: root.FleetSlateData?.getActiveBikeId?.() || '' }
+            }));
             return;
           }
           activeTab = name;
           maintPanel.hidden = true;
-          maintTab.classList.remove('active');
-          maintTab.setAttribute('aria-pressed', 'false');
+          docsPanel.hidden = true;
+          finPanel.hidden = true;
+          [maintTab, docsTab, finTab].forEach(t => {
+            t.classList.remove('active');
+            t.setAttribute('aria-pressed', 'false');
+          });
           origSetBikeTab(name, move);
           if (name === 'history' && doc.getElementById('sbBikeHistoryMode')?.dataset.mode === 'parts') {
             loadBikePartsPanel().catch(() => {});
           }
+          root.dispatchEvent(new CustomEvent('fleet:bike-tab-change', {
+            detail: { tab: name, bikeId: root.FleetSlateData?.getActiveBikeId?.() || '' }
+          }));
         };
         if (typeof origSetBikeContext === 'function') {
           root.FleetUI.setBikeContext = id => {
             origSetBikeContext(id);
             activeTab = root.FleetUI.currentBikeTab?.() || 'summary';
-            maintPanel.hidden = activeTab !== 'maintenance';
-            maintTab.classList.toggle('active', activeTab === 'maintenance');
-            maintTab.setAttribute('aria-pressed', String(activeTab === 'maintenance'));
+            [
+              [maintTab, maintPanel, 'maintenance'],
+              [docsTab, docsPanel, 'documents'],
+              [finTab, finPanel, 'financials']
+            ].forEach(([tabEl, panelEl, key]) => {
+              panelEl.hidden = activeTab !== key;
+              tabEl.classList.toggle('active', activeTab === key);
+              tabEl.setAttribute('aria-pressed', String(activeTab === key));
+            });
             if (activeTab === 'history' && doc.getElementById('sbBikeHistoryMode')?.dataset.mode === 'parts') {
               loadBikePartsPanel().catch(() => {});
             }
+            root.dispatchEvent(new CustomEvent('fleet:bike-context', { detail: { bikeId: id, tab: activeTab } }));
           };
         }
         detailTabs.addEventListener('click', e => {
@@ -1156,8 +1210,15 @@
         invoicesDialog.showModal();
         return;
       }
-      if (route === 'cost') {
-        root.FleetOperations?.open?.('cost');
+      if (['folder', 'obligations', 'cost', 'comparison'].includes(route)) {
+        const ev = new CustomEvent('fleet:section', { detail: route, cancelable: true });
+        if (!root.dispatchEvent(ev)) {
+          setActiveRoute(route === 'comparison' ? 'cost' : route);
+          return;
+        }
+        if (route === 'cost') {
+          root.FleetOperations?.open?.('cost');
+        }
         return;
       }
       if (route === 'service') {
@@ -2793,8 +2854,18 @@
       syncShellStatus();
     }
 
+    root.FleetSlateNav = {
+      openSection,
+      setActiveRoute,
+      highlightServiceCard: (sid, label) => highlightServiceCard(sid, label)
+    };
+
     // Observe view visibility to keep active tab synchronized cleanly
     const syncActiveFromViews = () => {
+      if (!doc.getElementById('sbFolderHubView')?.classList.contains('is-hidden')) return setActiveRoute('folder');
+      if (!doc.getElementById('sbObligationsView')?.classList.contains('is-hidden')) return setActiveRoute('obligations');
+      if (!doc.getElementById('sbFinancialsView')?.classList.contains('is-hidden')) return setActiveRoute('cost');
+      if (!doc.getElementById('sbComparisonView')?.classList.contains('is-hidden')) return setActiveRoute('cost');
       if (!serviceHub.classList.contains('is-hidden')) return setActiveRoute('service');
       if (!doc.getElementById('quickCheckView')?.classList.contains('is-hidden')) return setActiveRoute('kilometers');
       if (!doc.getElementById('serviceOrderView')?.classList.contains('is-hidden')) return setActiveRoute('service');

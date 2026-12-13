@@ -113,6 +113,32 @@
 | `DELETE` | `/api/fleet-web/v1/notifications/push-subscriptions/:id` | Απενεργοποίηση συνδρομής push διαχειριστή. |
 
 ### Απαιτούμενα Secrets/Vars για Web Push (μόνο όταν ενεργοποιηθεί `FLEET_WEB_PUSH_ENABLED=1`)
-- `FLEET_VAPID_PUBLIC_KEY` (var, 65-byte uncompressed P-256 base64url)
-- `FLEET_VAPID_PRIVATE_KEY` (Cloudflare Secret, 32-byte raw base64url ή JWK — **ποτέ** στο Git)
+- `FLEET_VAPID_PUBLIC_KEY` (var, 65-byte uncompressed P-256 base64url — προαιρετικό: αν λείπει, το Worker παράγει/αποθηκεύει δωρεάν P-256 κλειδί στον πίνακα `fleet_web_push_vapid`)
+- `FLEET_VAPID_PRIVATE_KEY` (Cloudflare Secret, 32-byte raw base64url ή JWK — **ποτέ** στο Git· προαιρετικό με auto-VAPID στον D1)
 - `FLEET_VAPID_SUBJECT` (var, π.χ. `mailto:admin@example.invalid`)
+
+---
+
+## Φάση 5 — #182 Εξαγωγή PDF, Προφίλ Οχήματος (Άδεια), Πληρότητα Φακέλου & Οικονομικά (`0025`, `fleetNextAuto`)
+
+**Migration**: `cloudflare-worker/hybrid-fleet/migrations/0025_fleet_compliance_profile_and_financials.sql` (`ensureFleetNextSchema` αυτόματη εκτέλεση)
+**Πίνακες**: `fleet_vehicle_profiles`, `fleet_vehicle_profile_history`, `fleet_web_push_vapid`
+**Αυτόματη ενεργοποίηση Cloud UI (`features.js`)**: Όταν `FLEET_CLASSIC_UI=1` και `FLEET_SERVICE_LIFECYCLE=1`, τα `digitalFolder`, `insurance`, `kteo`, `notifications`, `webPush`, `financials` και `complianceSync` ενεργοποιούνται αυτόματα εκτός αν οριστεί ρητά `'0'`.
+
+### Endpoints Ψηφιακού Φακέλου & Προφίλ Οχήματος (`/api/fleet-web/v1/folder/completeness`, `/api/fleet-web/v1/vehicles/:id/*`)
+
+| Method | Path | Περιγραφή |
+| --- | --- | --- |
+| `GET` | `/api/fleet-web/v1/folder/completeness?filter=all\|incomplete\|complete\|missing_registration\|missing_insurance\|missing_kteo\|missing_purchase\|kteo_exempt` | Συγκεντρωτική πληρότητα φακέλου στόλου (διαχωρίζει PDF ψηφιοποίησης από ισχύ κάλυψης· εξαιρεί από τον παρονομαστή ΚΤΕΟ μόνο το ρητό `not_required`). |
+| `GET` | `/api/fleet-web/v1/vehicles/:id/profile` | Τεχνικό προφίλ οχήματος (πινακίδα, VIN, κατασκευαστής/μοντέλο, κυβισμός, έτος 1ης ταξινόμησης, χρώμα, ημ/νία & τιμή αγοράς + ιστορικό). |
+| `POST` | `/api/fleet-web/v1/vehicles/:id/registration/extract` | Δωρεάν πολυ-σταδιακή εξαγωγή άδειας κυκλοφορίας (PDF text stream -> `FLEET_INVOICE_READER` fallback -> honest `image_only_pdf_needs_ocr`) + έλεγχος σύγκρουσης πινακίδας/VIN (`plate_mismatch`, `vin_mismatch`) χωρίς αυτόματη αποθήκευση. |
+| `PUT` | `/api/fleet-web/v1/vehicles/:id/profile` | Αποθήκευση/ενημέρωση προφίλ με CAS (`expectedRevision`), `operationId`, έλεγχο διπλοεγγραφής ενεργής πινακίδας/VIN και ασφαλή συγχρονισμό με `fleet_records` (χωρίς υπερεγγραφή με κενά). |
+| `PUT` | `/api/fleet-web/v1/vehicles/:id/purchase` | Χωριστή καταχώριση κόστους & ημερομηνίας αγοράς (`purchaseCostCents`, `purchaseDate`, προαιρετικό παραστατικό αγοράς) εκτός λειτουργικών εξόδων συντήρησης. |
+
+### Endpoints Οικονομικών & Σύγκρισης Στόλου (`/api/fleet-web/v1/financials/*`)
+
+| Method | Path | Περιγραφή |
+| --- | --- | --- |
+| `GET` | `/api/fleet-web/v1/financials/machine/:id?fromDate=&toDate=&category=&includePurchase=0\|1` | Έγκυρη οικονομική αναφορά μηχανής: λειτουργικά κόστη (`maintenance` από ιστορικό service + αποδεκτά τιμολόγια χωρίς διπλή χρέωση ανταλλακτικών & service, `insurance`, `kteo`), χωριστό κόστος αγοράς, μηνιαία εξέλιξη, δείκτες `€/km` (με ασφαλές `null` όταν λείπουν χλμ. περιόδου) και `audit.coverage`. |
+| `GET` | `/api/fleet-web/v1/financials/fleet?fromDate=&toDate=&category=` | Συγκεντρωτικά οικονομικά στόλου, κατανομή ανά κατηγορία & μηνιαία εξέλιξη, συν `machineSummaries`. |
+| `GET` | `/api/fleet-web/v1/financials/comparison?fromDate=&toDate=&scope=all\|maintenance\|insurance\|kteo&sort=cost_per_1000km\|total_cost\|cost_per_km&order=desc\|asc` | Διαφανής κατάταξη μηχανών (με `costPerKm`, `costPer1000Km`, καταγεγραμμένα `km`, και ρητή ένδειξη μη διαθέσιμου δείκτη όπου η απόσταση δεν αρκεί). |

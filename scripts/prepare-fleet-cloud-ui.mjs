@@ -77,9 +77,10 @@ if (!page.includes(sharedApp) || !page.includes('<div class="app-shell">')) thro
 page = page.replace('<div class="app-shell">', '<div class="app-shell is-hidden" id="cloudFleetShell">');
 page = page.replace(sharedApp, '<script src="./cloud-access.js" defer></script>\n  ' + sharedApp);
 page = premiumPage(page, version);
-for (const asset of ['premium-teal.css', 'premium-teal.js']) {
+for (const asset of ['premium-teal.css', 'premium-teal.js', 'fleet-next-182.css', 'fleet-next-182.js']) {
   copyFileSync(path.join(root, 'cloudflare-worker/hybrid-fleet/ui', asset), path.join(target, 'assets', 'v'+version, asset));
 }
+copyFileSync(path.join(root, 'cloudflare-worker/hybrid-fleet/ui/sw.js'), path.join(target, 'sw.js'));
 copyFileSync(
   path.join(root, 'cloudflare-worker/hybrid-fleet/maintenance/maintenance-engine.js'),
   path.join(target, 'assets', 'v' + version, 'maintenance-engine.js')

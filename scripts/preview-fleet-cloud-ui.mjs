@@ -69,6 +69,8 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
     FLEET_WORKSPACE_SCHEMA:'1',FLEET_WORKSPACE_AUTHORITY:'1',FLEET_WORKSPACE_DOCUMENTS:'1',
     FLEET_WORKSPACE_MAINTENANCE:'1',FLEET_INITIAL_TRANSFER_MEDIA_BYTES:'64000000',
     FLEET_SERVICE_LIFECYCLE:lifecyclePreview?'1':'0',
+    FLEET_DIGITAL_FOLDER:'1',FLEET_INSURANCE_ENABLED:'1',FLEET_KTEO_ENABLED:'1',
+    FLEET_NOTIFICATIONS_ENABLED:'1',FLEET_WEB_PUSH_ENABLED:'1',FLEET_FINANCIALS_ENABLED:'1',
     FLEET_INVOICE_PROCESSING:'1',FLEET_INVOICE_HOSTS:'invoice.fixture.invalid',
     FLEET_RECOVERY_CREDENTIAL_SHA256:createHash('sha256').update(recovery).digest('hex'),
     FLEET_PIN_PEPPER:'premium-preview-fixture-pepper-'.repeat(3)
@@ -329,6 +331,206 @@ try {
   await db.prepare(`INSERT INTO fleet_invoice_dismissed(job_id,qr_hash,machine_id,service_id,fingerprint,reason,dismissed_at,dismissed_by)
     VALUES(?,?,?,?,?,?,?,?)`)
     .bind(dismissedJobId, dismissedHash, mpyId, mpySvc1, 'fp-dismissed-180', 'Παλιό διπλότυπο', nowIso, 'Fleet').run();
+
+  // Seed synthetic #182 Digital Folder, Registration, Insurance, KTEO, Obligations & Purchase fixtures
+  const zxmId = bikeIdByName.get('ΖΧΜ 218');
+  const xntId = bikeIdByName.get('ΧΝΤ 606');
+  const ezkId = bikeIdByName.get('ΕΖΚ 941');
+  const rneId = bikeIdByName.get('ΡΝΕ 302');
+  const addDaysIso = days => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+
+  async function putSyntheticCompliancePdf(lines) {
+    const doc = await PDFDocument.create();
+    const p = doc.addPage([595, 842]);
+    let y = 780;
+    for (const ln of lines) {
+      p.drawText(ln, { x: 48, y, size: 12 });
+      y -= 20;
+    }
+    return new Uint8Array(await doc.save());
+  }
+
+  async function apiFormPost(routePath, fields, pdfBytes, filename) {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(fields)) {
+      if (v !== undefined && v !== null) fd.append(k, String(v));
+    }
+    if (pdfBytes) fd.append('file', new Blob([pdfBytes], { type: 'application/pdf' }), filename);
+    const formReq = new Request(origin + routePath, { method: 'POST', body: fd });
+    const res = await runtime.dispatchFetch(origin + routePath, {
+      method: 'POST',
+      headers: { ...auth, Origin: origin, 'Content-Type': formReq.headers.get('Content-Type') },
+      body: await formReq.arrayBuffer()
+    });
+    return checked(res);
+  }
+
+  if (zxmId && xntId && ezkId && rneId) {
+    const zxmRegPdf = await putSyntheticCompliancePdf([
+      '(A) Registration: ZXM 218',
+      '(B) First Registration: 12/05/2023',
+      '(D.1) Make: YAMAHA',
+      '(D.3) Model: CRYPTON S 115',
+      '(E) VIN: JYA98765432100218',
+      '(P.1) Capacity: 114 cc',
+      '(P.2) Power: 7.0 kW',
+      '(P.3) Fuel: PETROL',
+      '(R) Color: BLUE',
+      '(S.1) Seats: 2',
+      '(C.1) Holder: SYNTHETIC FLEET OWNER',
+      '(J) Category: L3e'
+    ]);
+    const zxmRegDoc = await (await apiFormPost('/api/fleet-web/v1/folder/documents', {
+      operationId: 'seed-182-zxm-reg-001',
+      machineId: zxmId,
+      category: 'registration',
+      title: 'Άδεια κυκλοφορίας ZXM 218',
+      documentDate: '2023-05-12'
+    }, zxmRegPdf, 'adeia-zxm218.pdf')).json();
+
+    await checked(await setup(`/api/fleet-web/v1/vehicles/${zxmId}/profile`, {
+      operationId: 'seed-182-zxm-prof-02',
+      expectedRevision: 0,
+      plateOnLicense: 'ΖΧΜ 218',
+      make: 'YAMAHA',
+      model: 'CRYPTON S 115',
+      displacementCc: 114,
+      vin: 'JYA98765432100218',
+      firstRegistrationDate: '2023-05-12',
+      fuel: 'PETROL',
+      powerKw: '7.0 kW',
+      color: 'BLUE',
+      seats: 2,
+      holderName: 'SYNTHETIC FLEET OWNER',
+      categoryCode: 'L3e',
+      registrationDocumentId: zxmRegDoc.document.id,
+      fromRegistrationReview: true,
+      extractionStatus: 'extracted_confirmed'
+    }, auth));
+
+    await checked(await runtime.dispatchFetch(origin + `/api/fleet-web/v1/vehicles/${zxmId}/purchase`, {
+      method: 'PUT',
+      headers: { ...auth, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        operationId: 'seed-182-zxm-purch-3',
+        expectedRevision: 1,
+        purchaseCostCents: 225000,
+        purchaseDate: '2023-05-12',
+        purchaseNotes: 'Συνθετικό κόστος αγοράς'
+      })
+    }));
+
+    const zxmInsPdf = await putSyntheticCompliancePdf([
+      'ERGO INSURANCE', 'Plate: ZXM 218',
+      `Start Date: ${addDaysIso(-170)}`, `End Date: ${addDaysIso(10)}`, 'Total: 72.00'
+    ]);
+    await apiFormPost('/api/fleet-web/v1/insurance', {
+      operationId: 'seed-182-zxm-ins-04',
+      machineId: zxmId,
+      insurer: 'ERGO',
+      policyNumber: 'POL-218-A',
+      plateOnPolicy: 'ΖΧΜ 218',
+      startDate: addDaysIso(-170),
+      endDate: addDaysIso(10),
+      costCents: 7200
+    }, zxmInsPdf, 'ins-zxm218.pdf');
+
+    // Future renewal for ZXM 218
+    await apiFormPost('/api/fleet-web/v1/insurance', {
+      operationId: 'seed-182-zxm-ins-05',
+      machineId: zxmId,
+      insurer: 'ERGO',
+      policyNumber: 'POL-218-B',
+      plateOnPolicy: 'ΖΧΜ 218',
+      startDate: addDaysIso(11),
+      endDate: addDaysIso(191),
+      costCents: 7400
+    }, zxmInsPdf, 'ins-zxm218-future.pdf');
+
+    // XNT 606: expired insurance + gap before future policy + overdue KTEO!
+    const xntInsPdf = await putSyntheticCompliancePdf([
+      'ALLIANZ', 'Plate: XNT 606',
+      `Start Date: ${addDaysIso(-200)}`, `End Date: ${addDaysIso(-4)}`, 'Total: 68.00'
+    ]);
+    await apiFormPost('/api/fleet-web/v1/insurance', {
+      operationId: 'seed-182-xnt-ins-06',
+      machineId: xntId,
+      insurer: 'ALLIANZ',
+      policyNumber: 'POL-606-EXP',
+      plateOnPolicy: 'ΧΝΤ 606',
+      startDate: addDaysIso(-200),
+      endDate: addDaysIso(-4),
+      costCents: 6800
+    }, xntInsPdf, 'ins-xnt606.pdf');
+
+    // ZXM 218: KTEO valid
+    await checked(await runtime.dispatchFetch(origin + '/api/fleet-web/v1/kteo/requirement', {
+      method: 'PUT',
+      headers: { ...auth, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operationId: 'seed-182-zxm-kreq-7', machineId: zxmId, requirementStatus: 'required', reason: '114cc' })
+    }));
+    const zxmKteoPdf = await putSyntheticCompliancePdf([
+      'KTEO ATTIKHS', 'Plate: ZXM 218',
+      `Inspection Date: ${addDaysIso(-180)}`, `Next Inspection: ${addDaysIso(185)}`, 'Total: 30.00'
+    ]);
+    await apiFormPost('/api/fleet-web/v1/kteo', {
+      operationId: 'seed-182-zxm-kteo-8',
+      machineId: zxmId,
+      inspectionDate: addDaysIso(-180),
+      nextDueDate: addDaysIso(185),
+      stationName: 'ΚΤΕΟ Αττικής',
+      certificateNumber: 'KT-218',
+      plateOnDocument: 'ΖΧΜ 218',
+      costCents: 3000
+    }, zxmKteoPdf, 'kteo-zxm218.pdf');
+
+    // XNT 606: KTEO overdue
+    await checked(await runtime.dispatchFetch(origin + '/api/fleet-web/v1/kteo/requirement', {
+      method: 'PUT',
+      headers: { ...auth, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operationId: 'seed-182-xnt-kreq-9', machineId: xntId, requirementStatus: 'required', reason: '125cc' })
+    }));
+    await apiFormPost('/api/fleet-web/v1/kteo', {
+      operationId: 'seed-182-xnt-kteo-10',
+      machineId: xntId,
+      inspectionDate: addDaysIso(-400),
+      nextDueDate: addDaysIso(-5),
+      stationName: 'ΚΤΕΟ Πειραιά',
+      certificateNumber: 'KT-606',
+      plateOnDocument: 'ΧΝΤ 606',
+      costCents: 3000
+    }, zxmKteoPdf, 'kteo-xnt606.pdf');
+
+    // EZK 941: KTEO not_required
+    await checked(await runtime.dispatchFetch(origin + '/api/fleet-web/v1/kteo/requirement', {
+      method: 'PUT',
+      headers: { ...auth, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operationId: 'seed-182-ezk-kreq-11', machineId: ezkId, requirementStatus: 'not_required', reason: 'Εξαίρεση < 50cc' })
+    }));
+
+    // RNE 302: active insurance expiring in 5 days (due_7d)
+    await apiFormPost('/api/fleet-web/v1/insurance', {
+      operationId: 'seed-182-rne-ins-12',
+      machineId: rneId,
+      insurer: 'INTERAMERICAN',
+      policyNumber: 'POL-302',
+      plateOnPolicy: 'ΡΝΕ 302',
+      startDate: addDaysIso(-175),
+      endDate: addDaysIso(5),
+      costCents: 7500
+    }, zxmInsPdf, 'ins-rne302.pdf');
+
+    // Add initial odometer reading for ZXM 218 so ZXM 218 has measurable period distance!
+    const zxmSnap = await (await runtime.dispatchFetch(origin + '/fleet-ui/api/sync/bike?view=history&id=' + zxmId, { headers: auth })).json();
+    await checked(await setup('/fleet-ui/api/sync/bike', {
+      bike: {
+        ...zxmSnap.bike,
+        history: [...zxmSnap.bike.history, {
+          id: randomUUID(), type: 'check', km: 6200, date: addDaysIso(-120), notes: 'Αρχική μέτρηση περιόδου'
+        }]
+      }
+    }, auth));
+  }
 
   let processing = false;
   const worker = await runtime.getWorker();

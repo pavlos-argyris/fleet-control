@@ -70,6 +70,15 @@ export function initializeComplianceReplica(db, epoch) {
       data_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS compliance_vehicle_profiles (
+      machine_id TEXT PRIMARY KEY NOT NULL,
+      registration_document_id TEXT,
+      registration_pdf_sha256 TEXT,
+      purchase_document_id TEXT,
+      revision INTEGER NOT NULL,
+      data_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS compliance_journal_log (
       cursor INTEGER PRIMARY KEY,
       operation_id TEXT NOT NULL UNIQUE,
@@ -167,6 +176,27 @@ function applyComplianceChange(db, change) {
       d.sha256, d.sizeBytes, d.sourceModule || 'folder', d.sourceRecordId || '',
       d.revision, d.archived ? 1 : 0, d.archivedAt || null, d.archivedReason || '',
       d.createdAt, d.updatedAt
+    );
+    return;
+  }
+
+  if (change.domain === 'document' && change.entityType === 'vehicle_profile') {
+    const d = change.data;
+    db.prepare(
+      `INSERT INTO compliance_vehicle_profiles(
+         machine_id, registration_document_id, registration_pdf_sha256, purchase_document_id, revision, data_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(machine_id) DO UPDATE SET
+         registration_document_id = excluded.registration_document_id,
+         registration_pdf_sha256 = excluded.registration_pdf_sha256,
+         purchase_document_id = excluded.purchase_document_id,
+         revision = excluded.revision,
+         data_json = excluded.data_json,
+         updated_at = excluded.updated_at
+       WHERE excluded.revision >= compliance_vehicle_profiles.revision`
+    ).run(
+      d.machineId, d.registrationDocumentId || null, d.registrationPdfSha256 || null,
+      d.purchaseDocumentId || null, d.revision, JSON.stringify(d), d.updatedAt
     );
     return;
   }
@@ -284,6 +314,7 @@ export function exportComplianceBackup(db, blobDir) {
   const insurancePolicies = db.prepare('SELECT * FROM compliance_insurance_policies ORDER BY id').all();
   const kteoSettings = db.prepare('SELECT * FROM compliance_kteo_settings ORDER BY machine_id').all();
   const kteoRecords = db.prepare('SELECT * FROM compliance_kteo_records ORDER BY id').all();
+  const vehicleProfiles = db.prepare('SELECT * FROM compliance_vehicle_profiles ORDER BY machine_id').all();
   const journal = db.prepare('SELECT * FROM compliance_journal_log ORDER BY cursor').all();
 
   const blobData = {};
@@ -305,6 +336,7 @@ export function exportComplianceBackup(db, blobDir) {
     insurancePolicies,
     kteoSettings,
     kteoRecords,
+    vehicleProfiles,
     journal,
     blobData
   };
@@ -357,6 +389,10 @@ export function restoreComplianceBackup(backup, targetSqlitePath, targetBlobDir)
     for (const k of body.kteoRecords || []) {
       db.prepare('INSERT OR REPLACE INTO compliance_kteo_records(id, machine_id, document_id, sha256, revision, archived, data_json, updated_at) VALUES(?,?,?,?,?,?,?,?)')
         .run(k.id, k.machine_id, k.document_id, k.sha256, k.revision, k.archived, k.data_json, k.updated_at);
+    }
+    for (const vp of body.vehicleProfiles || []) {
+      db.prepare('INSERT OR REPLACE INTO compliance_vehicle_profiles(machine_id, registration_document_id, registration_pdf_sha256, purchase_document_id, revision, data_json, updated_at) VALUES(?,?,?,?,?,?,?)')
+        .run(vp.machine_id, vp.registration_document_id, vp.registration_pdf_sha256, vp.purchase_document_id, vp.revision, vp.data_json, vp.updated_at);
     }
     for (const j of body.journal || []) {
       db.prepare('INSERT OR REPLACE INTO compliance_journal_log(cursor, operation_id, domain, entity_type, machine_id, record_id, revision, data_json, committed_at) VALUES(?,?,?,?,?,?,?,?,?)')

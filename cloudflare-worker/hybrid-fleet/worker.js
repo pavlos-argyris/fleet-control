@@ -22,11 +22,13 @@ import { routeFleetClassicPage } from './ui/classic-assets.js';
 import { routeFleetClassicRead } from './ui/classic-api.js';
 import { routeFleetClassicWrite } from './ui/classic-write.js';
 import { routeFleetWebWrite } from './ui/fleet-web-write.js';
+import { ensureFleetNextSchema } from './database/schema-fleet-next.js';
 import { routeFleetDocuments } from './documents/folder-api.js';
 import { routeFleetInsurance } from './insurance/insurance-api.js';
 import { routeFleetKteo } from './kteo/kteo-api.js';
 import { routeFleetNotifications } from './notifications/obligations-api.js';
 import { reconcileAndDispatchNotifications } from './notifications/obligations-engine.js';
+import { routeFleetFinancials } from './financials/financial-api.js';
 import { isComplianceSyncRoute, routeComplianceSync } from './sync/compliance-sync.js';
 import { acceptFleetWorkspaceAuthority, cloudOwnsWorkspace, fleetWorkspaceAuthority, WORKSPACE_OWNERSHIP } from './sync/workspace-authority.js';
 
@@ -53,6 +55,7 @@ export default {
     const mode=transferMode(env);
     if (!mode) return;
     if (notificationsEnabled(env)) {
+      await ensureFleetNextSchema(env.FLEET_DB);
       await reconcileAndDispatchNotifications(env, { triggerSource: 'cron' });
     }
     if (baselineEnabled(env)) {
@@ -109,6 +112,8 @@ export default {
       if (kteo) return kteo;
       const notifications=await routeFleetNotifications(request,env,response);
       if (notifications) return notifications;
+      const financials=await routeFleetFinancials(request,env,response);
+      if (financials) return financials;
       const method=routes.get(url.pathname);
       const baseline=url.pathname==='/api/fleet-sync/v1/baseline'||url.pathname.startsWith('/api/fleet-sync/v1/baseline/');
       const sourceDelta=url.pathname.startsWith(SOURCE_DELTA_ROUTE);

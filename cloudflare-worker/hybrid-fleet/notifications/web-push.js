@@ -28,6 +28,9 @@ function concatBytes(...arrays) {
 }
 
 async function importVapidPrivateKey(publicKeyB64u, privateKeyInput) {
+  if (privateKeyInput && typeof privateKeyInput === 'object' && !Array.isArray(privateKeyInput)) {
+    return crypto.subtle.importKey('jwk', privateKeyInput, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  }
   const trimmed = String(privateKeyInput || '').trim();
   if (trimmed.startsWith('{')) {
     const jwk = JSON.parse(trimmed);

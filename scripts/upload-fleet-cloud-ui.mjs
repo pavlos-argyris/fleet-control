@@ -7,8 +7,8 @@ import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = '87be4cbd-eccb-4a98-8e28-d33737f4e311';
-const previousLatest = '87be4cbd-eccb-4a98-8e28-d33737f4e311';
+const previous = '41e57d3b-4c94-4ae3-ab5d-073ccbb31f3a';
+const previousLatest = '41e57d3b-4c94-4ae3-ab5d-073ccbb31f3a';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -146,7 +146,7 @@ assert.ok(completion, 'Missing verified asset upload receipt');
 const main = 'worker.js';
 const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
   compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
-  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#180 Slate Blue Home, Maintenance & Invoices (#158)'},
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#182 Fleet Next: Digital Folder, Insurance, KTEO, Obligations & Financials (#158)'},
   assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
 const form = new FormData();
 form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
@@ -171,40 +171,73 @@ async function deployWorker(versionId, message) {
 }
 
 async function smokeTest() {
-  const uiUrl = 'https://fleet-control-fleet.pavlosargyris.workers.dev/fleet-ui/';
-  const sessionUrl = 'https://fleet-control-fleet.pavlosargyris.workers.dev/api/fleet-web/v1/session';
+  const origin = 'https://fleet-control-fleet.pavlosargyris.workers.dev';
+  const uiUrl = `${origin}/fleet-ui/`;
+  const sessionUrl = `${origin}/api/fleet-web/v1/session`;
+  const folderUrl = `${origin}/api/fleet-web/v1/folder/completeness`;
+  const obligationsUrl = `${origin}/api/fleet-web/v1/obligations`;
+  const financialsUrl = `${origin}/api/fleet-web/v1/financials/fleet`;
+  const swUrl = `${origin}/fleet-ui/sw.js`;
   const stylesheet = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.css'));
   const scriptAsset = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.js'));
   const engineAsset = Object.keys(manifest).find(asset => asset.endsWith('/maintenance-engine.js'));
-  assert.ok(stylesheet && scriptAsset && engineAsset, 'Missing tested #180 Fleet UI assets');
+  const nextCssAsset = Object.keys(manifest).find(asset => asset.endsWith('/fleet-next-182.css'));
+  const nextJsAsset = Object.keys(manifest).find(asset => asset.endsWith('/fleet-next-182.js'));
+  assert.ok(stylesheet && scriptAsset && engineAsset && nextCssAsset && nextJsAsset && manifest['/fleet-ui/sw.js'], 'Missing tested #182 Fleet UI assets');
   const cssUrl = new URL(`${stylesheet}?build=${tested}`, uiUrl);
   const jsUrl = new URL(`${scriptAsset}?build=${tested}`, uiUrl);
   const engUrl = new URL(`${engineAsset}?build=${tested}`, uiUrl);
+  const nextCssUrl = new URL(`${nextCssAsset}?build=${tested}`, uiUrl);
+  const nextJsUrl = new URL(`${nextJsAsset}?build=${tested}`, uiUrl);
   let last = 'no response';
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
-      const [uiRes, sessionRes, cssRes, jsRes, engRes] = await Promise.all([
-        fetch(uiUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
-        fetch(sessionUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
-        fetch(cssUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
-        fetch(jsUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
-        fetch(engUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) })
+      const noStore = { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) };
+      const [uiRes, sessionRes, folderRes, obligationsRes, financialsRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes] = await Promise.all([
+        fetch(uiUrl, noStore),
+        fetch(sessionUrl, noStore),
+        fetch(folderUrl, noStore),
+        fetch(obligationsUrl, noStore),
+        fetch(financialsUrl, noStore),
+        fetch(swUrl, noStore),
+        fetch(cssUrl, noStore),
+        fetch(jsUrl, noStore),
+        fetch(engUrl, noStore),
+        fetch(nextCssUrl, noStore),
+        fetch(nextJsUrl, noStore)
       ]);
-      const [uiHtml, sessionPayload, css, js, eng] = await Promise.all([uiRes.text(), sessionRes.json(), cssRes.text(), jsRes.text(), engRes.text()]);
+      const [uiHtml, sessionPayload, folderPayload, obligationsPayload, financialsPayload, swJs, css, js, eng, nextCss, nextJs] = await Promise.all([
+        uiRes.text(),
+        sessionRes.json(),
+        folderRes.json(),
+        obligationsRes.json(),
+        financialsRes.json(),
+        swRes.text(),
+        cssRes.text(),
+        jsRes.text(),
+        engRes.text(),
+        nextCssRes.text(),
+        nextJsRes.text()
+      ]);
       if (
         uiRes.status === 200 &&
         uiHtml.includes('data-fleet-theme="light"') &&
         uiHtml.includes('content="#E8ECF0"') &&
         uiHtml.includes(`?build=${tested}`) &&
+        swRes.status === 200 && swJs.includes('notificationclick') && !swJs.includes("addEventListener('fetch'") &&
         cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') && css.includes('.sb-invoice-vbar') && css.includes('.sb-confirmed-icon') &&
         jsRes.status === 200 && js.includes('sbHomeNumericSearch') && js.includes('sbWorkshopSendDialog') && js.includes('sbBikeHistoryMode') && js.includes('sbServiceTabs') &&
         engRes.status === 200 && eng.includes('FleetMaintenanceEngine') &&
-        sessionRes.status === 401 &&
-        sessionPayload.error === 'session_required'
+        nextCssRes.status === 200 && nextCss.includes('.sb-fin-hero') &&
+        nextJsRes.status === 200 && nextJs.includes('sbFolderHubView') &&
+        sessionRes.status === 401 && sessionPayload.error === 'session_required' &&
+        folderRes.status === 401 && folderPayload.error === 'session_required' &&
+        obligationsRes.status === 401 && obligationsPayload.error === 'session_required' &&
+        financialsRes.status === 401 && financialsPayload.error === 'session_required'
       ) {
         return;
       }
-      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} session ${sessionRes.status} ${sessionPayload.error}`;
+      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} auth ${sessionRes.status}/${folderRes.status}/${obligationsRes.status}/${financialsRes.status}`;
     } catch (error) {
       last = String(error);
     }
@@ -216,7 +249,7 @@ async function smokeTest() {
 await verifyRemoteVersion(uploaded.id);
 let activation;
 try {
-  activation = await deployWorker(uploaded.id, 'Activate #183 Unified Service Items, Supplier Fix & Parts History (#158)');
+  activation = await deployWorker(uploaded.id, 'Activate #182 Fleet Next: Digital Folder, Insurance, KTEO, Obligations & Financials (#158)');
   const after = await workerInfo('deployments');
   assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
   await smokeTest();

@@ -175,17 +175,21 @@ async function inflateStreamBytes(rawBytes) {
  */
 export async function extractPdfTextFree(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < 8 || bytes.byteLength > MAX_EXTRACT_PDF_BYTES) {
-    return { ok: false, text: '', reason: 'pdf_text_unavailable_or_scanned' };
+    return { ok: false, text: '', reason: 'pdf_text_unavailable_or_scanned', pageCount: 0, isImageOnly: false };
   }
   const raw = latin1.decode(bytes);
   if (!raw.startsWith('%PDF-')) {
-    return { ok: false, text: '', reason: 'invalid_pdf_signature' };
+    return { ok: false, text: '', reason: 'invalid_pdf_signature', pageCount: 0, isImageOnly: false };
   }
 
   const chunks = [];
   let cursor = 0;
   let totalChars = 0;
   let streamCount = 0;
+  let hasImageXObject = /\/Subtype\s*\/Image\b/.test(raw);
+  let detectedPages = (raw.match(/\/Type\s*\/Page\b(?!s)/g) || []).length;
+  const rawCountMatch = /\/Type\s*\/Pages[\s\S]{0,200}?\/Count\s+(\d+)/.exec(raw) || /\/Count\s+(\d+)/.exec(raw);
+  let countHint = rawCountMatch ? Number(rawCountMatch[1]) : 0;
 
   while (cursor < raw.length && streamCount < 200 && totalChars < MAX_EXTRACTED_CHARS) {
     const streamMatchIdx = raw.indexOf('stream', cursor);
@@ -208,6 +212,7 @@ export async function extractPdfTextFree(bytes) {
     if (raw[bodyEnd - 1] === '\r') bodyEnd--;
 
     const isImage = /\/Subtype\s*\/Image\b/.test(dictSlice);
+    if (isImage) hasImageXObject = true;
     if (!isImage && bodyEnd > dataStart) {
       let streamText = '';
       if (/\/FlateDecode\b/.test(dictSlice)) {
@@ -218,20 +223,131 @@ export async function extractPdfTextFree(bytes) {
       } else {
         streamText = raw.slice(dataStart, bodyEnd);
       }
-      if (streamText && (streamText.includes('BT') || streamText.includes('Tj') || streamText.includes('TJ'))) {
-        const extracted = extractTextFromContentStream(streamText);
-        if (extracted) {
-          chunks.push(extracted);
-          totalChars += extracted.length;
+      if (streamText) {
+        if (/\/Subtype\s*\/Image\b/.test(streamText)) hasImageXObject = true;
+        const pMatches = streamText.match(/\/Type\s*\/Page\b(?!s)/g);
+        if (pMatches) detectedPages += pMatches.length;
+        const cMatch = /\/Type\s*\/Pages[\s\S]{0,200}?\/Count\s+(\d+)/.exec(streamText);
+        if (cMatch) countHint = Math.max(countHint, Number(cMatch[1]));
+        if (streamText.includes('BT') || streamText.includes('Tj') || streamText.includes('TJ')) {
+          const extracted = extractTextFromContentStream(streamText);
+          if (extracted) {
+            chunks.push(extracted);
+            totalChars += extracted.length;
+          }
         }
       }
     }
     cursor = endIdx + 9;
   }
 
+  const pageCount = Math.max(countHint, detectedPages, 1);
   const combined = chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_EXTRACTED_CHARS);
   if (!combined || combined.length < 3 || combined.includes('\ufffd')) {
-    return { ok: false, text: '', reason: 'pdf_text_unavailable_or_scanned' };
+    return {
+      ok: false,
+      text: '',
+      reason: hasImageXObject ? 'image_only_pdf_needs_ocr' : 'pdf_text_unavailable_or_scanned',
+      pageCount,
+      isImageOnly: hasImageXObject
+    };
   }
-  return { ok: true, text: combined, reason: '' };
+  return { ok: true, text: combined, reason: '', pageCount, isImageOnly: false };
+}
+
+export function inspectPdfStructure(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 8) {
+    return { pageCount: 0, hasImageXObject: false, imageCount: 0 };
+  }
+  const raw = latin1.decode(bytes);
+  const countMatch = /\/Type\s*\/Pages[\s\S]{0,200}?\/Count\s+(\d+)/.exec(raw) || /\/Count\s+(\d+)/.exec(raw);
+  const pageMatches = raw.match(/\/Type\s*\/Page\b(?!s)/g);
+  const imageMatches = raw.match(/\/Subtype\s*\/Image\b/g);
+  const parsedCount = countMatch ? Number(countMatch[1]) : 0;
+  return {
+    pageCount: Math.max(parsedCount, pageMatches ? pageMatches.length : 0, 1),
+    hasImageXObject: Boolean(imageMatches && imageMatches.length > 0),
+    imageCount: imageMatches ? imageMatches.length : 0
+  };
+}
+
+/**
+ * Multi-stage zero-cost document text extraction:
+ * 1) Built-in Worker PDF content stream decoder (text-layer PDFs, multi-page)
+ * 2) Existing private FLEET_INVOICE_READER PDF.js service binding when sha256 is stored in R2
+ * 3) Scanned/image-only detection with honest `image_only_pdf_needs_ocr` status (or caller-supplied ocrText)
+ */
+export async function extractDocumentText(env, bytes, { sha256 = '', ocrText = '' } = {}) {
+  const suppliedOcr = typeof ocrText === 'string'
+    ? ocrText.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, MAX_EXTRACTED_CHARS)
+    : '';
+  const local = await extractPdfTextFree(bytes);
+  const pageCount = local.pageCount || inspectPdfStructure(bytes).pageCount;
+  if (suppliedOcr.length >= 8) {
+    return {
+      ok: true,
+      text: suppliedOcr,
+      source: 'ocr_text',
+      isImageOnly: false,
+      pageCount,
+      reason: ''
+    };
+  }
+
+  if (local.ok && local.text.replace(/\s+/g, '').length >= 20) {
+    return {
+      ok: true,
+      text: local.text,
+      source: 'pdf_text',
+      isImageOnly: false,
+      pageCount,
+      reason: ''
+    };
+  }
+
+  if (env?.FLEET_INVOICE_READER && /^[a-f0-9]{64}$/i.test(sha256 || '')) {
+    try {
+      const readerRes = await env.FLEET_INVOICE_READER.fetch('https://fleet-invoice-reader.invalid/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ qrUrl: '', sourceSha256: sha256.toLowerCase() })
+      });
+      if (readerRes.ok) {
+        const readerJson = await readerRes.json().catch(() => null);
+        const readerText = typeof readerJson?.rawText === 'string' ? readerJson.rawText.trim() : '';
+        if (readerText.replace(/\s+/g, '').length >= 12) {
+          return {
+            ok: true,
+            text: readerText.slice(0, MAX_EXTRACTED_CHARS),
+            source: 'pdfjs_reader',
+            isImageOnly: false,
+            pageCount,
+            reason: ''
+          };
+        }
+      }
+    } catch {
+      // Fail closed and fall through to local / scanned result
+    }
+  }
+
+  if (local.ok && local.text.trim().length > 0) {
+    return {
+      ok: true,
+      text: local.text,
+      source: 'pdf_text',
+      isImageOnly: false,
+      pageCount,
+      reason: ''
+    };
+  }
+
+  return {
+    ok: false,
+    text: '',
+    source: local.isImageOnly ? 'image_only' : 'unreadable',
+    isImageOnly: Boolean(local.isImageOnly),
+    pageCount,
+    reason: local.reason || 'pdf_text_unavailable_or_scanned'
+  };
 }

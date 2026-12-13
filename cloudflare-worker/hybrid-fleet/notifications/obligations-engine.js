@@ -1,7 +1,9 @@
+import { ensureFleetNextSchema } from '../database/schema-fleet-next.js';
 import { exportInsuranceObligations } from '../insurance/insurance-status.js';
 import { exportKteoObligations } from '../kteo/kteo-status.js';
 import { insuranceEnabled, kteoEnabled, webPushEnabled } from '../shared/features.js';
 import { athensNowParts, calendarDaysDiff, classifyBeforeThreshold, isPolicyOverdueNow } from './athens-time.js';
+import { resolveVapidConfig } from './vapid-config.js';
 import { sendWebPushToSubscription } from './web-push.js';
 
 const BUCKET_ORDER = new Map([
@@ -400,6 +402,7 @@ export async function reconcileAndDispatchNotifications(env, {
   fetchImpl = fetch
 } = {}) {
   const db = env.FLEET_DB;
+  await ensureFleetNextSchema(db);
   const athensNow = athensNowParts(now);
   const nowIso = now.toISOString();
 
@@ -471,7 +474,9 @@ export async function reconcileAndDispatchNotifications(env, {
   let failedCount = 0;
 
   if (pendingRes.results.length > 0) {
-    const pushConfigured = webPushEnabled(env);
+    const pushFlag = webPushEnabled(env);
+    const vapid = pushFlag ? await resolveVapidConfig(env) : null;
+    const pushConfigured = Boolean(pushFlag && vapid);
     const subsRes = pushConfigured
       ? await db.prepare(
           `SELECT id, endpoint, p256dh, auth_secret AS authSecret
@@ -479,6 +484,11 @@ export async function reconcileAndDispatchNotifications(env, {
         ).all()
       : { results: [] };
     const subscriptions = subsRes.results;
+    const pushEnv = vapid ? {
+      FLEET_VAPID_PUBLIC_KEY: vapid.publicKey,
+      FLEET_VAPID_PRIVATE_KEY: vapid.privateKey,
+      FLEET_VAPID_SUBJECT: vapid.subject
+    } : env;
 
     const statusStmts = [];
     if (!pushConfigured || subscriptions.length === 0) {
@@ -497,7 +507,7 @@ export async function reconcileAndDispatchNotifications(env, {
         let deliveredAny = false;
         let lastError = '';
         for (const sub of subscriptions) {
-          const outcome = await sendWebPushToSubscription(env, sub, {
+          const outcome = await sendWebPushToSubscription(pushEnv, sub, {
             id: ev.id,
             domain: ev.domain,
             machineId: ev.machineId,

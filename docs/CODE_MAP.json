@@ -943,7 +943,8 @@
         "scripts/test-fleet-digital-folder.mjs",
         "scripts/test-fleet-insurance.mjs",
         "scripts/test-fleet-kteo.mjs",
-        "scripts/test-fleet-notifications.mjs"
+        "scripts/test-fleet-notifications.mjs",
+        "scripts/test-fleet-182-compliance-profile.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -994,7 +995,8 @@
         "scripts/test-fleet-digital-folder.mjs",
         "scripts/test-fleet-insurance.mjs",
         "scripts/test-fleet-kteo.mjs",
-        "scripts/test-fleet-notifications.mjs"
+        "scripts/test-fleet-notifications.mjs",
+        "scripts/test-fleet-182-compliance-profile.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -1012,13 +1014,15 @@
         "scripts/prepare-fleet-cloud-ui.mjs",
         "scripts/preview-fleet-cloud-ui.mjs",
         "scripts/fixtures/fleet-premium-preview.*",
-        "scripts/test-fleet-premium-ui.mjs"
+        "scripts/test-fleet-premium-ui.mjs",
+        "scripts/test-fleet-182-ui.mjs"
       ],
       "tests": [
         "scripts/test-hybrid-fleet-classic.mjs",
         "scripts/test-service-followup.mjs",
         "scripts/test-ui-system-browser.mjs",
-        "scripts/test-fleet-premium-ui.mjs"
+        "scripts/test-fleet-premium-ui.mjs",
+        "scripts/test-fleet-182-ui.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -1086,6 +1090,26 @@
       ],
       "docs": [
         "cloudflare-worker/hybrid-fleet/notifications/AGENTS.md"
+      ]
+    },
+    {
+      "id": "fleet-financials",
+      "title": "Οικονομικά και σύγκριση στόλου Fleet",
+      "fleetScoped": true,
+      "paths": [
+        "cloudflare-worker/hybrid-fleet/financials/"
+      ],
+      "tests": [
+        "scripts/test-fleet-182-financials.mjs",
+        "scripts/test-fleet-182-ui.mjs"
+      ],
+      "related": [
+        "hybrid-fleet",
+        "fleet-insurance",
+        "fleet-kteo"
+      ],
+      "docs": [
+        "cloudflare-worker/hybrid-fleet/financials/AGENTS.md"
       ]
     }
   ]

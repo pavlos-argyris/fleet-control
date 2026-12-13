@@ -119,6 +119,8 @@ node scripts/test-fleet-digital-folder.mjs
 node scripts/test-fleet-insurance.mjs
 node scripts/test-fleet-kteo.mjs
 node scripts/test-fleet-notifications.mjs
+node scripts/test-fleet-182-compliance-profile.mjs
+node scripts/test-fleet-182-financials.mjs
 node scripts/test-fleet-cloud-invoice-id-parity.mjs
 node scripts/test-hybrid-fleet-impact-reader.mjs
 node scripts/test-hybrid-fleet-impact-layout.mjs
@@ -128,6 +130,7 @@ node scripts/test-hybrid-fleet-baseline.mjs
 if [[ ${FLEET_CLASSIC_BROWSER:-0} == 1 ]]; then
   node scripts/test-hybrid-fleet-classic.mjs
   FLEET_PREVIEW_LIFECYCLE=1 node scripts/test-fleet-premium-ui.mjs
+  FLEET_PREVIEW_LIFECYCLE=1 node scripts/test-fleet-182-ui.mjs
 else
   node scripts/test-hybrid-fleet-classic.mjs --worker-only
 fi

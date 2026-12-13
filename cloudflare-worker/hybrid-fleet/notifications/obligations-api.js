@@ -1,3 +1,4 @@
+import { ensureFleetNextSchema } from '../database/schema-fleet-next.js';
 import { fleetWebWriteGrant } from '../auth/pin.js';
 import { requireFleetWorkspaceWrite, verifiedFleetWebRead } from '../auth/web-access.js';
 import { normalizeBoundedText } from '../documents/folder-validation.js';
@@ -5,6 +6,7 @@ import { notificationsEnabled, webPushEnabled } from '../shared/features.js';
 import { fleetError, readBody, validFleetRecordId } from '../shared/protocol.js';
 import { workspaceAuthoritySql } from '../sync/workspace-authority.js';
 import { buildFleetObligations, reconcileAndDispatchNotifications } from './obligations-engine.js';
+import { resolveVapidConfig } from './vapid-config.js';
 import { base64UrlDecode } from './web-push.js';
 
 const obligationsPrefix = '/api/fleet-web/v1/obligations';
@@ -53,6 +55,7 @@ export async function routeFleetNotifications(request, env, respond) {
   if (!notificationsEnabled(env)) return respond({ error: 'unavailable' }, 404);
 
   const db = env.FLEET_DB;
+  await ensureFleetNextSchema(db);
   if (isObligations) {
     if (request.method !== 'GET') throw fleetError(405, 'method_not_allowed');
     await verifiedFleetWebRead(request, env);
@@ -99,14 +102,17 @@ export async function routeFleetNotifications(request, env, respond) {
       });
     }
     if (parts.length === 1 && parts[0] === 'push-config') {
+      const enabled = webPushEnabled(env);
+      const vapid = enabled ? await resolveVapidConfig(env) : null;
       const { results } = await db.prepare(
         `SELECT id, endpoint, user_agent AS userAgent, active, last_success_at AS lastSuccessAt, last_error AS lastError, created_at AS createdAt
          FROM fleet_admin_push_subscriptions WHERE owner_scope='fleet-owner' ORDER BY created_at DESC LIMIT 20`
       ).all();
       return respond({
         adminOnly: true,
-        webPushEnabled: webPushEnabled(env),
-        vapidPublicKey: webPushEnabled(env) ? env.FLEET_VAPID_PUBLIC_KEY.trim() : null,
+        webPushEnabled: Boolean(enabled && vapid),
+        vapidPublicKey: vapid ? vapid.publicKey : null,
+        vapidSource: vapid ? vapid.source : null,
         subscriptions: results.map(s => ({ ...s, active: Boolean(s.active) }))
       });
     }

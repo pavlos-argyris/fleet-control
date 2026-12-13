@@ -1,3 +1,4 @@
+import { ensureFleetNextSchema } from '../database/schema-fleet-next.js';
 import { insuranceEnabled, insuranceWritesEnabled, notificationsEnabled } from '../shared/features.js';
 import { fleetError, readBody } from '../shared/protocol.js';
 import { requireFleetWorkspaceWrite, verifiedFleetWebRead } from '../auth/web-access.js';
@@ -30,6 +31,7 @@ export async function routeFleetInsurance(request, env, respond) {
   if (!insuranceEnabled(env)) return respond({ error: 'unavailable' }, 404);
 
   const db = env.FLEET_DB;
+  await ensureFleetNextSchema(db);
   const tail = url.pathname === prefix ? '' : url.pathname.slice(prefix.length + 1);
   const parts = tail ? tail.split('/').map(decodeSegment) : [];
 
@@ -62,7 +64,10 @@ export async function routeFleetInsurance(request, env, respond) {
       if (contentType.includes('multipart/form-data')) {
         const { bytes, fields } = await parseMultipartPdfUpload(request);
         const machine = await requireActiveMachine(db, fields.machineId || '');
-        return respond(await extractInsuranceFromPdfBytes(bytes, machine.data));
+        return respond(await extractInsuranceFromPdfBytes(bytes, machine.data, {
+          env,
+          ocrText: fields.ocrText || ''
+        }));
       }
       const body = await readBody(request);
       const machine = await requireActiveMachine(db, body?.machineId || '');
@@ -76,7 +81,11 @@ export async function routeFleetInsurance(request, env, respond) {
         throw fleetError(503, 'document_not_verified');
       }
       const bytes = new Uint8Array(await r2Obj.arrayBuffer());
-      return respond(await extractInsuranceFromPdfBytes(bytes, machine.data));
+      return respond(await extractInsuranceFromPdfBytes(bytes, machine.data, {
+        env,
+        sha256: doc.sha256,
+        ocrText: body?.ocrText || ''
+      }));
     }
 
     if (request.method === 'POST' && parts.length === 0) {

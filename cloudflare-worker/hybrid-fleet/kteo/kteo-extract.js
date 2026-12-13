@@ -1,5 +1,5 @@
 import { invoicePlate } from '../../src/invoice-extraction.js';
-import { extractPdfTextFree } from '../documents/pdf-text-extract.js';
+import { extractDocumentText } from '../documents/pdf-text-extract.js';
 import { isValidIsoDate } from '../documents/folder-validation.js';
 
 function toIsoDate(raw) {
@@ -41,15 +41,25 @@ function extractDateNear(text, labelsPattern) {
   return match ? toIsoDate(match[1]) : null;
 }
 
-export async function extractKteoFromPdfBytes(bytes, machineData = {}) {
-  const extracted = await extractPdfTextFree(bytes);
+export async function extractKteoFromPdfBytes(bytes, machineData = {}, options = {}) {
+  const extracted = await extractDocumentText(options.env || null, bytes, {
+    sha256: options.sha256 || '',
+    ocrText: options.ocrText || ''
+  });
   if (!extracted.ok) {
     return {
       ok: false,
-      extractionStatus: 'needs_review',
+      extractionStatus: extracted.isImageOnly ? 'needs_ocr' : 'needs_review',
+      isImageOnly: Boolean(extracted.isImageOnly),
+      pageCount: extracted.pageCount || 1,
       reason: extracted.reason,
       fields: {},
-      warnings: [{ code: 'manual_review_required', message: 'Δεν βρέθηκε αναγνώσιμο κείμενο PDF (πιθανώς σαρωμένο αρχείο).' }],
+      warnings: [{
+        code: extracted.isImageOnly ? 'image_only_pdf_needs_ocr' : 'manual_review_required',
+        message: extracted.isImageOnly
+          ? 'Το σαρωμένο PDF δεν περιέχει επιλέξιμο κείμενο (image-only). Αποθήκευσε το πρωτότυπο PDF και συμπλήρωσε χειροκίνητα.'
+          : 'Δεν βρέθηκε αναγνώσιμο κείμενο PDF (πιθανώς σαρωμένο αρχείο).'
+      }],
       extractedTextPreview: ''
     };
   }

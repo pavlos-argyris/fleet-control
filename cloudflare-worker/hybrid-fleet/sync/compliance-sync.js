@@ -1,3 +1,4 @@
+import { ensureFleetNextSchema } from '../database/schema-fleet-next.js';
 import { complianceSyncEnabled } from '../shared/features.js';
 import { fleetError, MAX_BYTES, readBody } from '../shared/protocol.js';
 import { readVerifiedFolderPdf } from '../documents/folder-storage.js';
@@ -26,6 +27,7 @@ export async function routeComplianceSync(request, env, credential, epoch, respo
   if (request.method !== method) throw fleetError(405, 'method_not_allowed');
 
   const db = env.FLEET_DB;
+  await ensureFleetNextSchema(db);
   if (url.pathname === PREFIX + 'state') {
     const [headRow, ackRow, countRow] = await db.batch([
       db.prepare('SELECT COALESCE(MAX(cursor), 0) AS headCursor FROM fleet_compliance_journal'),
