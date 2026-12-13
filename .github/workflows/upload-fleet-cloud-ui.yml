@@ -56,3 +56,4 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/upload-fleet-cloud-ui.mjs
+# Release request: PR #177 Slate Blue Minimal refinement (75aa5124).
