@@ -601,7 +601,7 @@
               const nxt = Number(card.dataset.sbNextKm || 0).toLocaleString('el-GR') + ' χλμ.';
               const rem = Number(card.dataset.sbRemaining || 0);
               const remText = rem < 0 ? 'Πέρασε ' + Math.abs(rem).toLocaleString('el-GR') + ' χλμ.' : rem.toLocaleString('el-GR') + ' χλμ.';
-              const stateBadge = card.querySelector('.sb-tile-state')?.textContent || '';
+              const stateBadge = card.querySelector('.sb-tile-state')?.textContent || (st === 'overdue' ? 'Εκπρόθεσμο' : (st === 'soon' || st === 'urgent' ? 'Πλησιάζει' : 'Κανονικό'));
               rows.push(`<tr data-bike-row="${esc(card.dataset.bikeId)}" tabindex="0">
                 <td class="sb-table-plate">${esc(plate)}</td>
                 <td>${esc(cur)}</td>
@@ -1096,12 +1096,19 @@
         if (key && key !== 'ok' || (maj?.hasMajorService && Number(maj.remainingKm) <= 500)) need++;
       });
       const workshop = getWorkshopBikes().length;
+      const done = bikes.length;
       const needEl = doc.getElementById('sbHubNeedCount');
       const wsEl = doc.getElementById('sbHubWorkshopCount');
       const doneEl = doc.getElementById('sbHubDoneCount');
+      const needDesc = serviceHub.querySelector('[data-sb-hub="attention"] small');
+      const wsDesc = serviceHub.querySelector('[data-sb-hub="workshop"] small');
+      const doneDesc = serviceHub.querySelector('[data-sb-hub="completed"] small');
       if (needEl) needEl.textContent = String(need);
       if (wsEl) wsEl.textContent = String(workshop);
-      if (doneEl) doneEl.textContent = String(bikes.length);
+      if (doneEl) doneEl.textContent = String(done);
+      if (needDesc) needDesc.textContent = need === 0 ? 'Δεν υπάρχουν εκκρεμή service αυτή τη στιγμή' : 'Πλησιάζουν ή έχουν ξεπεράσει τα χιλιόμετρα συντήρησης';
+      if (wsDesc) wsDesc.textContent = workshop === 0 ? 'Κανένα μηχανάκι στο συνεργείο' : 'Μηχανάκια που έχουν σταλεί για επισκευή';
+      if (doneDesc) doneDesc.textContent = done === 0 ? 'Χωρίς καταχωρημένα service ακόμη' : 'Συγκεντρωτικό ιστορικό εργασιών';
     }
 
     function openWorkshopDialog() {

@@ -81,6 +81,9 @@ try {
   const zxmCard = page.getByRole('button', { name: 'Άνοιγμα καρτέλας ΖΧΜ 218' });
   await zxmCard.locator('svg.sb-perimeter rect.sb-perim-fill').waitFor({ state: 'attached' });
   assert.equal(await zxmCard.getAttribute('data-sb-pct'), '48');
+  assert.equal(await zxmCard.locator('.sb-tile-state').count(), 0, 'Healthy tile must omit redundant badge');
+  const beforePseudo = await zxmCard.evaluate(el => getComputedStyle(el, '::before').content);
+  assert(beforePseudo === 'none' || beforePseudo === '', `Leaked ::before pseudo-element on tile: ${beforePseudo}`);
   const firstPlates = await page.locator('#bikeList .bike-card h3').allTextContents();
   const sortedPlates = firstPlates.slice().sort((a, b) => a.localeCompare(b, 'el', { numeric: true }));
   assert.deepEqual(firstPlates, sortedPlates, 'Tiles must default to alphabetical sorting');
@@ -127,6 +130,10 @@ try {
   await visible('#detailHistory .history-entry');
   assert.equal(await page.locator('.pt-history-tasks').count(), 0, 'History tasks must not be collapsed behind details');
   await page.locator('#detailHistory .service-task-list li').first().waitFor({ state: 'visible' });
+  for (const actBtn of await page.locator('#detailHistory [data-edit-history], #detailHistory .document-button, #detailHistory .document-download-button').all()) {
+    const b = await actBtn.boundingBox();
+    assert(b && b.height >= 44 && b.width >= 44, `History action touch target < 44px: ${JSON.stringify(b)}`);
+  }
   await screenshot('07-desktop-detail-history');
   await audit('history');
 
@@ -196,7 +203,11 @@ try {
         const bounds = await tab.boundingBox();
         assert(bounds.height >= 44 && bounds.width >= 44, `bottom nav touch target at ${width}`);
       }
-      if (width === 390) await screenshot('02-mobile-tiles-nav');
+      if (width === 390) {
+        const firstTileBox = await card.boundingBox();
+        assert(firstTileBox && firstTileBox.y < 320, `First mobile tile should start near top without excessive scroll (y=${firstTileBox?.y})`);
+        await screenshot('02-mobile-tiles-nav');
+      }
     } else {
       assert(await page.locator('#sbBottomNav').isHidden(), `bottom nav hidden on ${width}`);
     }
@@ -212,6 +223,7 @@ try {
 
   await page.locator('#sbBottomNav [data-sb-route="kilometers"]').press('Enter');
   await visible('#quickCheckView');
+  assert.equal(await page.locator('#quickCurrentKm').getAttribute('inputmode'), 'numeric');
   await page.locator('#quickBikePicker').press('Enter');
   await visible('#bikePickerDialog[open]');
   const pickerBox = await page.locator('#bikePickerDialog').boundingBox();
@@ -220,17 +232,24 @@ try {
   await lastPickerOpt.scrollIntoViewIfNeeded();
   assert(await lastPickerOpt.isVisible(), 'Last bike option in mobile picker must scroll cleanly into view');
   await screenshot('04-mobile-bike-picker');
+  // Simulate virtual keyboard shrinking viewport height
+  await page.setViewportSize({ width: 390, height: 480 });
+  await delay(60);
+  await lastPickerOpt.scrollIntoViewIfNeeded();
+  assert(await lastPickerOpt.isVisible(), 'Last bike must remain reachable with virtual keyboard height');
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('#bikePickerList .picker-bike-option').first().click();
   await visible('#quickCurrentKm');
   await page.locator('#quickCheckBackButton').press('Enter');
 
-  // Test Service Hub 3 cards directly when opening #sbServiceHub cleanly
+  // Test Service Hub 3 cards & clear zero-state hint when empty
   await page.evaluate(() => {
     document.querySelectorAll('#app > .view').forEach(v => v.classList.add('is-hidden'));
     document.getElementById('sbServiceHub').classList.remove('is-hidden');
   });
   await visible('#sbServiceHub');
   assert.equal(await page.locator('#sbServiceHub .sb-hub-card').count(), 3);
+  assert.match(await page.locator('#sbServiceHub [data-sb-hub="workshop"] small').textContent(), /Κανένα μηχανάκι στο συνεργείο/);
   await screenshot('09-mobile-service-hub');
   await page.locator('#sbBottomNav [data-sb-route="fleet"]').click();
   await card.waitFor();
