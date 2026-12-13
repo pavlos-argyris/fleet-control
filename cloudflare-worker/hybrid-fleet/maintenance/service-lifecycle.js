@@ -1,11 +1,13 @@
 import '../../public/service-model.js';
+import '../../public/fleet-operations-model.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { applyFleetWorkspacePlan, fleetWorkspaceEvent } from '../database/workspace-write.js';
 import { visibleReconciledInvoice } from '../invoices/invoice-identity.js';
 import { fleetHistoryMetrics } from '../mileage/history-metrics.js';
 import { fleetError, validFleetRecordId } from '../shared/protocol.js';
-import { confirmedServiceWork, distinctServiceInvoices, serviceInvoiceFacts, withConfirmedMaintenance } from './service-work.js';
+import { classifyTransferredNotes, confirmedServiceWork, distinctServiceInvoices, serviceInvoiceFacts, withConfirmedMaintenance } from './service-work.js';
 
+const operations = globalThis.FleetOperationsModel;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const same = (a,b) => stableReviewJson(a) === stableReviewJson(b);
 const invalid = () => fleetError(400,'invalid_service_lifecycle');
@@ -17,13 +19,19 @@ const oneLine = line => text(line,200) && !/[\r\n]/.test(line) && Boolean(line.t
 const lines = value => Array.isArray(value) && value.length <= 80 && value.every(oneLine);
 const fieldChecks = {date, km, requestedWork:lines, tasks:lines, notes:value=>text(value,6000),
   workshop:value=>text(value,128), oilChanged:value=>typeof value==='boolean', majorService:value=>typeof value==='boolean',
-  cost:value=>typeof value==='string' && /^(?:\d{1,7}(?:[.,]\d{1,2})?)?$/.test(value)};
+  cost:value=>typeof value==='string' && /^(?:\d{1,7}(?:[.,]\d{1,2})?)?$/.test(value),
+  transferNextNotes:value=>typeof value==='boolean',
+  reason:value=>text(value,500),
+  noteId:value=>text(value,100),
+  text:value=>text(value,240) && !/[\r\n]/.test(value) && Boolean(value.trim())};
 const actions = {
   plan:['date','requestedWork','notes','workshop'],
-  send:['date','km','requestedWork','notes','workshop'],
+  send:['date','km','requestedWork','notes','workshop','transferNextNotes'],
   receive:['date','km','notes'],
   complete:['tasks','notes','cost','oilChanged','majorService'],
-  edit:['date','km','requestedWork','tasks','notes','workshop','cost','oilChanged','majorService','workCorrections']
+  edit:['date','km','requestedWork','tasks','notes','workshop','cost','oilChanged','majorService','workCorrections'],
+  cancel_send:['reason'],
+  followup_note:['noteId','text']
 };
 const correctionId = /^.{1,160}:line:[0-9]{1,3}$/u;
 function validCorrections(value) {
@@ -42,6 +50,7 @@ function validate(command) {
       Object.keys(data).some(key=>!actions[action].includes(key) || !(key==='workCorrections'?validCorrections:fieldChecks[key])(data[key]))) throw invalid();
   if (['plan','send','receive'].includes(action) && !date(data.date) || action==='send' && !km(data.km) ||
       action==='edit' && !Object.keys(data).length) throw invalid();
+  if (action==='followup_note' && !data.noteId && !data.text) throw invalid();
   return command;
 }
 
@@ -82,27 +91,65 @@ export function serviceLifecycleView(entry, invoices) {
   const verifiedCompletion=saved?.source==='manual' || saved?.source==='invoice' && verifiedDocuments.some(invoice=>
     invoice.invoiceId===saved.invoiceId || invoice.relatedInvoiceIds?.includes(saved.invoiceId));
   const completion=verifiedCompletion ? saved : (invoiceRecordedAt?{source:'invoice',at:invoiceRecordedAt}:null);
-  return {lifecycle:completion ? 'completed' : meta?.phase || null,
-    workshopPhase:meta?.phase || '', sentOn:meta?.sentOn || '', receivedOn:meta?.receivedOn || '', invoiceRecordedAt,
+  const confirmedWork=confirmedServiceWork(entry,invoices);
+  const transferredNotes=Array.isArray(meta?.transferredNotes) ? meta.transferredNotes : [];
+  const noteClassification=classifyTransferredNotes(transferredNotes,confirmedWork);
+  const lifecycle=meta?.phase==='cancelled' ? 'cancelled' : (completion ? 'completed' : meta?.phase || null);
+  return {lifecycle,
+    workshopPhase:meta?.phase || '', sentOn:meta?.sentOn || '', receivedOn:meta?.receivedOn || '',
+    ...(meta?.cancelledAt?{cancelledAt:meta.cancelledAt}:{}), invoiceRecordedAt,
     ...(completion?{completion}:{}), requestedWork:meta?.requestedWork || [],
-    confirmedWork:confirmedServiceWork(entry,invoices), manualFields:meta?.manualFields || {},
+    ...(transferredNotes.length?{
+      transferredNotes,
+      confirmedSentNotes:noteClassification.confirmed,
+      unconfirmedSentNotes:noteClassification.unconfirmed,
+      noteDecisions:noteClassification.decisions
+    }:{}),
+    confirmedWork, manualFields:meta?.manualFields || {},
     invoices:documents, invoiceTotalCents, invoiceTotalsComplete};
 }
 
 function validTransition(entry, action) {
   if (!entry) return action==='plan' || action==='send';
-  if (action==='edit') return true;
+  if (action==='edit') return entry.serviceLifecycle?.phase!=='cancelled';
   const meta=entry.serviceLifecycle;
   if (!meta) return false;
   if (action==='send') return meta.phase==='planned';
   if (action==='receive') return meta.phase==='in_workshop';
+  if (action==='cancel_send') return (meta.phase==='in_workshop' || meta.phase==='planned') && !meta.completion;
+  if (action==='followup_note') return Boolean(meta.completion) || meta.phase==='completed';
   return action==='complete' && meta.phase==='received' && !meta.completion;
 }
 
-function updateServiceLifecycle(entry, command, invoices, at) {
+function mergeRequestedLines(existing, additions) {
+  const seen = new Set();
+  const out = [];
+  for (const item of [...(existing || []), ...(additions || [])]) {
+    const clean = String(item || '').trim();
+    if (!clean) continue;
+    const key = clean.normalize('NFC').replace(/\s+/gu, ' ').toLocaleLowerCase('el');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out.slice(0, 80);
+}
+
+function updateServiceLifecycle(entry, command, invoices, at, bike) {
   const {action,data} = command;
   if (!validTransition(entry,action)) throw changed();
-  if (!entry) return newServiceLifecycleEntry(command.entryId,data,at);
+  if (action==='cancel_send' && invoices.length) throw changed();
+  if (!entry) {
+    const created = newServiceLifecycleEntry(command.entryId,data,at);
+    if (action==='send' && data.transferNextNotes===true) {
+      const pending = operations.nextServiceNotes(bike?.nextServiceNotes).filter(n=>n.status==='pending');
+      if (pending.length) {
+        created.serviceLifecycle.transferredNotes = pending.map(n=>({id:n.id,text:n.text,createdAt:n.createdAt}));
+        created.serviceLifecycle.requestedWork = mergeRequestedLines(created.serviceLifecycle.requestedWork, pending.map(n=>n.text));
+      }
+    }
+    return created;
+  }
   const meta = {...(entry.serviceLifecycle || {phase:'',requestedWork:[],manualFields:{}})};
   if (meta.phase==='planned' && action==='edit' &&
       ['km','tasks','oilChanged','majorService','workCorrections'].some(field=>Object.hasOwn(data,field))) throw changed();
@@ -110,13 +157,28 @@ function updateServiceLifecycle(entry, command, invoices, at) {
   if (action==='send') {
     Object.assign(meta,{phase:'in_workshop',sentOn:data.date});
     Object.assign(saved,{date:data.date,km:data.km});
+    if (data.transferNextNotes===true) {
+      const pending = operations.nextServiceNotes(bike?.nextServiceNotes).filter(n=>n.status==='pending');
+      if (pending.length) {
+        meta.transferredNotes = pending.map(n=>({id:n.id,text:n.text,createdAt:n.createdAt}));
+        meta.requestedWork = mergeRequestedLines(data.requestedWork || meta.requestedWork, pending.map(n=>n.text));
+      }
+    }
   } else if (action==='receive') {
     if (data.date<meta.sentOn) throw invalid();
     Object.assign(meta,{phase:'received',receivedOn:data.date});
   } else if (action==='complete') {
     meta.completion={source:'manual',at};
+  } else if (action==='cancel_send') {
+    meta.phase='cancelled';
+    meta.cancelledAt=at;
+    if (data.reason) meta.cancelReason=data.reason.trim();
+  } else if (action==='followup_note') {
+    return saved;
   }
-  if (data.requestedWork) meta.requestedWork=data.requestedWork.map(line=>line.trim());
+  if (data.requestedWork && !(action==='send' && data.transferNextNotes===true)) {
+    meta.requestedWork=data.requestedWork.map(line=>line.trim());
+  }
   for (const field of ['date','km','tasks','notes','workshop','cost','oilChanged','majorService']) {
     if (!Object.hasOwn(data,field) || (field==='date' && action!=='edit')) continue;
     if (field==='date' && meta.receivedOn && data.date>meta.receivedOn) throw invalid();
@@ -138,6 +200,68 @@ function updateServiceLifecycle(entry, command, invoices, at) {
   return withConfirmedMaintenance(saved,invoices);
 }
 
+const noteFoldKey = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').toLocaleLowerCase('el').trim();
+
+function nextNotesAfterAction(bike, command, previous, saved, at) {
+  const current = operations.nextServiceNotes(bike.nextServiceNotes);
+  const { action, entryId, data, operationId } = command;
+  if (action === 'send' && data.transferNextNotes === true) {
+    const transferred = new Set((saved.serviceLifecycle?.transferredNotes || []).map(n => n.id));
+    if (!transferred.size) return null;
+    const updated = current.map(n =>
+      n.status === 'pending' && transferred.has(n.id)
+        ? { ...n, status: 'completed', completedEntryId: entryId, updatedAt: new Date(Math.max(Date.parse(at), Date.parse(n.updatedAt) + 1)).toISOString() }
+        : n
+    );
+    return operations.nextServiceNotes(updated);
+  }
+  if (action === 'cancel_send') {
+    const transferred = Array.isArray(previous?.serviceLifecycle?.transferredNotes) ? previous.serviceLifecycle.transferredNotes : [];
+    if (!transferred.length) return null;
+    const transferredIds = new Set(transferred.map(n => n.id));
+    const existingIds = new Set(current.map(n => n.id));
+    const restored = current.map(n =>
+      transferredIds.has(n.id) && n.status === 'completed' && n.completedEntryId === entryId
+        ? { ...n, status: 'pending', completedEntryId: '', updatedAt: new Date(Math.max(Date.parse(at), Date.parse(n.updatedAt) + 1)).toISOString() }
+        : n
+    );
+    for (const orig of transferred) {
+      if (orig.id && !existingIds.has(orig.id) && !restored.some(n => n.status === 'pending' && noteFoldKey(n.text) === noteFoldKey(orig.text))) {
+        restored.push({
+          id: orig.id,
+          text: orig.text,
+          status: 'pending',
+          createdAt: orig.createdAt || at,
+          updatedAt: at,
+          sourceEntryId: '',
+          completedEntryId: ''
+        });
+      }
+    }
+    return operations.nextServiceNotes(restored);
+  }
+  if (action === 'followup_note') {
+    const transferred = Array.isArray(previous?.serviceLifecycle?.transferredNotes) ? previous.serviceLifecycle.transferredNotes : [];
+    const target = data.noteId ? transferred.find(n => n.id === data.noteId) : null;
+    const textValue = (target?.text || data.text || '').trim();
+    if (!textValue) throw invalid();
+    if (current.some(n => n.status === 'pending' && noteFoldKey(n.text) === noteFoldKey(textValue))) {
+      return null;
+    }
+    const added = {
+      id: operationId,
+      text: textValue.slice(0, 240),
+      status: 'pending',
+      createdAt: at,
+      updatedAt: at,
+      sourceEntryId: entryId,
+      completedEntryId: ''
+    };
+    return operations.nextServiceNotes([...current, added]);
+  }
+  return null;
+}
+
 export async function recordServiceLifecycle(db, auth, input) {
   const command = validate(input);
   const {bikeId,entryId,revision,action}=command;
@@ -155,10 +279,22 @@ export async function recordServiceLifecycle(db, auth, input) {
     const invoices=previous ? await linkedServiceInvoices(db,bikeId,entryId) : [];
     // A successful invoice already completed this record. Its source remains visible.
     if (action==='complete' && invoices.length) throw changed();
-    const saved=updateServiceLifecycle(previous,command,invoices,at);
+    if (action==='followup_note') {
+      const view = previous ? serviceLifecycleView(previous, invoices) : null;
+      if (!view || view.lifecycle!=='completed') throw changed();
+      const updatedNotes = nextNotesAfterAction(bike, command, previous, previous, at);
+      if (!updatedNotes || same(updatedNotes, bike.nextServiceNotes || [])) return [];
+      const nextBike = { ...bike, nextServiceNotes: updatedNotes, updatedAt: at };
+      return [fleetWorkspaceEvent({kind:'machine',machineId:bikeId,recordId:bikeId},machine,nextBike)];
+    }
+    const saved=updateServiceLifecycle(previous,command,invoices,at,bike);
     if (same(saved,previous)) return [];
     saved.updatedAt=at;
-    const nextBike=serviceLifecycleMetrics(bike,previous,saved,others.results);
+    let nextBike=serviceLifecycleMetrics(bike,previous,saved,others.results);
+    const updatedNotes=nextNotesAfterAction(nextBike,command,previous,saved,at);
+    if (updatedNotes && !same(updatedNotes, nextBike.nextServiceNotes || [])) {
+      nextBike={...nextBike,nextServiceNotes:updatedNotes};
+    }
     const events=[fleetWorkspaceEvent({kind:'service',machineId:bikeId,recordId:entryId},row,saved)];
     if (!same(bike,nextBike)) events.push(fleetWorkspaceEvent({kind:'machine',machineId:bikeId,recordId:bikeId},machine,
       {...nextBike,updatedAt:at}));
@@ -187,7 +323,8 @@ export async function invoiceLifecycleChanges(db, target, invoiceId, invoice, at
 
 export function serviceLifecycleMetrics(bike, previous, entry, history) {
   if (entry.km===(previous?.km ?? null) && entry.oilChanged===(previous?.oilChanged ?? false) &&
-      entry.majorService===(previous?.majorService ?? false)) return bike;
+      entry.majorService===(previous?.majorService ?? false) &&
+      entry.serviceLifecycle?.phase===(previous?.serviceLifecycle?.phase ?? '')) return bike;
   const result=fleetHistoryMetrics(bike,previous,entry,history);
   // Legacy imports may include an established milestone without its original entry.
   // Preserve it unless the owner corrected the entry that established it.

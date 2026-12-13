@@ -5,14 +5,115 @@ function replaceOnce(source, anchor, replacement) {
 }
 
 export function premiumApp(app) {
+  app = replaceOnce(app, '  let cloudSnapshotVersion = null;', [
+    '  let cloudSnapshotVersion = null;',
+    '  let centralSettings = window.FleetMaintenanceEngine ? window.FleetMaintenanceEngine.DEFAULT_CENTRAL_CONFIG : null;',
+    '  let centralSettingsRevision = 0;',
+    '  let cloudConfigVersion = null;',
+    '  let invoiceSummaryState = { loaded: false, reviewCount: 0, processingCount: 0, dismissedCount: 0 };'
+  ].join('\n'));
+
+  app = replaceOnce(app, '            appointmentId:String(entry.appointmentId', [
+    '            ...(cloudSession && Object.hasOwn(entry, "lifecycle") ? {',
+    '              lifecycle: entry.lifecycle, workshopPhase: entry.workshopPhase, sentOn: entry.sentOn,',
+    '              receivedOn: entry.receivedOn, cancelledAt: entry.cancelledAt, invoiceRecordedAt: entry.invoiceRecordedAt,',
+    '              requestedWork: entry.requestedWork, confirmedWork: entry.confirmedWork,',
+    '              transferredNotes: entry.transferredNotes, confirmedSentNotes: entry.confirmedSentNotes,',
+    '              unconfirmedSentNotes: entry.unconfirmedSentNotes, noteDecisions: entry.noteDecisions',
+    '            } : {}),',
+    '            ...(cloudSession && Array.isArray(entry.invoiceJobs) ? { invoiceJobs: entry.invoiceJobs } : {}),',
+    '            appointmentId:String(entry.appointmentId'
+  ].join('\n'));
+
+  app = replaceOnce(app, '      name: String(bike.name),', [
+    '      ...(cloudSession && bike.maintenanceOverride ? { maintenanceOverride: bike.maintenanceOverride } : {}),',
+    '      ...(cloudSession && bike.maintenanceSummary ? { maintenanceSummary: bike.maintenanceSummary } : {}),',
+    '      name: String(bike.name),'
+  ].join('\n'));
+
+  app = replaceOnce(app, '      const view = config.independent ? \'&view=cards\' : \'\';\n      const since = fleetLoaded && cloudSnapshotVersion !== null && cloudSnapshotVersion >= minimumFleetRevision\n        ? \'&sinceVersion=\' + encodeURIComponent(cloudSnapshotVersion) : \'\';', [
+    '      const view = config.independent ? \'&view=cards\' : \'\';',
+    '      const since = fleetLoaded && cloudSnapshotVersion !== null && cloudSnapshotVersion >= minimumFleetRevision',
+    '        ? \'&sinceVersion=\' + encodeURIComponent(cloudSnapshotVersion) + (cloudConfigVersion ? \'&sinceConfig=\' + encodeURIComponent(cloudConfigVersion) : \'\') : \'\';'
+  ].join('\n'));
+
+  app = replaceOnce(app, '    const revisionChanged = cloudSnapshotVersion !== payload.version;', [
+    '    if (payload.centralSettings) centralSettings = payload.centralSettings;',
+    '    if (Number.isSafeInteger(payload.centralSettingsRevision)) centralSettingsRevision = payload.centralSettingsRevision;',
+    '    const configChanged = payload.configVersion !== undefined && cloudConfigVersion !== payload.configVersion;',
+    '    const revisionChanged = cloudSnapshotVersion !== payload.version || configChanged;'
+  ].join('\n'));
+
+  app = replaceOnce(app, '    cloudSnapshotVersion = payload.version;\n    fleetLoaded = true;', [
+    '    cloudSnapshotVersion = payload.version;',
+    '    if (payload.configVersion !== undefined) cloudConfigVersion = payload.configVersion;',
+    '    fleetLoaded = true;',
+    '    window.dispatchEvent(new CustomEvent("fleet:sync-updated"));',
+    '    if (cloudSession) window.FleetSlateData?.refreshInvoiceSummary?.();'
+  ].join('\n'));
+
+  app = replaceOnce(app, '  function getStatus(bike) {', [
+    '  function getStatus(bike) {',
+    '    if (cloudSession && window.FleetMaintenanceEngine && bike) {',
+    '      const E = window.FleetMaintenanceEngine;',
+    '      const summary = Array.isArray(bike.history)',
+    '        ? E.evaluateBikeSummary(bike, centralSettings, bike.maintenanceOverride, E.athensToday())',
+    '        : (bike.maintenanceSummary || E.evaluateBikeSummary(bike, centralSettings, bike.maintenanceOverride, E.athensToday()));',
+    '      const key = summary.statusKey;',
+    '      const remKm = summary.remainingKm;',
+    '      const remDays = summary.remainingDays;',
+    '      let short = "";',
+    '      let message = "";',
+    '      if (key === "unknown") {',
+    '        short = "Δεν έχει καταχωριστεί";',
+    '        message = "Δεν υπάρχει επιβεβαιωμένο ιστορικό για τον υπολογισμό συντήρησης.";',
+    '      } else if (remKm != null) {',
+    '        short = remKm < 0 ? "Πέρασε κατά " + formatKm(Math.abs(remKm)) : (remKm === 0 ? "Έφτασε στο όριο" : "Απομένουν " + formatKm(remKm));',
+    '        message = remKm < 0 ? "Έχει ξεπεράσει το όριο (" + (summary.primaryCategoryName || "συντήρηση") + ") κατά " + formatKm(Math.abs(remKm)) + "." : "Απομένουν " + formatKm(remKm) + " για " + (summary.primaryCategoryName || "συντήρηση") + ".";',
+    '      } else if (remDays != null) {',
+    '        short = remDays < 0 ? "Πέρασε κατά " + Math.abs(remDays) + " ημ." : "Απομένουν " + remDays + " ημ.";',
+    '        message = remDays < 0 ? "Έχει ξεπεράσει το όριο ημερών κατά " + Math.abs(remDays) + " ημέρες." : "Απομένουν " + remDays + " ημέρες για " + (summary.primaryCategoryName || "συντήρηση") + ".";',
+    '      } else {',
+    '        short = "Χωρίς όριο";',
+    '        message = "Δεν έχει οριστεί όριο συντήρησης.";',
+    '      }',
+    '      return {',
+    '        key, label: summary.statusLabel, remainingKm: remKm, remainingDays: remDays,',
+    '        progressPct: summary.progressPct, primaryCategoryName: summary.primaryCategoryName,',
+    '        unknown: key === "unknown", short, message, summary',
+    '      };',
+    '    }'
+  ].join('\n'));
+
+  app = replaceOnce(app, '  function majorNeedsAttention(bike) {', [
+    '  function majorNeedsAttention(bike) {',
+    '    if (cloudSession && window.FleetMaintenanceEngine) return false;'
+  ].join('\n'));
+
+  app = replaceOnce(app, '  function mileageCheckIsStale(bike) {\n    return mileageCheckAgeDays(bike) >= MILEAGE_CHECK_STALE_DAYS;\n  }', [
+    '  function mileageCheckInfo(bike) {',
+    '    if (cloudSession && window.FleetMaintenanceEngine) {',
+    '      return window.FleetMaintenanceEngine.evaluateMileageCheck(bike, centralSettings);',
+    '    }',
+    '    const stale = mileageCheckAgeDays(bike) >= MILEAGE_CHECK_STALE_DAYS;',
+    '    return { stale, unknown: !bike?.lastCheckedAt, label: bike?.lastCheckedAt ? "Τελευταίος έλεγχος " + formatDate(bike.lastCheckedAt) : "Δεν έχει καταχωριστεί έλεγχος" };',
+    '  }',
+    '  function mileageCheckIsStale(bike) {',
+    '    return mileageCheckInfo(bike).stale;',
+    '  }'
+  ].join('\n'));
+
   app = replaceOnce(app, '    const cards = ordered.map(function (bike) {', [
-    '    const homeOrdered = ordered.slice().sort(function (a, b) {',
-    '      const left = invoicePlateKey(a.name) || a.name;',
-    '      const right = invoicePlateKey(b.name) || b.name;',
-    '      return left.localeCompare(right, "el", { numeric: true }) || String(a.id).localeCompare(String(b.id));',
-    '    });',
+    '    const homeOrdered = (cloudSession && window.FleetMaintenanceEngine)',
+    '      ? window.FleetMaintenanceEngine.sortBikes(ordered, centralSettings?.defaultHomeSort || "alpha", centralSettings, null, window.FleetMaintenanceEngine.athensToday())',
+    '      : ordered.slice().sort(function (a, b) {',
+    '          const left = invoicePlateKey(a.name) || a.name;',
+    '          const right = invoicePlateKey(b.name) || b.name;',
+    '          return left.localeCompare(right, "el", { numeric: true }) || String(a.id).localeCompare(String(b.id));',
+    '        });',
     '    const cards = homeOrdered.map(function (bike) {'
   ].join('\n'));
+
   const oldBikeCard = [
     '      const major = getMajorServicePlan(bike);',
     '      const checkText = bike.lastCheckedAt',
@@ -53,21 +154,29 @@ export function premiumApp(app) {
     '        </button>',
     '      `;'
   ].join('\n');
+
   const newBikeCard = [
-    '      const intervalKm = Math.max(1, Number(bike.intervalKm) || 0);',
-    '      const progress = status.key === "overdue"',
-    '        ? 100',
-    '        : Math.max(0, Math.min(100, Math.round(((Number(bike.currentKm) - Number(bike.nextServiceKm) + intervalKm) / intervalKm) * 100))) || 0;',
-    '      const remainingLabel = status.remainingKm < 0',
-    '        ? "Εκπρόθεσμο " + formatKm(Math.abs(status.remainingKm))',
-    '        : "Service σε " + formatKm(status.remainingKm);',
+    '      const mc = mileageCheckInfo(bike);',
+    '      const progress = Number.isFinite(status.progressPct) ? status.progressPct : 0;',
+    '      const remainingLabel = status.key === "unknown"',
+    '        ? "Δεν έχει καταχωριστεί"',
+    '        : status.remainingKm != null',
+    '          ? (status.remainingKm < 0 ? "Εκπρόθεσμο " + formatKm(Math.abs(status.remainingKm)) : "Service σε " + formatKm(status.remainingKm))',
+    '          : status.remainingDays != null',
+    '            ? (status.remainingDays < 0 ? "Εκπρόθεσμο " + Math.abs(status.remainingDays) + " ημ." : "Service σε " + status.remainingDays + " ημ.")',
+    '            : "Χωρίς όριο";',
     '      const stateText = status.key === "ok" ? "" : escapeHtml(status.label);',
+    '      const staleTip = mc.unknown ? "Δεν έχει καταχωριστεί έλεγχος χιλιομέτρων" : (mc.label + " · χρειάζεται έλεγχος χιλιομέτρων");',
+    '      const staleBadge = mc.stale',
+    '        ? `<span class="sb-mileage-stale-badge" title="${escapeHtml(staleTip)}" aria-label="${escapeHtml(staleTip)}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg></span>`',
+    '        : "";',
     '      return `',
-    '        <button class="bike-card" type="button" data-bike-id="${escapeHtml(bike.id)}" data-status="${status.key}" data-sb-pct="${progress}" data-sb-remaining="${Number(status.remainingKm)}" data-sb-current-km="${Number(bike.currentKm) || 0}" data-sb-next-km="${Number(bike.nextServiceKm) || 0}" data-sb-interval="${Number(bike.intervalKm) || 0}"${mileageCheckIsStale(bike) ? \' data-mileage-check="stale"\' : \'\'} aria-label="Άνοιγμα καρτέλας ${escapeHtml(bike.name)} · ${escapeHtml(status.label)}">',
+    '        <button class="bike-card" type="button" data-bike-id="${escapeHtml(bike.id)}" data-status="${status.key}" data-sb-pct="${progress}" data-sb-remaining="${status.remainingKm ?? ""}" data-sb-current-km="${Number(bike.currentKm) || 0}" data-sb-next-km="${Number(bike.nextServiceKm) || 0}" data-sb-interval="${Number(bike.intervalKm) || 0}"${mc.stale ? \' data-mileage-check="stale"\' : \'\'} aria-label="Άνοιγμα καρτέλας ${escapeHtml(bike.name)} · ${escapeHtml(status.label)}${mc.stale ? " · " + escapeHtml(staleTip) : ""}">',
     '          <svg class="sb-perimeter" viewBox="0 0 170 110" preserveAspectRatio="none" aria-hidden="true">',
     '            <rect class="sb-perim-track" x="2" y="2" width="166" height="106" rx="11" vector-effect="non-scaling-stroke"/>',
     '            <rect class="sb-perim-fill" x="2" y="2" width="166" height="106" rx="11" pathLength="100" stroke-dasharray="${progress} 100" vector-effect="non-scaling-stroke"/>',
     '          </svg>',
+    '          ${staleBadge}',
     '          <span class="sb-tile-body">',
     '            <svg class="sb-icon sb-tile-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm16 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM4 17l5-8h8l3 8M9 9l2 8h4l3-6M15 5h3l1 5M6 9h4"/></svg>',
     '            <h3>${escapeHtml(bike.name)}</h3>',
@@ -78,6 +187,7 @@ export function premiumApp(app) {
     '        </button>',
     '      `;'
   ].join('\n');
+
   app = replaceOnce(app, oldBikeCard, newBikeCard);
   app = replaceOnce(app, '        ordered.forEach((bike, index) => {', '        homeOrdered.forEach((bike, index) => {');
   app = replaceOnce(app, 'if (card) card.replaceWith(next);', [
@@ -87,17 +197,29 @@ export function premiumApp(app) {
     '              if (restoreFocus) next.focus({preventScroll:true});',
     '            }'
   ].join('\n'));
+
+  app = replaceOnce(app, '    elements.detailRemaining.textContent = status.remainingKm < 0\n      ? "Πέρασε " + formatKm(Math.abs(status.remainingKm))\n      : formatKm(status.remainingKm);', [
+    '    elements.detailRemaining.textContent = status.key === "unknown"',
+    '      ? "Δεν έχει καταχωριστεί"',
+    '      : status.remainingKm != null',
+    '        ? (status.remainingKm < 0 ? "Πέρασε " + formatKm(Math.abs(status.remainingKm)) : formatKm(status.remainingKm))',
+    '        : status.remainingDays != null',
+    '          ? (status.remainingDays < 0 ? "Πέρασε " + Math.abs(status.remainingDays) + " ημ." : status.remainingDays + " ημ.")',
+    '          : "Χωρίς όριο";'
+  ].join('\n'));
+
+  app = replaceOnce(app, '        if (response.ok && token === webToken && Number.isSafeInteger(result.count) && result.count >= 0) {\n          qrAttentionCount = result.count;\n          renderQrAttention();\n        }', [
+    '        if (response.ok && token === webToken && Number.isSafeInteger(result.count) && result.count >= 0) {',
+    '          qrAttentionCount = result.count;',
+    '          invoiceSummaryState = { loaded: true, reviewCount: result.count, processingCount: Number(result.processingCount || 0), dismissedCount: Number(result.dismissedCount || 0) };',
+    '          window.dispatchEvent(new CustomEvent("fleet:invoice-summary", { detail: invoiceSummaryState }));',
+    '          renderQrAttention();',
+    '        }'
+  ].join('\n'));
+
   app = replaceOnce(app, '            const ocr = file.ocr && file.ocr.workPerformed ? \' · \' + escapeHtml(String(file.ocr.workPerformed).slice(0, 160)) : \'\';\n', '');
   app = replaceOnce(app, " + safeName + ocr + '</button>'", " + safeName + '</button>'");
-  app = replaceOnce(app, '            appointmentId:String(entry.appointmentId', [
-    '            ...(cloudSession && Object.hasOwn(entry, "lifecycle") ? {',
-    '              lifecycle: entry.lifecycle, workshopPhase: entry.workshopPhase, sentOn: entry.sentOn,',
-    '              receivedOn: entry.receivedOn, invoiceRecordedAt: entry.invoiceRecordedAt,',
-    '              requestedWork: entry.requestedWork, confirmedWork: entry.confirmedWork',
-    '            } : {}),',
-    '            ...(cloudSession && Array.isArray(entry.invoiceJobs) ? { invoiceJobs: entry.invoiceJobs } : {}),',
-    '            appointmentId:String(entry.appointmentId'
-  ].join('\n'));
+
   app = replaceOnce(app, '      const taskList = tasks.length',
     '      const lifecycleMarkup = isService ? window.FleetPremiumLifecycle?.(entry, escapeHtml, {\n' +
     '        bikeId: bike.id, canWrite: !shiftManaged && canWriteServiceLifecycle(bike.id)\n' +
@@ -105,15 +227,25 @@ export function premiumApp(app) {
     '      const taskList = lifecycleMarkup || (tasks.length');
   app = replaceOnce(app, '        : "";\n      const oilBadge = isService',
     '        : "");\n      const oilBadge = isService');
+
+  app = replaceOnce(app, '      const oilBadge = isService && entry.oilChanged\n        ? \'<span class="oil-reset-badge">Νέος κύκλος λαδιών</span>\'\n        : "";', [
+    '      const hasConfirmedOil = Array.isArray(entry.confirmedWork)',
+    '        ? entry.confirmedWork.some(row => row?.label === "Αλλαγή λαδιών")',
+    '        : (Array.isArray(entry.tasks) && entry.tasks.some(t => window.FleetServiceModel?.isOilTask?.(t)));',
+    '      const oilBadge = isService && entry.oilChanged && !hasConfirmedOil',
+    '        ? \'<span class="oil-reset-badge">Νέος κύκλος λαδιών</span>\'',
+    '        : "";'
+  ].join('\n'));
   app = replaceOnce(app, 'const title = isService\n        ? (/^Αρχική/.test(entry.notes || "") ? "Αρχική ένδειξη" : "Σέρβις")\n        : "Έλεγχος χιλιομέτρων";',
     [
       'const initial = isService && /^Αρχική/.test(entry.notes || "");',
       '      const category = !isService ? "mileage" : initial ? "service"',
+      '        : entry.serviceLifecycle?.phase === "cancelled" ? "cancelled"',
       '        : entry.majorService ? "major" : entry.oilChanged ? "oil"',
       '        : (Object.hasOwn(entry, "lifecycle") ? entry.confirmedWork?.map(row => row?.label) || [] : entry.tasks || [])',
       '          .some(label => typeof label === "string" && /^Επισκευή(?:$|[\\s:])/iu.test(label.normalize("NFC").trim())) ? "repair" : "service";',
       '      const title = initial ? "Αρχική ένδειξη" : ({ mileage: "Έλεγχος χιλιομέτρων", major: "Μεγάλο service",',
-      '        oil: "Αλλαγή λαδιών", repair: "Επισκευές", service: "Σέρβις" })[category];'
+      '        oil: "Αλλαγή λαδιών", repair: "Επισκευές", cancelled: "Ακυρωμένη αποστολή", service: "Σέρβις" })[category];'
     ].join('\n'));
   app = replaceOnce(app, 'data-history-entry="${escapeHtml(entry.id)}">', 'data-history-entry="${escapeHtml(entry.id)}" data-history-category="${category}">');
   app = replaceOnce(app, 'elements.detailHistory.innerHTML = historyEntries.map(function (entry) {',
@@ -123,6 +255,7 @@ export function premiumApp(app) {
     '    else elements.detailHistory.innerHTML = historyMarkup;',
     '    refreshWigglyProgressRings(elements.detailHistory);'
   ].join('\n'));
+
   app = replaceOnce(app, '  window.FleetFollowupAdapter={', [
     '  function canWriteServiceLifecycle(id) {',
     '    const history = bikeViews.get(bikeViewKey(id, "history")) || bikeViews.get(bikeViewKey(id, "history-preview"));',
@@ -135,28 +268,69 @@ export function premiumApp(app) {
     '    }',
     '    const result = await window.FleetFollowupAdapter.api("/api/admin/service-lifecycle", {method:"POST", body:command});',
     '    if (token !== webToken) return;',
-    '    if (!Number.isSafeInteger(result.version) || result.entry?.id !== entryId) {',
+    '    if (command.action !== "followup_note" && (!Number.isSafeInteger(result.version) || result.entry?.id !== entryId)) {',
     '      throw new Error("Ο Server δεν επέστρεψε επιβεβαίωση της αλλαγής service.");',
     '    }',
-    '    minimumFleetRevision = Math.max(minimumFleetRevision, result.version);',
+    '    if (Number.isSafeInteger(result.version)) minimumFleetRevision = Math.max(minimumFleetRevision, result.version);',
+    '    bikeViews.clear();',
     '    await syncNow();',
+    '    if (activeBikeId === bikeId) {',
+    '      await loadBikeView(bikeId, "history").catch(() => {});',
+    '      renderDetail();',
+    '    }',
     '    if (token === webToken) showToast("Η αλλαγή service καταχωρήθηκε.");',
+    '    return result;',
     '  };',
     '  window.FleetSlateData = {',
     '    getBikes: () => bikes.slice(),',
     '    getBike: id => getBike(id),',
     '    getPreparedBike: id => { const b = getBike(id); return b && Array.isArray(b.history) ? b : preparedBike(id); },',
     '    loadBikeRecord: id => loadBikeRecord(id),',
+    '    getCentralSettings: () => centralSettings,',
+    '    getCentralSettingsRevision: () => centralSettingsRevision,',
+    '    getInvoiceSummary: () => invoiceSummaryState,',
+    '    refreshInvoiceSummary: async () => {',
+    '      refreshQrAttention();',
+    '      if (!cloudSession || !projectedFleet || !webToken) return invoiceSummaryState;',
+    '      const token = webToken;',
+    '      try {',
+    '        const s = await window.FleetFollowupAdapter.api("/api/admin/service-documents/summary", { forceRead: true });',
+    '        if (token === webToken && s?.loaded) {',
+    '          invoiceSummaryState = { loaded: true, reviewCount: Number(s.reviewCount || 0), processingCount: Number(s.processingCount || 0), dismissedCount: Number(s.dismissedCount || 0) };',
+    '          qrAttentionCount = invoiceSummaryState.reviewCount;',
+    '          window.dispatchEvent(new CustomEvent("fleet:invoice-summary", { detail: invoiceSummaryState }));',
+    '        }',
+    '      } catch {}',
+    '      return invoiceSummaryState;',
+    '    },',
+    '    getEntry: (bikeId, entryId) => getHistoryEntry(getBike(bikeId || activeBikeId), entryId),',
+    '    syncNow: async (force = false) => {',
+    '      if (force) { cloudSnapshotVersion = null; cloudConfigVersion = null; bikeViews.clear(); }',
+    '      await syncNow();',
+    '      if (activeBikeId) await loadBikeView(activeBikeId, "history").catch(() => {});',
+    '      renderHome();',
+    '      if (activeBikeId) renderDetail();',
+    '    },',
     '    getStatus: bike => getStatus(bike),',
     '    getMajorPlan: bike => getMajorServicePlan(bike),',
     '    openBike: id => openDetail(id),',
     '    openOverview: filter => openOverviewDialog(filter),',
+    '    openServiceModal: id => withBikeRecord(id || activeBikeId, bike => { if (activeBikeId === bike.id) openServiceDialog(bike); }),',
+    '    openHistoryEdit: entryId => withBikeRecord(activeBikeId, () => openHistoryEntryDialog(entryId)),',
+    '    openDocument: key => openServiceDocument({ key }),',
+    '    openDocumentReview: (entryId, key) => withSelectedBike(() => reviewStoredServiceDocument(entryId, key)),',
+    '    downloadDocument: (key, name) => downloadServiceDocument({ key, name: name || "τιμολόγιο.pdf" }),',
+    '    showQr: qr => window.FleetServiceUI?.showQr(qr),',
+    '    deleteDocument: (entryId, key) => withSelectedBike(() => deleteServiceDocument(entryId, key)),',
+    '    ensureBikeHistory: async id => { const targetId = id || activeBikeId; if (!targetId) return null; if (cloudSession) { await loadBikeView(targetId, "history").catch(() => {}); return await loadBikeRecord(targetId).catch(() => getBike(targetId)); } return getBike(targetId); },',
     '    canManage: () => canManageHistory(),',
+    '    canWriteLifecycle: id => canWriteServiceLifecycle(id || activeBikeId),',
     '    getActiveBikeId: () => activeBikeId,',
     '    openMaintenance: id => withBikeRecord(id || activeBikeId, bike => window.FleetServiceUI.maintenance(bike, async plans => { if (!canManageHistory()) throw new Error("Χρειάζεται πρόσβαση διαχείρισης."); bike.maintenancePlans = plans; bike.updatedAt = new Date().toISOString(); saveBikes(); await syncNow(); showToast("Τα όρια συντήρησης αποθηκεύτηκαν."); }))',
     '  };',
     '  window.FleetFollowupAdapter={'
   ].join('\n'));
+
   app = replaceOnce(app, "  const maintenanceButton=document.createElement('button');maintenanceButton.type='button';maintenanceButton.className='secondary-button';maintenanceButton.textContent='Συντήρηση ανά εργασία';",
     [
       '  const maintenanceButton = document.createElement("button");',
@@ -213,6 +387,12 @@ export function premiumApp(app) {
   ].join('\n'));
   app = replaceOnce(app, "'outbox',entryId,{bikeId,entryId,items,authorityGeneration:",
     "'outbox',cloudSession ? crypto.randomUUID() : entryId,{bikeId,entryId,items,authorityGeneration:");
+
+  // Ensure deleteServiceDocument uses DELETE /fleet-ui/api/service-documents and updates view + summary
+  app = replaceOnce(app, 'if (data.bike) replaceCorrectedBike(data.bike);', [
+    'if (data.bike) replaceCorrectedBike(data.bike);',
+    '      if (cloudSession) { bikeViews.clear(); await loadBikeView(bike.id, "history").catch(() => {}); renderDetail(); refreshQrAttention(); }'
+  ].join('\n'));
   return app;
 }
 
@@ -234,8 +414,142 @@ export function premiumFollowup(followup) {
   const actions = 'A().cloudQueue?Boolean(cloudRetryItem(r)):failed&&(r.canRestart||r.canRetry)';
   followup = replaceOnce(followup, actions,
     'A().cloudQueue?(Boolean(cloudRetryItem(r)) || (failed && r.historicalQr && r.qrUrl)):failed&&(r.canRestart||r.canRetry)');
-  return replaceOnce(followup, 'if(A().cloudQueue)await submitCloudRetry([r],dialog,context);else{await A().retry(r);await load();}',
+  followup = replaceOnce(followup,
+    'if(A().cloudQueue&&r.jobId)actions+=button(\'attempts\',\'Ιστορικό προσπαθειών\',i);',
+    [
+      "if(A().cloudQueue&&r.jobId){",
+      "  if(failed||r.status==='review'||r.canResolve){",
+      "    actions+=button('check-existing','Έλεγχος υπάρχοντος τιμολογίου',i);",
+      "    actions+=button('manual-link','Σύνδεση με υπάρχον service',i);",
+      "    actions+=button('dismiss','Κατάργηση εκκρεμότητας',i);",
+      "  }",
+      "  actions+=button('attempts','Ιστορικό προσπαθειών',i);",
+      "}"
+    ].join('\n')
+  );
+  followup = replaceOnce(followup,
+    "if(name==='attempts'){",
+    [
+      "if(name==='check-existing'){",
+      "  const r=data.invoices[index];",
+      "  const res=await pathApi('/api/admin/service-documents/check-existing',{method:'POST',body:{jobId:r.jobId}});",
+      "  A().toast(res.message||(res.resolved?'Επιβεβαιώθηκε.':'Δεν βρέθηκε ταύτιση.'));",
+      "  await load();",
+      "  root.FleetSlateData?.refreshInvoiceSummary?.();",
+      "  return;",
+      "}",
+      "if(name==='dismiss'){",
+      "  const r=data.invoices[index];",
+      "  const why=await reason('Κατάργηση εκκρεμότητας','Η εκκρεμότητα θα βγει από τη λίστα ελέγχου και τον μετρητή. Το PDF, το QR, το service και τα οικονομικά στοιχεία διατηρούνται.');",
+      "  if(!why)return;",
+      "  await pathApi('/api/admin/service-documents/dismiss',{method:'POST',body:{jobId:r.jobId,reason:why,confirm:true}});",
+      "  A().toast('Η εκκρεμότητα καταργήθηκε με ασφάλεια.');",
+      "  await load();",
+      "  root.FleetSlateData?.refreshInvoiceSummary?.();",
+      "  return;",
+      "}",
+      "if(name==='manual-link'){",
+      "  const r=data.invoices[index];",
+      "  await openManualLinkDialog(r);",
+      "  return;",
+      "}",
+      "if(name==='attempts'){"
+    ].join('\n')
+  );
+  followup = replaceOnce(followup,
+    'if(A().cloudQueue)await submitCloudRetry([r],dialog,context);else{await A().retry(r);await load();}',
     'if(A().cloudQueue&&cloudRetryItem(r))await submitCloudRetry([r],dialog,context);else{await A().retry(r);await load();}');
+  followup = replaceOnce(followup,
+    '  function scanCloudInvoice(){',
+    [
+      '  async function openManualLinkDialog(record){',
+      '    const context=A().context?.();',
+      '    const [{targets=[]},info]=await Promise.all([',
+      "      pathApi('/api/admin/service-documents/job-inspect?targets=1',{forceRead:true}),",
+      "      pathApi('/api/admin/service-documents/job-inspect?jobId='+encodeURIComponent(record.jobId),{forceRead:true})",
+      '    ]);',
+      '    if(context!==A().context?.()||!dialog?.open)return;',
+      '    const bikeOptions=targets.map(b=>`<option value="${esc(b.bikeId)}">${esc(b.bikeName)}</option>`).join(\'\');',
+      '    const d=U.dialog(\'Σύνδεση με υπάρχον service\',`',
+      '      <p class="service-section-help">${esc(info.job?.reasonMessage||record.error||\'Επίλεξε μηχανάκι και service για ασφαλή αντιστοίχιση.\')}</p>',
+      '      ${info.job?.qrUrl?`<p class="service-action-help">QR: ${esc(info.job.qrUrl.slice(0,80))}</p>`:""}',
+      '      <form data-manual-link-form>',
+      '        <label class="field"><span>Μηχανάκι</span><select data-link-bike required>${bikeOptions}</select></label>',
+      '        <label class="field"><span>Service</span><select data-link-service required></select></label>',
+      '        <div data-link-preview role="status" class="service-section-help"></div>',
+      '        <div class="service-tools-toolbar">',
+      '          <button type="button" class="secondary-button" data-link-check>Προεπισκόπηση σύγκρουσης</button>',
+      '          <button type="submit" class="primary-button">Επιβεβαίωση σύνδεσης</button>',
+      '          <button type="button" class="ghost-button" data-link-cancel>Άκυρο</button>',
+      '        </div>',
+      '      </form>`);',
+      '    const bikeSel=d.querySelector(\'[data-link-bike]\'), svcSel=d.querySelector(\'[data-link-service]\'), prevBox=d.querySelector(\'[data-link-preview]\'), submitBtn=d.querySelector(\'[type="submit"]\');',
+      '    function fillServices(){',
+      '      const b=targets.find(t=>t.bikeId===bikeSel.value);',
+      '      const list=b?.services||[];',
+      '      svcSel.innerHTML=list.length?list.map(s=>`<option value="${esc(s.entryId)}">${esc(date(s.date))} · ${s.km!=null?esc(km(s.km)):"Χωρίς χλμ."}${s.workshop?" · "+esc(s.workshop):""}</option>`).join(\'\'):\'<option value="">Δεν υπάρχουν service</option>\';',
+      '      submitBtn.disabled=!list.length;',
+      '    }',
+      '    if(record.bikeId&&targets.some(t=>t.bikeId===record.bikeId))bikeSel.value=record.bikeId;',
+      '    fillServices();',
+      '    if(record.entryId&&Array.from(svcSel.options).some(o=>o.value===record.entryId))svcSel.value=record.entryId;',
+      '    bikeSel.onchange=()=>{fillServices();prevBox.textContent="";};',
+      '    svcSel.onchange=()=>{prevBox.textContent="";};',
+      '    d.querySelector(\'[data-link-cancel]\').onclick=()=>d.close();',
+      '    async function runPreview(){',
+      '      if(!bikeSel.value||!svcSel.value)return null;',
+      '      const res=await pathApi(\'/api/admin/service-documents/manual-link\',{method:\'POST\',body:{jobId:record.jobId,bikeId:bikeSel.value,entryId:svcSel.value,previewOnly:true}});',
+      '      prevBox.textContent=res.message||"";',
+      '      submitBtn.disabled=Boolean(res.conflict);',
+      '      return res;',
+      '    }',
+      '    d.querySelector(\'[data-link-check]\').onclick=()=>runPreview().catch(err=>{prevBox.textContent=err.message;});',
+      '    d.querySelector(\'[data-manual-link-form]\').onsubmit=async ev=>{',
+      '      ev.preventDefault();',
+      '      if(!bikeSel.value||!svcSel.value)return;',
+      '      submitBtn.disabled=true;',
+      '      try{',
+      '        const chk=await runPreview();',
+      '        if(chk?.conflict)return;',
+      '        await pathApi(\'/api/admin/service-documents/manual-link\',{method:\'POST\',body:{jobId:record.jobId,bikeId:bikeSel.value,entryId:svcSel.value,confirm:true}});',
+      '        d.close();',
+      '        A().toast(\'Η σύνδεση αποθηκεύτηκε.\');',
+      '        await load();',
+      '        root.FleetSlateData?.refreshInvoiceSummary?.();',
+      '      }catch(err){prevBox.textContent=err.message;submitBtn.disabled=false;}',
+      '    };',
+      '  }',
+      '  function scanCloudInvoice(){'
+    ].join('\n')
+  );
+  followup = replaceOnce(followup,
+    "let invoiceCoverage = false, qrAlerts = false, cloudSubmission = null, cloudBatchId = '', cloudBatchActive = false;",
+    "let invoiceCoverage = false, qrAlerts = false, viewMode = 'all', cloudSubmission = null, cloudBatchId = '', cloudBatchActive = false;"
+  );
+  followup = replaceOnce(followup,
+    "    return {missing,mileage,invoices,local:localPending};",
+    [
+      "    const scopedInvoices=viewMode==='review'?invoices.filter(r=>!['processing','delayed'].includes(r.status)):viewMode==='processing'?invoices.filter(r=>['processing','delayed'].includes(r.status)):invoices;",
+      "    return {missing,mileage,invoices:scopedInvoices,local:viewMode==='processing'?[]:localPending};"
+    ].join('\n')
+  );
+  followup = replaceOnce(followup,
+    "    if(dialog?.open){tab=selected||tab;render();await load();if(options?.recover)await recoverAll(options.entryIds);return;}",
+    [
+      "    viewMode=options?.viewMode||'all';",
+      "    if(options?.queueOnly===true){filter={...filter};}",
+      "    if(dialog?.open){tab=selected||tab;render();await load();if(options?.recover)await recoverAll(options.entryIds);return;}"
+    ].join('\n')
+  );
+  followup = replaceOnce(followup,
+    "if(t){tab=t.dataset.followupTab;render();",
+    "if(t){tab=t.dataset.followupTab;viewMode='all';render();"
+  );
+  followup = replaceOnce(followup,
+    "    dialog.dataset.count=String(rows.length);dialog.followupData=data;",
+    "    dialog.dataset.count=String(rows.length);dialog.followupData=data;root.FleetSlateData?.refreshInvoiceSummary?.();"
+  );
+  return followup;
 }
 
 export function premiumOperations(source) {
@@ -264,5 +578,5 @@ export function premiumPage(page, version) {
   page = replaceOnce(page, 'placeholder="Αναζήτηση πινακίδας ή κωδικού"', 'placeholder="Αναζήτηση πινακίδας..."');
   page = replaceOnce(page, '<button type="button" class="secondary-button followup-launcher" data-open-operations="plans"><span><strong>Προγραμματισμένα service</strong><small>Ραντεβού συνεργείου και επιβεβαίωση όταν ολοκληρωθούν.</small></span><b aria-hidden="true">→</b></button>', '');
   page = replaceOnce(page, '</head>', `  <link rel="stylesheet" href="./assets/v${version}/premium-teal.css">\n</head>`);
-  return replaceOnce(page, '</body>', `  <script src="./assets/v${version}/premium-teal.js" defer></script>\n</body>`);
+  return replaceOnce(page, '</body>', `  <script src="./assets/v${version}/maintenance-engine.js" defer></script>\n  <script src="./assets/v${version}/premium-teal.js" defer></script>\n</body>`);
 }

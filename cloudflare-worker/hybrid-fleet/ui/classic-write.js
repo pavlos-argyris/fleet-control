@@ -10,8 +10,12 @@ import { applyFleetEdit, fleetEditCommand } from '../database/workspace-edit.js'
 import { applyFleetWorkspacePlan, fleetWorkspaceEvent } from '../database/workspace-write.js';
 import { fleetHistoryMetrics } from '../mileage/history-metrics.js';
 import { requireFleetWorkspaceWrite, routeFleetWebWrite } from './fleet-web-write.js';
+import { fleetWebWriteGrant } from '../auth/pin.js';
 import { fleetError, readBody, requireClassicId, sha256 } from '../shared/protocol.js';
+import { workspaceAuthoritySql } from '../sync/workspace-authority.js';
 import { classicInvoiceJobState } from './classic-invoice-status.js';
+import { saveBikeMaintenanceOverride, saveCentralSettings } from '../maintenance/maintenance-settings.js';
+import { checkExistingInvoiceForJob, dismissInvoiceJob, manualLinkInvoiceJob, reopenInvoiceJob } from '../invoices/invoice-resolution.js';
 import { invoiceReason, queueUploadedInvoicePdf, submitFleetInvoiceRetry } from '../invoices/invoice-retry.js';
 import { restartFleetInvoiceJob } from '../invoices/invoice-jobs.js';
 import { classicSourcePhoto, uploadClassicDocument } from '../documents/classic-upload.js';
@@ -20,6 +24,12 @@ const prefix = '/fleet-ui/api/';
 const invoicePaths = new Set(['service-documents/import-targeted-qr', 'service-documents/import-qr']);
 const appointmentPath = 'admin/service-appointments';
 const lifecyclePath = 'admin/service-lifecycle';
+const centralMaintenancePath = 'admin/maintenance-settings';
+const bikeMaintenancePath = 'admin/maintenance-settings/bike';
+const checkExistingInvoicePath = 'admin/service-documents/check-existing';
+const manualLinkInvoicePath = 'admin/service-documents/manual-link';
+const dismissInvoicePath = 'admin/service-documents/dismiss';
+const reopenInvoicePath = 'admin/service-documents/reopen';
 const restartInvoicePath = 'admin/service-documents/restart';
 const batchInvoicePath = 'admin/service-documents/retry-batch';
 const same = (value, other) => stableReviewJson(value) === stableReviewJson(other);
@@ -126,7 +136,9 @@ async function saveMileage(db,auth,mileage) {
     data: { km: mileage.km, date: mileage.date }
   });
   const result = await fleetClassicBike(db,id,true);
-  return { saved: true, card: { ...fleetCard(result.bike), cloudRevision: result.revision },
+  return { saved: true, card: { ...fleetCard(result.bike), cloudRevision: result.revision,
+    maintenanceOverride: result.maintenanceOverride, maintenanceSummary: result.maintenanceSummary,
+    workshopPhase: result.maintenanceSummary?.workshopPhase || '' },
     entry: result.bike.history.find(entry=>entry.id===mileage.id), version: result.version };
 }
 
@@ -179,11 +191,47 @@ async function scanInvoice(request,env,respond,input) {
   return respond({ ok: true, queued: true, jobId: jobs[0].operationId });
 }
 
+async function deleteClassicInvoiceDocument(db, auth, input) {
+  const bikeId = requireClassicId(input?.bikeId);
+  const entryId = requireClassicId(input?.entryId);
+  const key = typeof input?.key === 'string' ? input.key : '';
+  const keyPrefix = 'service-documents/fleet-ui/';
+  if (!key.startsWith(keyPrefix)) throw invalid();
+  const parts = key.slice(keyPrefix.length).split('/').map(decodeURIComponent);
+  if (parts.length !== 4 || parts[0] !== bikeId || parts[1] !== entryId || parts[2] !== 'invoice') {
+    throw invalid();
+  }
+  const recordId = requireClassicId(parts[3]);
+  const existing = await db.prepare(
+    "SELECT revision, data FROM fleet_records WHERE kind='invoice' AND machine_id=? AND service_id=? AND record_id=? AND deleted=0"
+  ).bind(bikeId, entryId, recordId).first();
+  if (!existing) throw fleetError(404, 'fleet_document_missing');
+  const opId = 'invoice-delete:' + await operationId({ bikeId, entryId, recordId, revision: existing.revision });
+  const fp = await sha256(stableReviewJson({ kind: 'invoice', bikeId, entryId, recordId, revision: existing.revision }));
+  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  await db.prepare(
+    `INSERT INTO fleet_mutations(operation_id,fingerprint,kind,machine_id,record_id,service_id,revision,deleted,data,committed_at)
+     SELECT ?,?,'invoice',?,?,?,?,1,NULL,?
+     WHERE ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
+       AND COALESCE((SELECT revision FROM fleet_records WHERE kind='invoice' AND machine_id=? AND record_id=? AND deleted=0),0)=?
+     ON CONFLICT(operation_id) DO NOTHING`
+  ).bind(opId, fp, bikeId, recordId, entryId, existing.revision + 1, now, auth.sessionHash, nowMs, bikeId, recordId, existing.revision).run();
+  const { bike, version } = await fleetClassicBike(db, bikeId);
+  return { ok: true, bike, version };
+}
+
 export async function routeFleetClassicWrite(request,env,respond) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith(prefix) || !classicUiEnabled(env) || !fleetWebReadEnabled(env)) return null;
-  if (request.method !== 'POST' || !workspaceEnabled(env)) return null;
+  if (!workspaceEnabled(env)) return null;
   const path = url.pathname.slice(prefix.length);
+  if (request.method === 'DELETE' && path === 'service-documents') {
+    const auth = await requireFleetWorkspaceWrite(request, env);
+    const input = await readBody(request);
+    return respond(await deleteClassicInvoiceDocument(env.FLEET_DB, auth, input));
+  }
+  if (request.method !== 'POST') return null;
   const edit = /^admin\/fleet\/([^/]+)\/history\/([^/]+)\/edit$/.exec(path);
   if (path === 'service-documents') {
     const auth = await requireFleetWorkspaceWrite(request,env);
@@ -197,8 +245,20 @@ export async function routeFleetClassicWrite(request,env,respond) {
     await requireFleetWorkspaceWrite(request,env);
     return scanInvoice(request,env,respond,await readBody(request));
   }
-  if (path !== 'sync/bike' && path !== appointmentPath && path !== lifecyclePath && path !== restartInvoicePath && path !== batchInvoicePath && !edit) return null;
+  const maintenanceWritePaths = new Set([
+    centralMaintenancePath, bikeMaintenancePath, checkExistingInvoicePath,
+    manualLinkInvoicePath, dismissInvoicePath, reopenInvoicePath
+  ]);
+  if (path !== 'sync/bike' && path !== appointmentPath && path !== lifecyclePath &&
+      path !== restartInvoicePath && path !== batchInvoicePath &&
+      !maintenanceWritePaths.has(path) && !edit) return null;
   const auth = await requireFleetWorkspaceWrite(request,env), input = await readBody(request), db = env.FLEET_DB;
+  if (path === centralMaintenancePath) return respond(await saveCentralSettings(db, auth, input));
+  if (path === bikeMaintenancePath) return respond(await saveBikeMaintenanceOverride(db, auth, input));
+  if (path === checkExistingInvoicePath) return respond(await checkExistingInvoiceForJob(env, auth, input));
+  if (path === manualLinkInvoicePath) return respond(await manualLinkInvoiceJob(env, auth, input));
+  if (path === dismissInvoicePath) return respond(await dismissInvoiceJob(env, auth, input));
+  if (path === reopenInvoicePath) return respond(await reopenInvoiceJob(env, auth, input));
   if (path === restartInvoicePath || path === batchInvoicePath) {
     if (!invoiceProcessingEnabled(env) || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) {
       throw fleetError(503,'invoice_reader_unavailable');

@@ -886,7 +886,9 @@
       "tests": [
         "scripts/test-hybrid-fleet-classic.mjs",
         "scripts/test-fleet-cloud-replay.mjs",
-        "scripts/test-service-followup.mjs"
+        "scripts/test-service-followup.mjs",
+        "scripts/test-fleet-maintenance-engine.mjs",
+        "scripts/test-fleet-service-lifecycle-180.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -912,7 +914,8 @@
         "scripts/test-hybrid-fleet-invoice-recovery.mjs",
         "scripts/test-hybrid-fleet-impact-*.mjs",
         "scripts/test-hybrid-fleet-invoice-reader.mjs",
-        "scripts/test-hybrid-fleet-reader-runtime.mjs"
+        "scripts/test-hybrid-fleet-reader-runtime.mjs",
+        "scripts/test-fleet-invoice-resolution.mjs"
       ],
       "related": [
         "hybrid-fleet"

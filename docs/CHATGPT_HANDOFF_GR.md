@@ -1,3 +1,11 @@
+## #180 — Slate Blue Maintenance, Service Lifecycle & Invoice Resolution
+
+Η υλοποίηση του [#180](https://github.com/pavlos-argyris/fleet-control/issues/180) (`feat/180-slate-blue-maintenance-invoices` από `6b0553de5c68f89368482b864e49e0632e4edb3a`) προσθέτει:
+- Καθαρή αρχική οθόνη (`Fleet Control`), αναζήτηση πινακίδας με ψηφία, ρυθμιζόμενη προεπιλεγμένη ταξινόμηση, μωβ ένδειξη `!` για παλαιό έλεγχο χιλιομέτρων και authoritatively synced badge εκκρεμών τιμολογίων.
+- Νέο Hub τιμολογίων, κάθετη μπάρα ενεργειών (Icon-Only) στις κάρτες ιστορικού, απόκρυψη filenames στις κανονικές κάρτες και modal επίλυσης συγκρούσεων τιμολογίων (`invoice-resolution.js`) με λογική κατάργηση (χωρίς φυσική διαγραφή) και επαναφορά.
+- Κεντρικές ρυθμίσεις συντήρησης στόλου (`FleetMaintenanceEngine`, `0024_fleet_maintenance_and_invoice_resolution.sql`), δυναμικά κλιμακωτά όρια χιλιομέτρων, εξατομικευμένα όρια ανά μηχανή και ατομική μεταφορά σημειώσεων επόμενου service («Προς συνεργείο» / `cancel_send` / `followup_note`) χωρίς πρόσθετα top-level πεδία στα `fleet_records`.
+- Τοπικές δοκιμές μονάδων/LIFECYCLE/UI (Chromium desktop 1280×900 & mobile 390×844) και release pipeline στο `fleet-control-fleet` (`upload-fleet-cloud-ui.mjs` με idempotent migration `0024` + pre-migration D1 backup).
+
 ## #158 — Slate Blue Soft Color
 
 Η [εγκεκριμένη ανάθεση](https://github.com/pavlos-argyris/fleet-control/issues/158#issuecomment-7664674631) ξεκινά από το `a71875513b2c334b3cf5e24d934f8da65c01d2f7` μετά το #177. Η αλλαγή αφορά τη σύνοψη στόλου, τη σύνοψη μηχανής και τις κάρτες ιστορικού του ανεξάρτητου Cloud Fleet UI. Έλεγχοι Chromium με συνθετικά δεδομένα και screenshots στο artifact `fleet-cloud-ui-screenshots`.

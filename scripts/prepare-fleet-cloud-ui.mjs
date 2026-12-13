@@ -80,6 +80,10 @@ page = premiumPage(page, version);
 for (const asset of ['premium-teal.css', 'premium-teal.js']) {
   copyFileSync(path.join(root, 'cloudflare-worker/hybrid-fleet/ui', asset), path.join(target, 'assets', 'v'+version, asset));
 }
+copyFileSync(
+  path.join(root, 'cloudflare-worker/hybrid-fleet/maintenance/maintenance-engine.js'),
+  path.join(target, 'assets', 'v' + version, 'maintenance-engine.js')
+);
 page = page.replace(/(?:src|href)="\.\//g, match => match.replace('./', '/fleet-ui/'));
 const buildId = execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
 if (!/^[0-9a-f]{40}$/.test(buildId)) throw new Error('Invalid Fleet Cloud UI build identity');

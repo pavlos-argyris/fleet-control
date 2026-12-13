@@ -516,14 +516,46 @@ html[data-fleet-ui="premium"] button:focus-visible {
   border-radius: var(--sb-radius-sm);
 }
 
-.sb-bottom-icon {
-  width: 44px;
-  height: 30px;
-  border-radius: var(--sb-radius-sm);
-  display: grid;
-  place-items: center;
-  transition: background-color 120ms ease;
-}
+  .sb-bottom-icon {
+    position: relative;
+    width: 44px;
+    height: 30px;
+    border-radius: var(--sb-radius-sm);
+    display: grid;
+    place-items: center;
+    transition: background-color 120ms ease;
+  }
+
+  .sb-nav-badge[hidden] {
+    display: none !important;
+  }
+
+  .sb-nav-badge {
+    background: var(--sb-urgent-ink);
+    color: #FFFFFF;
+    font-size: 0.68rem;
+    font-weight: 800;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    flex: none;
+  }
+
+  .sb-bottom-tab .sb-nav-badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 18px;
+    height: 18px;
+    font-size: 0.65rem;
+    padding: 0 4px;
+    border: 2px solid var(--sb-surface);
+  }
 
 .sb-bottom-tab .sb-icon {
   width: 18px;
@@ -805,113 +837,73 @@ html[data-fleet-ui="premium"] .list-status {
   border-radius: 999px;
 }
 
+html[data-fleet-ui="premium"] #overviewMessage,
+html[data-fleet-ui="premium"] #fleetAlert,
+html[data-fleet-ui="premium"] #mileageCheckAlert,
+html[data-fleet-ui="premium"] #qrAttentionBanner,
 html[data-fleet-ui="premium"] .ui-fleet-search {
-  display: block;
-  margin: 0 0 8px !important;
+  display: none !important;
 }
 
-html[data-fleet-ui="premium"] #uiFleetSearch {
-  width: 100%;
+.sb-home-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.sb-home-search[hidden] {
+  display: none !important;
+}
+
+#sbHomeNumericSearch {
+  flex: 1;
+  min-width: 0;
   min-height: 44px;
   padding: 8px 12px;
   background: #FFFFFF;
   border: 1px solid var(--sb-border);
   border-radius: var(--sb-radius-sm);
-}
-
-.sb-fleet-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-.sb-filter-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.sb-chip-btn {
-  border: 1px solid var(--sb-border);
-  background: var(--sb-tab);
-  color: var(--sb-secondary);
-  border-radius: var(--sb-radius-sm);
-  padding: 6px 10px;
-  font-size: 0.78rem;
-  font-weight: 650;
-  min-height: 44px;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-
-.sb-chip-btn:hover {
-  background: var(--sb-soft);
+  font-size: 1rem;
+  font-weight: 600;
   color: var(--sb-ink);
 }
 
-.sb-chip-btn.active {
-  background: var(--sb-primary);
-  border-color: var(--sb-primary);
-  color: #FFFFFF;
+.sb-search-clear,
+.sb-search-close {
+  flex: none;
 }
 
-.sb-chip-btn[data-sb-filter="all"] {
-  --sb-filter-bg: var(--sb-primary);
-  --sb-filter-ink: #FFFFFF;
-}
-
-.sb-chip-btn[data-sb-filter="ok"] {
-  --sb-filter-bg: var(--sb-oil-bg);
-  --sb-filter-ink: var(--sb-oil-ink);
-}
-
-.sb-chip-btn[data-sb-filter="attention"] {
-  --sb-filter-bg: var(--sb-repair-bg);
-  --sb-filter-ink: var(--sb-repair-ink);
-}
-
-.sb-chip-btn[data-sb-filter="urgent"] {
-  --sb-filter-bg: var(--sb-urgent-bg);
-  --sb-filter-ink: var(--sb-urgent-ink);
-}
-
-.sb-chip-btn[data-sb-filter] {
-  background: var(--sb-filter-bg);
-  color: var(--sb-ink);
-  border-color: transparent;
-}
-
-.sb-chip-btn[data-sb-filter="all"] {
-  color: var(--sb-filter-ink);
-}
-
-.sb-chip-btn[data-sb-filter]:is(:hover, .active) {
-  border-color: var(--sb-filter-ink);
-}
-
-.sb-chip-btn[data-sb-filter].active {
-  box-shadow: inset 0 0 0 1px var(--sb-filter-ink);
-}
-
-.sb-chip-btn[data-sb-view] {
+.sb-mileage-stale-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--sb-mileage-bg);
+  color: #5E4C83;
+  border: 1px solid #D3C8E8;
   display: grid;
   place-items: center;
-  min-width: 44px;
+  pointer-events: auto;
 }
 
-.sb-chip-btn[data-sb-view].active {
-  background: var(--sb-major-bg);
-  border-color: var(--sb-major-ink);
-  color: var(--sb-major-ink);
+.sb-mileage-stale-badge svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
 }
 
-.sb-view-group {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+html[data-fleet-ui="premium"] #bikeList .bike-card[data-status="unknown"] {
+  --sb-tile-bg: var(--sb-surface);
+  --sb-tile-stroke: var(--sb-muted);
+  --sb-tile-ink: var(--sb-secondary);
 }
 
 /* Tiles Grid with Perimeter Stroke (Mockup 01) */
@@ -1576,14 +1568,19 @@ html[data-fleet-ui="premium"] .detail-actions button {
   padding-inline: 8px;
 }
 
-html[data-fleet-ui="premium"] .detail-actions button:is(#detailCheckButton, #detailServiceButton, #detailExportButton, #detailMaintenanceButton) {
-  background: var(--sb-card-bg) !important;
+html[data-fleet-ui="premium"] .detail-actions button:is(#detailCheckButton, #detailServiceButton, #sbSendWorkshopButton, #detailExportButton, #detailMaintenanceButton) {
+  background: var(--sb-card-bg, var(--sb-tab)) !important;
   color: var(--sb-ink) !important;
   border: 1px solid transparent !important;
   box-shadow: none !important;
 }
 
-html[data-fleet-ui="premium"] .detail-actions button:is(#detailCheckButton, #detailServiceButton, #detailExportButton, #detailMaintenanceButton):hover {
+#sbSendWorkshopButton {
+  --sb-card-bg: var(--sb-document-bg);
+  --sb-card-ink: var(--sb-document-ink);
+}
+
+html[data-fleet-ui="premium"] .detail-actions button:is(#detailCheckButton, #detailServiceButton, #sbSendWorkshopButton, #detailExportButton, #detailMaintenanceButton):hover {
   border-color: var(--sb-card-ink) !important;
 }
 
@@ -1594,6 +1591,10 @@ html[data-fleet-ui="premium"] .detail-actions .sb-icon {
 
 html[data-fleet-ui="premium"] .detail-actions #detailArchiveButton {
   display: none !important;
+}
+
+html[data-fleet-ui="premium"] .detail-actions #detailMaintenanceButton {
+  grid-column: 1 / -1;
 }
 
 html[data-fleet-ui="premium"] .next-service-card {
@@ -1951,6 +1952,97 @@ html[data-fleet-ui="premium"] .pt-confirmed-work > li {
   font-weight: 700;
 }
 
+.sb-history-body.has-docs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 52px;
+  gap: 10px;
+  align-items: start;
+}
+
+.sb-history-main {
+  min-width: 0;
+}
+
+.sb-invoice-vbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--sb-divider);
+}
+
+.sb-vbar-count {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--sb-document-ink);
+  background: var(--sb-document-bg);
+  border-radius: 999px;
+  padding: 2px 7px;
+  line-height: 1.2;
+}
+
+.sb-vbar-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 8px;
+  background: var(--sb-document-bg);
+  color: var(--sb-ink);
+  border: 1px solid #C8DCE5;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.sb-vbar-btn .sb-icon {
+  color: var(--sb-primary);
+}
+
+.sb-vbar-btn:hover {
+  background: var(--sb-major-bg);
+  border-color: var(--sb-primary);
+}
+
+.sb-sent-unconfirmed {
+  margin: 8px 0 4px;
+  padding: 9px 11px;
+  border-radius: var(--sb-radius-sm);
+  background: var(--sb-warn-bg);
+  border: 1px solid #FDE68A;
+}
+
+.sb-sent-notes-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.84rem;
+  color: var(--sb-ink);
+}
+
+.sb-sent-note-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sb-note-carry-btn {
+  font-size: 0.78rem !important;
+  padding: 6px 10px !important;
+}
+
+.sb-lifecycle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+
 .sb-history-footer {
   margin-top: 10px;
   padding-top: 10px;
@@ -1960,6 +2052,24 @@ html[data-fleet-ui="premium"] .pt-confirmed-work > li {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+html[data-fleet-ui="premium"] #detailHistory .history-entry-actions {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+}
+
+html[data-fleet-ui="premium"] #detailHistory [data-delete-history].sb-history-delete-icon {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  margin-inline-start: auto;
 }
 
 html[data-fleet-ui="premium"] #detailHistory .history-documents {
@@ -2134,7 +2244,24 @@ html[data-fleet-ui="premium"] dialog.service-tools-dialog {
   color: var(--sb-ink) !important;
   border: 1px solid var(--sb-border) !important;
   border-radius: var(--sb-radius);
+  padding: 18px 20px !important;
   box-shadow: none;
+}
+
+html[data-fleet-ui="premium"] .followup-dialog [data-recovery-status]:empty,
+html[data-fleet-ui="premium"] .followup-dialog [data-followup-message]:empty {
+  display: none !important;
+}
+
+html[data-fleet-ui="premium"] .followup-badge {
+  background: var(--sb-warn-bg) !important;
+  color: var(--sb-warn-ink) !important;
+  border-radius: 6px;
+}
+
+html[data-fleet-ui="premium"] .followup-card:has([data-followup-action="dismiss"]) .followup-badge {
+  background: var(--sb-danger-bg) !important;
+  color: var(--sb-danger) !important;
 }
 
 .sb-menu-list {
@@ -2207,6 +2334,54 @@ html[data-fleet-ui="premium"] dialog.service-tools-dialog {
   color: var(--sb-muted);
 }
 
+.sb-maint-body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.sb-maint-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sb-source-pill {
+  background: var(--sb-tab);
+  color: var(--sb-secondary);
+  border: 1px solid var(--sb-border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.sb-maint-progress {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--sb-soft);
+  overflow: hidden;
+  margin-top: 3px;
+}
+
+.sb-maint-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--sb-confirmed);
+}
+
+.sb-maint-card[data-status="soon"] .sb-maint-progress > span {
+  background: var(--sb-warn);
+}
+
+.sb-maint-card[data-status="overdue"] .sb-maint-progress > span {
+  background: var(--sb-danger);
+}
+
 .sb-status-pill {
   padding: 4px 9px;
   border-radius: 6px;
@@ -2228,6 +2403,174 @@ html[data-fleet-ui="premium"] dialog.service-tools-dialog {
   color: var(--sb-danger);
 }
 
+/* Issue #180 Modals, Tiers, Invoice History & OCR Viewer */
+.sb-modal-form {
+  display: grid;
+  gap: 12px;
+  padding-top: 10px;
+}
+
+.sb-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sb-field > span {
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--sb-secondary);
+}
+
+.sb-field input,
+.sb-field select,
+.sb-field textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+}
+
+.sb-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 480px) {
+  .sb-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sb-check-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.sb-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--sb-ink);
+  cursor: pointer;
+}
+
+.sb-check-row input {
+  width: 20px;
+  height: 20px;
+}
+
+.sb-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-top: 6px;
+}
+
+.sb-modal-toolbar {
+  padding: 10px 0 4px;
+}
+
+.sb-modal-toolbar input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+}
+
+.sb-form-status {
+  margin: 0;
+  font-size: 0.85rem;
+  min-height: 1.2em;
+  color: var(--sb-secondary);
+}
+
+.sb-error-text {
+  color: var(--sb-danger);
+  font-weight: 600;
+}
+
+html[data-fleet-ui="premium"] dialog:is(#sbCentralMaintenanceDialog, #sbBikeMaintenanceModal)[open] {
+  width: min(760px, calc(100vw - 24px));
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+.sb-cm-categories {
+  display: grid;
+  gap: 12px;
+}
+
+.sb-cm-cat {
+  background: var(--sb-tab);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.sb-cm-cat-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.sb-cm-tiers {
+  display: grid;
+  gap: 8px;
+}
+
+.sb-tier-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px;
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius-sm);
+}
+
+@media (min-width: 680px) {
+  .sb-tier-row {
+    grid-template-columns: repeat(6, minmax(0, 1fr)) auto;
+    align-items: end;
+  }
+}
+
+.sb-tier-row label {
+  display: grid;
+  gap: 3px;
+  font-size: 0.74rem;
+  color: var(--sb-muted);
+  font-weight: 600;
+  min-width: 0;
+}
+
+.sb-tier-row input {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+}
+
+.sb-invhist-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.sb-ocr-viewer {
+  padding-top: 8px;
+  display: grid;
+  gap: 10px;
+}
+
 /* Unlock Dialog Light Consistency */
 html[data-fleet-ui="premium"] #unlockDialog {
   background: var(--sb-surface) !important;
@@ -2242,6 +2585,8 @@ html[data-fleet-ui="premium"] #toast {
   color: #FFFFFF;
   border-radius: var(--sb-radius-sm);
   bottom: calc(82px + env(safe-area-inset-bottom));
+  pointer-events: none;
+  z-index: 60;
 }
 
 @media (min-width: 768px) {

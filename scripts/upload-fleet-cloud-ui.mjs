@@ -7,7 +7,7 @@ import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = '8db29589-0f23-4202-b824-43547a0e186e';
+const previous = '92fff5c9-763c-4be1-be92-fc9cd124503d';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -145,7 +145,7 @@ assert.ok(completion, 'Missing verified asset upload receipt');
 const main = 'worker.js';
 const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
   compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
-  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'Slate Blue Soft Color (#158)'},
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#180 Slate Blue Home, Maintenance & Invoices (#158)'},
   assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
 const form = new FormData();
 form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
@@ -157,6 +157,56 @@ assert.equal(candidate.annotations['workers/tag'], metadata.annotations['workers
 assert.deepEqual(candidate.resources.script_runtime, runtime, 'The candidate changed Worker runtime settings');
 assert.ok(sameBindings(candidate.resources.bindings,[...bindings.values()]), 'The candidate changed Worker bindings');
 console.log(`Staged Fleet Worker Version ID: ${uploaded.id}`);
+
+async function d1Query(sql, params = []) {
+  const result = await request(`/accounts/${account}/d1/database/${database}/query`, {
+    method: 'POST',
+    body: JSON.stringify({ sql, params })
+  });
+  const statements = Array.isArray(result) ? result : [result];
+  for (const statement of statements) {
+    assert.equal(statement.success, true, 'D1 query failed: ' + JSON.stringify(statement));
+  }
+  return statements.flatMap(statement => statement.results || []);
+}
+
+async function applyMigration0024IfNeeded() {
+  const tables = ['fleet_central_settings', 'fleet_central_settings_audit', 'fleet_bike_maintenance_overrides', 'fleet_invoice_resolution_audit', 'fleet_invoice_dismissed'];
+  const existing = await d1Query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('fleet_central_settings','fleet_central_settings_audit','fleet_bike_maintenance_overrides','fleet_invoice_resolution_audit','fleet_invoice_dismissed')");
+  if (existing.length === tables.length) {
+    console.log('D1 migration 0024 tables already present; skipping.');
+    return;
+  }
+  const countTable = async t => Number((await d1Query(`SELECT count(*) AS n FROM ${t}`))[0]?.n ?? 0);
+  const tracked = ['fleet_sync_credentials', 'fleet_records', 'fleet_mutations', 'fleet_invoice_jobs', 'fleet_pin_owner'];
+  const beforeCounts = {};
+  for (const t of tracked) beforeCounts[t] = await countTable(t);
+
+  let backup = await request(`/accounts/${account}/d1/database/${database}/export`, {
+    method: 'POST',
+    body: JSON.stringify({ output_format: 'polling', dump_options: { compatibility: 'd1' } })
+  });
+  for (let i = 0; i < 40 && backup.status === 'active'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    backup = await request(`/accounts/${account}/d1/database/${database}/export`, {
+      method: 'POST',
+      body: JSON.stringify({ output_format: 'polling', current_bookmark: backup.at_bookmark })
+    });
+  }
+  assert.equal(backup.status, 'complete', 'Production D1 pre-migration backup export did not complete');
+  if (process.env.GITHUB_STEP_SUMMARY && backup.result?.filename) {
+    writeFileSync(process.env.GITHUB_STEP_SUMMARY, `## Issue #180 D1 Backup\n- Export: ${backup.result.filename}\n- Bookmark: ${backup.at_bookmark || ''}\n`, { flag: 'a' });
+  }
+  const sql = readFileSync('cloudflare-worker/hybrid-fleet/migrations/0024_fleet_maintenance_and_invoice_resolution.sql', 'utf8')
+    .replace(/^--.*$/gm, '');
+  await d1Query(sql);
+  const verify = await d1Query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('fleet_central_settings','fleet_central_settings_audit','fleet_bike_maintenance_overrides','fleet_invoice_resolution_audit','fleet_invoice_dismissed')");
+  assert.equal(verify.length, tables.length, 'D1 migration 0024 verification failed');
+  const afterCounts = {};
+  for (const t of tracked) afterCounts[t] = await countTable(t);
+  assert.deepEqual(afterCounts, beforeCounts, 'Migration 0024 unexpectedly altered existing production table row counts');
+  console.log('Applied D1 migration 0024 cleanly after verified D1 backup export.');
+}
 
 async function deployWorker(versionId, message) {
   return request(`${script}/deployments`, {
@@ -173,29 +223,37 @@ async function smokeTest() {
   const uiUrl = 'https://fleet-control-fleet.pavlosargyris.workers.dev/fleet-ui/';
   const sessionUrl = 'https://fleet-control-fleet.pavlosargyris.workers.dev/api/fleet-web/v1/session';
   const stylesheet = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.css'));
-  assert.ok(stylesheet, 'Missing the tested Fleet stylesheet');
+  const scriptAsset = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.js'));
+  const engineAsset = Object.keys(manifest).find(asset => asset.endsWith('/maintenance-engine.js'));
+  assert.ok(stylesheet && scriptAsset && engineAsset, 'Missing tested #180 Fleet UI assets');
   const cssUrl = new URL(`${stylesheet}?build=${tested}`, uiUrl);
+  const jsUrl = new URL(`${scriptAsset}?build=${tested}`, uiUrl);
+  const engUrl = new URL(`${engineAsset}?build=${tested}`, uiUrl);
   let last = 'no response';
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
-      const [uiRes, sessionRes, cssRes] = await Promise.all([
+      const [uiRes, sessionRes, cssRes, jsRes, engRes] = await Promise.all([
         fetch(uiUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
         fetch(sessionUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
-        fetch(cssUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) })
+        fetch(cssUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
+        fetch(jsUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) }),
+        fetch(engUrl, { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) })
       ]);
-      const [uiHtml, sessionPayload, css] = await Promise.all([uiRes.text(), sessionRes.json(), cssRes.text()]);
+      const [uiHtml, sessionPayload, css, js, eng] = await Promise.all([uiRes.text(), sessionRes.json(), cssRes.text(), jsRes.text(), engRes.text()]);
       if (
         uiRes.status === 200 &&
         uiHtml.includes('data-fleet-theme="light"') &&
         uiHtml.includes('content="#E8ECF0"') &&
         uiHtml.includes(`?build=${tested}`) &&
-        cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') && css.includes('--sb-tile-healthy: #F1F8F4') &&
+        cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') && css.includes('.sb-invoice-vbar') &&
+        jsRes.status === 200 && js.includes('sbHomeNumericSearch') && js.includes('sbWorkshopSendDialog') &&
+        engRes.status === 200 && eng.includes('FleetMaintenanceEngine') &&
         sessionRes.status === 401 &&
         sessionPayload.error === 'session_required'
       ) {
         return;
       }
-      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} CSS ${cssRes.status} session ${sessionRes.status} ${sessionPayload.error}`;
+      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} session ${sessionRes.status} ${sessionPayload.error}`;
     } catch (error) {
       last = String(error);
     }
@@ -205,9 +263,10 @@ async function smokeTest() {
 }
 
 await verifyRemoteVersion(uploaded.id);
+await applyMigration0024IfNeeded();
 let activation;
 try {
-  activation = await deployWorker(uploaded.id, 'Activate Slate Blue Soft Color (#158)');
+  activation = await deployWorker(uploaded.id, 'Activate #180 Slate Blue Home, Maintenance & Invoices (#158)');
   const after = await workerInfo('deployments');
   assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
   await smokeTest();
