@@ -57,3 +57,4 @@ jobs:
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/upload-fleet-cloud-ui.mjs
 # Release request: PR #177 Slate Blue Minimal refinement (75aa5124).
+# Release request: PR #177 with verified active baseline dd86cb83.
