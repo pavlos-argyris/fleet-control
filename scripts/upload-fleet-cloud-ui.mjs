@@ -8,6 +8,7 @@ import { extname, posix, sep } from 'node:path';
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
 const previous = '92fff5c9-763c-4be1-be92-fc9cd124503d';
+const previousLatest = 'ad0d820d-f617-4683-af8f-aab3af6b96be';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -40,7 +41,7 @@ async function request(path, { method = 'GET', body, token = process.env.CLOUDFL
 }
 
 const workerInfo = resource => request(`${script}/${resource}`);
-async function verifyRemoteVersion(expectedLatest = previous) {
+async function verifyRemoteVersion(expectedLatest = previousLatest) {
   const [deployments, versions] = await Promise.all([workerInfo('deployments'), workerInfo('versions')]);
   assert.deepEqual(deployments.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
   assert.equal(versions.items[0]?.id, expectedLatest, 'Unexpected latest Worker version');
