@@ -7,8 +7,8 @@ import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = 'a601cafd-b1c4-488f-83a0-2eeb9bbce835';
-const latestUploaded = 'e19971b6-51cd-4d9f-96aa-3eca828e5daf';
+const previous = 'dd86cb83-6180-4bbd-b9ba-2fea5fb31479';
+const latestUploaded = 'dd86cb83-6180-4bbd-b9ba-2fea5fb31479';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -49,7 +49,7 @@ async function verifyRemoteVersion() {
     const topVersion = await workerInfo('versions/' + topId);
     assert.equal(
       topVersion.annotations?.['workers/tag'],
-      'fleet-ui-490daa4c99fb22b63ab8554c77dfad5c35dc4afb',
+      'fleet-ui-e1c38a61239d119d4ba6e7772f59ff98f6abfbe6',
       'Unexpected Worker version uploaded: ' + topId
     );
   }
@@ -154,7 +154,7 @@ assert.ok(completion, 'Missing verified asset upload receipt');
 const main = 'worker.js';
 const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
   compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
-  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'Slate Blue Minimal UI (PR #176)'},
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'Slate Blue Minimal UI (PR #177)'},
   assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
 const form = new FormData();
 form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
@@ -210,7 +210,7 @@ async function smokeTest() {
 
 let activated = false;
 try {
-  await deployWorker(uploaded.id, 'Activate Slate Blue Minimal UI (PR #176)');
+  await deployWorker(uploaded.id, 'Activate Slate Blue Minimal UI (PR #177)');
   activated = true;
   const after = await workerInfo('deployments');
   assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
