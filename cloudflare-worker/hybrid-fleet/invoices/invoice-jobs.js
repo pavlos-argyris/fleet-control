@@ -12,6 +12,7 @@ import { fleetError, sha256, validFleetRecordId, validOperationId } from '../sha
 import { baselineReadyForQueue } from '../sync/baseline.js';
 import { findVerifiedBaselineService, verifiedBaselineDocument } from '../sync/baseline-projection.js';
 import { baselineInvoiceLinks, confirmedInvoiceForServiceQr, documentQr, fiscalIdentities, invoiceNumberParts } from './invoice-identity.js';
+import { resolveInvoiceSupplier } from './supplier-normalization.js';
 import { impactPdfProof } from './impact-layout.js';
 import { fleetWebWriteGrant } from '../auth/pin.js';
 import { workspaceAuthoritySql } from '../sync/workspace-authority.js';
@@ -451,6 +452,11 @@ async function applyInvoice(env,row,job,target,read) {
     job={...job,machineId:target.machine_id,serviceId:target.service_id};
   }
   const service=JSON.parse(target.service),bike=JSON.parse(target.machine);
+  const manualWorkshop=Boolean(service.serviceLifecycle?.manualFields?.workshop&&service.workshop);
+  const resolvedSup=resolveInvoiceSupplier({supplier:invoice.supplier,rawText,portalTables,workshop:service.workshop||'',manualWorkshop});
+  if(resolvedSup.supplier)invoice.supplier=resolvedSup.supplier;
+  else if(resolvedSup.replacedRecipient)delete invoice.supplier;
+  if(resolvedSup.rawSupplier)invoice.rawSupplier=resolvedSup.rawSupplier;
   const savedAuthority=await savedQrAuthority(env,job,qrUrl);
   if(savedAuthority==='legacy')invoice.linkAuthority='verified-original-qr-link';
   if (job.explicitId||savedAuthority||job.source==='stored-pdf') {

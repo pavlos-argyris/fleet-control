@@ -22,6 +22,8 @@ export function premiumApp(app) {
     '              unconfirmedSentNotes: entry.unconfirmedSentNotes, noteDecisions: entry.noteDecisions',
     '            } : {}),',
     '            ...(cloudSession && Array.isArray(entry.invoiceJobs) ? { invoiceJobs: entry.invoiceJobs } : {}),',
+    '            ...(cloudSession && Array.isArray(entry.confirmedItems) ? { confirmedItems: entry.confirmedItems } : {}),',
+    '            ...(cloudSession && entry.resolvedSupplier ? { resolvedSupplier: String(entry.resolvedSupplier) } : {}),',
     '            appointmentId:String(entry.appointmentId'
   ].join('\n'));
 
@@ -229,8 +231,8 @@ export function premiumApp(app) {
     '        : "");\n      const oilBadge = isService');
 
   app = replaceOnce(app, '      const oilBadge = isService && entry.oilChanged\n        ? \'<span class="oil-reset-badge">Νέος κύκλος λαδιών</span>\'\n        : "";', [
-    '      const hasConfirmedOil = Array.isArray(entry.confirmedWork)',
-    '        ? entry.confirmedWork.some(row => row?.label === "Αλλαγή λαδιών")',
+    '      const hasConfirmedOil = Array.isArray(entry.confirmedItems || entry.confirmedWork)',
+    '        ? (entry.confirmedItems || entry.confirmedWork).some(row => /^Αλλαγή λαδιών(?:\\s|\\(|$)/.test(row?.label || ""))',
     '        : (Array.isArray(entry.tasks) && entry.tasks.some(t => window.FleetServiceModel?.isOilTask?.(t)));',
     '      const oilBadge = isService && entry.oilChanged && !hasConfirmedOil',
     '        ? \'<span class="oil-reset-badge">Νέος κύκλος λαδιών</span>\'',
@@ -242,7 +244,7 @@ export function premiumApp(app) {
       '      const category = !isService ? "mileage" : initial ? "service"',
       '        : entry.serviceLifecycle?.phase === "cancelled" ? "cancelled"',
       '        : entry.majorService ? "major" : entry.oilChanged ? "oil"',
-      '        : (Object.hasOwn(entry, "lifecycle") ? entry.confirmedWork?.map(row => row?.label) || [] : entry.tasks || [])',
+      '        : (Object.hasOwn(entry, "lifecycle") ? (entry.confirmedItems || entry.confirmedWork)?.map(row => row?.label) || [] : entry.tasks || [])',
       '          .some(label => typeof label === "string" && /^Επισκευή(?:$|[\\s:])/iu.test(label.normalize("NFC").trim())) ? "repair" : "service";',
       '      const title = initial ? "Αρχική ένδειξη" : ({ mileage: "Έλεγχος χιλιομέτρων", major: "Μεγάλο service",',
       '        oil: "Αλλαγή λαδιών", repair: "Επισκευές", cancelled: "Ακυρωμένη αποστολή", service: "Σέρβις" })[category];'
@@ -254,6 +256,16 @@ export function premiumApp(app) {
     '    if (window.FleetPremiumHistory) window.FleetPremiumHistory(elements.detailHistory, historyMarkup);',
     '    else elements.detailHistory.innerHTML = historyMarkup;',
     '    refreshWigglyProgressRings(elements.detailHistory);'
+  ].join('\n'));
+
+  app = replaceOnce(app, '  function serviceSupplier(entry) {\n    const data = invoiceDataForEntry(entry) || {};\n    if (data.supplier) return { label: "Προμηθευτής", value: data.supplier };\n    if (entry && entry.workshop) return { label: "Συνεργείο", value: entry.workshop };\n    return null;\n  }', [
+    '  function serviceSupplier(entry) {',
+    '    const data = invoiceDataForEntry(entry) || {};',
+    '    if (data.supplier) return { label: "Προμηθευτής", value: data.supplier };',
+    '    if (entry && entry.resolvedSupplier) return { label: "Συνεργείο", value: entry.resolvedSupplier };',
+    '    if (entry && entry.workshop) return { label: "Συνεργείο", value: entry.workshop };',
+    '    return null;',
+    '  }'
   ].join('\n'));
 
   app = replaceOnce(app, '  window.FleetFollowupAdapter={', [
@@ -314,6 +326,7 @@ export function premiumApp(app) {
     '    getStatus: bike => getStatus(bike),',
     '    getMajorPlan: bike => getMajorServicePlan(bike),',
     '    openBike: id => openDetail(id),',
+    '    openBikeAtService: async (id, entryId) => { await openDetail(id); await loadBikeView(id, "history").catch(() => {}); window.FleetUI?.setBikeTab?.("history", false); renderDetail(); return entryId; },',
     '    openOverview: filter => openOverviewDialog(filter),',
     '    openServiceModal: id => withBikeRecord(id || activeBikeId, bike => { if (activeBikeId === bike.id) openServiceDialog(bike); }),',
     '    openHistoryEdit: entryId => withBikeRecord(activeBikeId, () => openHistoryEntryDialog(entryId)),',

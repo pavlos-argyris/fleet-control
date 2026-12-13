@@ -76,41 +76,56 @@
     }[ch]));
   }
 
-  // --- Lifecycle & History Overrides (Mockup 05 — visible bullets, NO collapse, full #150/#158 contracts) ---
+  // --- Lifecycle & History Overrides (#150/#158/#180/#183 unified work + spare parts with dedup) ---
   function confirmedWorkMarkup(rows, escape) {
     const groups = new Map();
     for (const row of Array.isArray(rows) ? rows : []) {
       if (typeof row?.label !== 'string' || !row.label.trim()) continue;
-      const key = row.label.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('el');
-      if (!groups.has(key)) groups.set(key, { label: row.label, ids: new Set(), sources: new Map() });
-      const { ids, sources } = groups.get(key);
-      if (row.id) ids.add(row.id);
+      const key = [
+        row.label.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('el'),
+        row.kind || '',
+        row.dimension || '',
+        row.position || '',
+        row.code || ''
+      ].join('|');
+      if (!groups.has(key)) {
+        groups.set(key, {
+          label: row.label,
+          kind: row.kind || 'work',
+          invoicedOnly: Boolean(row.invoicedOnly),
+          quantity: Number(row.quantity) || 1,
+          unit: row.unit || '',
+          ids: new Set(),
+          sources: new Map()
+        });
+      }
+      const grp = groups.get(key);
+      if (row.id) grp.ids.add(row.id);
+      if (row.kind === 'work') { grp.kind = 'work'; grp.invoicedOnly = false; }
       const provenance = Array.isArray(row.provenance) ? row.provenance : [];
       for (const source of provenance) {
         if (source?.source === 'invoice' && source.invoiceId && source.documentId) {
           const identity = JSON.stringify([source.invoiceId, source.documentId, source.lineIndex]);
-          sources.set(identity, source);
+          grp.sources.set(identity, source);
         }
       }
-      if (row.manual === true || provenance.some(source => source?.source === 'manual')) sources.set('manual', null);
+      if (row.manual === true || provenance.some(source => source?.source === 'manual')) grp.sources.set('manual', null);
     }
     if (!groups.size) return '';
-    const bullets = Array.from(groups.values(), ({ label, ids, sources }) => {
-      const evidence = Array.from(sources.values(), source => {
-        if (!source) return '<li>Χειροκίνητη καταχώρηση</li>';
-        const line = Number.isSafeInteger(source.lineIndex) && source.lineIndex >= 0 ? ' · γραμμή ' + (source.lineIndex + 1) : '';
-        const quantity = source.quantity ? ' · ποσότητα ' + escape(String(source.quantity)) : '';
-        return '<li data-invoice-id="' + escape(source.invoiceId) + '" data-document-id="' + escape(source.documentId) +
-          '">Τιμολόγιο' + line + quantity + '</li>';
-      }).join('');
-      return '<li data-confirmed-work="' + escape(JSON.stringify([...ids])) + '">' + svgIcon('check-circle', 'sb-confirmed-icon') + escape(label) +
-        (evidence ? '<details class="pt-work-evidence"><summary>Πηγές</summary><ul>' + evidence + '</ul></details>' : '') + '</li>';
+    const bullets = Array.from(groups.values(), ({ label, kind, invoicedOnly, quantity, ids }) => {
+      const qtyHtml = quantity > 1 ? ` <span class="sb-item-qty">×${escape(String(quantity))}</span>` : '';
+      const badgeHtml = invoicedOnly
+        ? ' <span class="sb-item-kind-pill" title="Καταχωρισμένο στο επιβεβαιωμένο τιμολόγιο · δεν αποτελεί απόδειξη τοποθέτησης">Τιμολόγιο</span>'
+        : '';
+      return '<li data-confirmed-work="' + escape(JSON.stringify([...ids])) + '" data-item-kind="' + escape(kind) + '">' +
+        svgIcon('check-circle', 'sb-confirmed-icon') +
+        '<span class="sb-confirmed-text">' + escape(label) + qtyHtml + badgeHtml + '</span></li>';
     }).join('');
-    return '<p class="sb-work-heading"><strong>Επιβεβαιωμένες εργασίες</strong></p><ul class="service-task-list pt-confirmed-work">' + bullets + '</ul>';
+    return '<p class="sb-work-heading"><strong>Εργασίες και ανταλλακτικά</strong></p><ul class="service-task-list pt-confirmed-work">' + bullets + '</ul>';
   }
 
   root.FleetPremiumLifecycle = (entry, escape, { bikeId, canWrite } = {}) => {
-    if (!Object.hasOwn(entry, 'lifecycle')) return '';
+    if (!Object.hasOwn(entry, 'lifecycle') && !Array.isArray(entry.confirmedItems)) return '';
     const phases = {
       planned: 'Προγραμματίστηκε',
       in_workshop: 'Στο συνεργείο',
@@ -122,7 +137,7 @@
     const unconfirmedWork = rows => {
       if (!Array.isArray(rows)) return '';
       const confirmedKeys = new Set(
-        (Array.isArray(entry.confirmedWork) ? entry.confirmedWork : [])
+        (Array.isArray(entry.confirmedItems) ? entry.confirmedItems : (Array.isArray(entry.confirmedWork) ? entry.confirmedWork : []))
           .map(r => typeof r?.label === 'string' ? r.label.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('el') : '')
           .filter(Boolean)
       );
@@ -190,7 +205,8 @@
     const notesBlock = (Array.isArray(entry.transferredNotes) && entry.transferredNotes.length)
       ? transferredNotesMarkup()
       : (entry.lifecycle === 'cancelled' ? '' : unconfirmedWork(entry.requestedWork));
-    const body = confirmedWorkMarkup(entry.confirmedWork, escape) +
+    const itemsToShow = Array.isArray(entry.confirmedItems) ? entry.confirmedItems : entry.confirmedWork;
+    const body = confirmedWorkMarkup(itemsToShow, escape) +
       notesBlock +
       timeline +
       control;
@@ -416,9 +432,14 @@
     serviceHub.innerHTML = `
       <div class="sb-hub-header">
         <h2 id="sbServiceHubTitle">Ενότητα Service</h2>
-        <p>Παρακολούθηση μηχανών που χρειάζονται συντήρηση, βρίσκονται στο συνεργείο ή ολοκληρώθηκαν.</p>
+        <p>Παρακολούθηση μηχανών που χρειάζονται συντήρηση, βρίσκονται στο συνεργείο, ιστορικό ή ανταλλακτικά.</p>
       </div>
-      <div class="sb-hub-list">
+      <div class="sb-seg-tabs" id="sbServiceTabs" role="tablist" aria-label="Προβολές Service">
+        <button type="button" class="sb-seg-tab active" data-sb-svc-tab="overview" aria-selected="true">Εκκρεμότητες</button>
+        <button type="button" class="sb-seg-tab" data-sb-svc-tab="history" aria-selected="false">Ιστορικό</button>
+        <button type="button" class="sb-seg-tab" data-sb-svc-tab="parts" aria-selected="false">Ανταλλακτικά</button>
+      </div>
+      <div class="sb-hub-list" id="sbServiceOverviewPanel">
         <button type="button" class="sb-hub-card" data-sb-hub="attention">
           ${iconBox('alert-circle')}
           <span class="sb-hub-copy">
@@ -446,6 +467,34 @@
           <span class="sb-hub-count" id="sbHubDoneCount">0</span>
           ${svgIcon('chevron-right')}
         </button>
+      </div>
+      <div class="sb-fleet-parts-panel" id="sbFleetPartsPanel" hidden>
+        <div class="sb-parts-head-row">
+          <div class="sb-seg-tabs sb-seg-tabs-sm" id="sbFpMode" role="tablist" aria-label="Λειτουργία ανταλλακτικών">
+            <button type="button" class="sb-seg-tab active" data-sb-fp-mode="events" aria-selected="true">Ιστορικό</button>
+            <button type="button" class="sb-seg-tab" data-sb-fp-mode="compare" aria-selected="false">Σύγκριση διάρκειας ζωής</button>
+          </div>
+        </div>
+        <div class="sb-parts-toolbar">
+          <input id="sbFpSearch" type="search" placeholder="Αναζήτηση ανταλλακτικού, μάρκας ή κωδικού..." aria-label="Αναζήτηση ανταλλακτικού στόλου">
+        </div>
+        <div class="sb-parts-filters" id="sbFpFilters">
+          <label class="sb-filter-field"><span>Από</span><input id="sbFpFrom" type="date"></label>
+          <label class="sb-filter-field"><span>Έως</span><input id="sbFpTo" type="date"></label>
+          <label class="sb-filter-field"><span>Πινακίδα</span><select id="sbFpPlate"><option value="">Όλες</option></select></label>
+          <label class="sb-filter-field"><span>Μάρκα</span><select id="sbFpMake"><option value="">Όλες</option></select></label>
+          <label class="sb-filter-field"><span>Μοντέλο</span><select id="sbFpModel"><option value="">Όλα</option></select></label>
+          <button type="button" class="ghost-button sb-clear-filters-btn" id="sbFpClearBtn">Καθαρισμός φίλτρων</button>
+        </div>
+        <div class="sb-chip-row" id="sbFpCats" aria-label="Κατηγορίες ανταλλακτικών"></div>
+        <div class="sb-compare-controls" id="sbFpCompareControls" hidden>
+          <div class="sb-chip-row" id="sbFpComp"></div>
+          <div class="sb-sort-row">
+            <button type="button" class="secondary-button sb-sort-btn active" data-sb-fp-sort="avg_desc">Μεγαλύτερο διάστημα ↓</button>
+            <button type="button" class="secondary-button sb-sort-btn" data-sb-fp-sort="avg_asc">Μικρότερο διάστημα ↑</button>
+          </div>
+        </div>
+        <div id="sbFpResults" class="sb-parts-results"></div>
       </div>`;
     app.append(serviceHub);
 
@@ -832,6 +881,9 @@
           maintTab.classList.remove('active');
           maintTab.setAttribute('aria-pressed', 'false');
           origSetBikeTab(name, move);
+          if (name === 'history' && doc.getElementById('sbBikeHistoryMode')?.dataset.mode === 'parts') {
+            loadBikePartsPanel().catch(() => {});
+          }
         };
         if (typeof origSetBikeContext === 'function') {
           root.FleetUI.setBikeContext = id => {
@@ -840,6 +892,9 @@
             maintPanel.hidden = activeTab !== 'maintenance';
             maintTab.classList.toggle('active', activeTab === 'maintenance');
             maintTab.setAttribute('aria-pressed', String(activeTab === 'maintenance'));
+            if (activeTab === 'history' && doc.getElementById('sbBikeHistoryMode')?.dataset.mode === 'parts') {
+              loadBikePartsPanel().catch(() => {});
+            }
           };
         }
         detailTabs.addEventListener('click', e => {
@@ -1114,6 +1169,7 @@
         doc.querySelectorAll('#app > .view').forEach(v => v.classList.add('is-hidden'));
         serviceHub.classList.remove('is-hidden');
         updateServiceHubCounts();
+        setServiceHubTab(fleetPartsState.tab === 'parts' ? 'parts' : 'overview');
         setActiveRoute('service');
         root.scrollTo?.(0, 0);
         return;
@@ -1276,6 +1332,457 @@
       }
       workshopDialog.showModal();
     }
+
+    // --- 8.5 Parts History & Fleet Comparison Controller (#183) ---
+    const historyPanel = doc.querySelector('[data-ui-bike-panel="history"]');
+    const detailHistEl = doc.getElementById('detailHistory');
+    const bikePartsState = { mode: 'all', q: '', category: '', comparableKey: '', lastBikeId: '' };
+    const fleetPartsState = { tab: 'overview', mode: 'events', q: '', category: '', comparableKey: '', dateFrom: '', dateTo: '', plate: '', make: '', model: '', sort: 'avg_desc' };
+    let returnContext = null; // { kind: 'bike-parts' | 'fleet-parts' }
+
+    function formatEuroCents(cents) {
+      if (!Number.isSafeInteger(cents)) return '';
+      return (cents / 100).toFixed(2).replace('.', ',') + ' €';
+    }
+    function formatKmNum(km) {
+      if (!Number.isSafeInteger(km)) return 'Μη διαθέσιμο';
+      return km.toLocaleString('el-GR') + ' χλμ.';
+    }
+    function formatDateGrShort(iso) {
+      return root.FleetMaintenanceEngine?.formatDateGr?.(iso) || iso || '—';
+    }
+
+    if (historyPanel && detailHistEl && !doc.getElementById('sbBikeHistoryMode')) {
+      const modeBar = doc.createElement('div');
+      modeBar.id = 'sbBikeHistoryMode';
+      modeBar.className = 'sb-seg-tabs sb-seg-tabs-bike';
+      modeBar.dataset.mode = 'all';
+      modeBar.innerHTML = `
+        <button type="button" class="sb-seg-tab active" data-sb-bh-mode="all" aria-selected="true">Όλα τα service</button>
+        <button type="button" class="sb-seg-tab" data-sb-bh-mode="parts" aria-selected="false">Ανταλλακτικά</button>`;
+      const returnBanner = doc.createElement('div');
+      returnBanner.id = 'sbBikePartsReturnBanner';
+      returnBanner.className = 'sb-return-banner';
+      returnBanner.hidden = true;
+      returnBanner.innerHTML = `<button type="button" class="secondary-button" id="sbBpBackToPartsBtn">← Επιστροφή στα Ανταλλακτικά</button>`;
+      const bikePartsPanel = doc.createElement('div');
+      bikePartsPanel.id = 'sbBikePartsPanel';
+      bikePartsPanel.className = 'sb-bike-parts-panel';
+      bikePartsPanel.hidden = true;
+      bikePartsPanel.innerHTML = `
+        <div class="sb-parts-toolbar">
+          <input id="sbBpSearch" type="search" placeholder="Αναζήτηση ανταλλακτικού (π.χ. σιαγώνες, λάστιχα, C7HSA)..." aria-label="Αναζήτηση ανταλλακτικών μηχανής">
+        </div>
+        <div class="sb-chip-row" id="sbBpCats" aria-label="Κατηγορίες ανταλλακτικών μηχανής"></div>
+        <div id="sbBpCompWrap" class="sb-comp-wrap" hidden>
+          <small class="sb-parts-hint">Επίλεξε συγκεκριμένο τύπο/διάσταση για συγκρίσιμα διαστήματα χλμ.:</small>
+          <div class="sb-chip-row" id="sbBpComp"></div>
+        </div>
+        <div id="sbBpMetrics" class="sb-parts-metrics"></div>
+        <div id="sbBpTimeline" class="sb-parts-timeline"></div>`;
+      detailHistEl.before(modeBar, returnBanner, bikePartsPanel);
+
+      modeBar.addEventListener('click', e => {
+        const btn = e.target.closest('[data-sb-bh-mode]');
+        if (!btn) return;
+        setBikeHistoryMode(btn.dataset.sbBhMode);
+      });
+
+      returnBanner.addEventListener('click', async e => {
+        if (!e.target.closest('#sbBpBackToPartsBtn')) return;
+        const ctx = returnContext;
+        returnContext = null;
+        returnBanner.hidden = true;
+        doc.querySelectorAll('.sb-entry-highlight').forEach(el => el.classList.remove('sb-entry-highlight'));
+        if (ctx?.kind === 'fleet-parts') {
+          doc.getElementById('detailBackButton')?.click();
+          openSection('service');
+          setServiceHubTab('parts');
+          return;
+        }
+        setBikeHistoryMode('parts');
+      });
+
+      let bpTimer = null;
+      doc.getElementById('sbBpSearch')?.addEventListener('input', e => {
+        bikePartsState.q = e.target.value || '';
+        clearTimeout(bpTimer);
+        bpTimer = setTimeout(() => loadBikePartsPanel().catch(() => {}), 140);
+      });
+      doc.getElementById('sbBpCats')?.addEventListener('click', e => {
+        const chip = e.target.closest('[data-sb-bp-cat]');
+        if (!chip) return;
+        const key = chip.dataset.sbBpCat || '';
+        bikePartsState.category = bikePartsState.category === key ? '' : key;
+        bikePartsState.comparableKey = '';
+        loadBikePartsPanel().catch(() => {});
+      });
+      doc.getElementById('sbBpComp')?.addEventListener('click', e => {
+        const chip = e.target.closest('[data-sb-bp-comp]');
+        if (!chip) return;
+        const key = chip.dataset.sbBpComp || '';
+        bikePartsState.comparableKey = bikePartsState.comparableKey === key ? '' : key;
+        loadBikePartsPanel().catch(() => {});
+      });
+      doc.getElementById('sbBpTimeline')?.addEventListener('click', e => {
+        const row = e.target.closest('[data-sb-bp-service]');
+        if (!row) return;
+        const sid = row.dataset.sbBpService;
+        returnContext = { kind: 'bike-parts' };
+        setBikeHistoryMode('all');
+        highlightServiceCard(sid, '← Επιστροφή στα Ανταλλακτικά');
+      });
+    }
+
+    function setBikeHistoryMode(mode) {
+      bikePartsState.mode = mode === 'parts' ? 'parts' : 'all';
+      const bar = doc.getElementById('sbBikeHistoryMode');
+      const panel = doc.getElementById('sbBikePartsPanel');
+      const ret = doc.getElementById('sbBikePartsReturnBanner');
+      if (bar) {
+        bar.dataset.mode = bikePartsState.mode;
+        bar.querySelectorAll('[data-sb-bh-mode]').forEach(b => {
+          const on = b.dataset.sbBhMode === bikePartsState.mode;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+      }
+      if (detailHistEl) detailHistEl.hidden = bikePartsState.mode === 'parts';
+      if (panel) panel.hidden = bikePartsState.mode !== 'parts';
+      if (bikePartsState.mode === 'parts') {
+        if (ret) ret.hidden = true;
+        loadBikePartsPanel().catch(() => {});
+      }
+    }
+
+    function highlightServiceCard(serviceId, backLabel) {
+      const ret = doc.getElementById('sbBikePartsReturnBanner');
+      const btn = doc.getElementById('sbBpBackToPartsBtn');
+      if (ret && btn) {
+        btn.textContent = backLabel || '← Επιστροφή στα Ανταλλακτικά';
+        ret.hidden = false;
+      }
+      doc.querySelectorAll('.sb-entry-highlight').forEach(el => el.classList.remove('sb-entry-highlight'));
+      if (!serviceId) return;
+      const target = detailHistEl?.querySelector(`[data-history-entry="${CSS?.escape ? CSS.escape(serviceId) : serviceId}"]`);
+      if (target) {
+        target.classList.add('sb-entry-highlight');
+        target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      }
+    }
+
+    async function loadBikePartsPanel() {
+      const bikeId = root.FleetSlateData?.getActiveBikeId?.();
+      const catsEl = doc.getElementById('sbBpCats');
+      const compWrap = doc.getElementById('sbBpCompWrap');
+      const compEl = doc.getElementById('sbBpComp');
+      const metricsEl = doc.getElementById('sbBpMetrics');
+      const timelineEl = doc.getElementById('sbBpTimeline');
+      if (!bikeId || !catsEl || !metricsEl || !timelineEl) return;
+      if (bikePartsState.lastBikeId && bikePartsState.lastBikeId !== bikeId) {
+        bikePartsState.q = '';
+        bikePartsState.category = '';
+        bikePartsState.comparableKey = '';
+        const sIn = doc.getElementById('sbBpSearch');
+        if (sIn) sIn.value = '';
+      }
+      bikePartsState.lastBikeId = bikeId;
+
+      const qs = new URLSearchParams({ bikeId });
+      if (bikePartsState.q) qs.set('q', bikePartsState.q);
+      if (bikePartsState.category) qs.set('category', bikePartsState.category);
+      if (bikePartsState.comparableKey) qs.set('comparableKey', bikePartsState.comparableKey);
+
+      metricsEl.innerHTML = '<p class="sb-parts-loading">Φόρτωση ανταλλακτικών…</p>';
+      let data;
+      try {
+        data = await root.FleetFollowupAdapter.api('/api/admin/parts-history?' + qs.toString(), { forceRead: true });
+      } catch (err) {
+        metricsEl.innerHTML = `<p style="color:var(--sb-danger);">${esc(err?.message || 'Αποτυχία φόρτωσης.')}</p>`;
+        timelineEl.innerHTML = '';
+        return;
+      }
+
+      const cats = Array.isArray(data.categories) ? data.categories : [];
+      catsEl.innerHTML = `<button type="button" class="sb-chip${!bikePartsState.category ? ' active' : ''}" data-sb-bp-cat="">Όλα (${data.totalEvents || 0})</button>` +
+        cats.map(c => `<button type="button" class="sb-chip${bikePartsState.category === c.key ? ' active' : ''}" data-sb-bp-cat="${esc(c.key)}">${esc(c.label)} · ${c.count}</button>`).join('');
+
+      const compOpts = Array.isArray(data.comparableOptions) ? data.comparableOptions : [];
+      if (compWrap && compEl) {
+        if (compOpts.length > 1 && (bikePartsState.category || bikePartsState.q)) {
+          compWrap.hidden = false;
+          compEl.innerHTML = `<button type="button" class="sb-chip${!bikePartsState.comparableKey ? ' active' : ''}" data-sb-bp-comp="">Όλοι οι τύποι</button>` +
+            compOpts.map(o => `<button type="button" class="sb-chip${bikePartsState.comparableKey === o.key ? ' active' : ''}" data-sb-bp-comp="${esc(o.key)}">${esc(o.label)} (${o.count})</button>`).join('');
+        } else {
+          compWrap.hidden = true;
+          compEl.innerHTML = '';
+        }
+      }
+
+      const sum = data.summary || {};
+      const singleComparable = Boolean(data.selectedComparable);
+      const lastDate = formatDateGrShort(sum.lastChangeDate);
+      const lastKmTxt = Number.isSafeInteger(sum.lastChangeKm) ? formatKmNum(sum.lastChangeKm) : 'Άγνωστα χλμ.';
+      const avgTxt = singleComparable
+        ? (sum.avgIntervalKm !== null ? formatKmNum(sum.avgIntervalKm) : (sum.statusLabel || 'Ανεπαρκές ιστορικό'))
+        : (compOpts.length > 1 ? 'Επίλεξε συγκεκριμένο ανταλλακτικό' : '—');
+      const sinceTxt = singleComparable && Number.isSafeInteger(sum.kmSinceLastChange)
+        ? formatKmNum(sum.kmSinceLastChange)
+        : '—';
+
+      metricsEl.innerHTML = `
+        <div class="sb-parts-summary-card">
+          ${compOpts.find(c => c.key === data.selectedComparable)?.label ? `<strong class="sb-parts-summary-title">${esc(compOpts.find(c => c.key === data.selectedComparable).label)}</strong>` : ''}
+          <div class="sb-parts-summary-grid">
+            <div><span>Τελευταία αλλαγή</span><strong>${esc(sum.lastChangeDate ? `${lastDate} · ${lastKmTxt}` : 'Καμία καταγραφή')}</strong></div>
+            <div><span>Χλμ. από τελευταία αλλαγή</span><strong>${esc(sinceTxt)}</strong></div>
+            <div><span>Μέσο καταγεγραμμένο διάστημα αλλαγών</span><strong>${esc(avgTxt)}</strong>${sum.smallSample ? '<small class="sb-small-sample">Μικρό δείγμα (1 διάστημα)</small>' : ''}</div>
+          </div>
+          ${data.requiresComparableSelection ? '<p class="sb-parts-hint" style="margin:6px 0 0;">Η κατηγορία περιλαμβάνει διαφορετικά μεγέθη/θέσεις. Επίλεξε συγκεκριμένο ανταλλακτικό παραπάνω για αριθμητικούς δείκτες.</p>' : ''}
+        </div>`;
+
+      const events = Array.isArray(data.events) ? data.events : [];
+      if (!events.length) {
+        timelineEl.innerHTML = '<p class="sb-parts-empty">Δεν βρέθηκαν επιβεβαιωμένες καταγραφές ανταλλακτικών.</p>';
+        return;
+      }
+      timelineEl.innerHTML = events.map(ev => {
+        const dt = formatDateGrShort(ev.date);
+        const kmStr = ev.km !== null ? formatKmNum(ev.km) : 'Άγνωστα χλμ.';
+        const costStr = ev.costCents !== null ? ` · ${formatEuroCents(ev.costCents)}` : '';
+        const qtyStr = ev.quantity > 1 ? ` ×${ev.quantity}` : '';
+        const badge = ev.invoicedOnly ? '<span class="sb-item-kind-pill">Τιμολόγιο</span>' : '';
+        const deltaHtml = ev.deltaKm !== null
+          ? `<div class="sb-parts-delta">${ev.deltaKm.toLocaleString('el-GR')} χλμ. από προηγούμενη αλλαγή</div>`
+          : (ev.deltaInvalidReason ? '<div class="sb-parts-delta is-muted">Διάστημα μη διαθέσιμο (κενό/reset χλμ.)</div>' : '');
+        return `
+          <button type="button" class="sb-parts-timeline-item" data-sb-bp-service="${esc(ev.serviceId)}">
+            <div class="sb-parts-item-main">
+              <strong>${esc(dt)} · ${esc(kmStr)}${esc(costStr)}</strong>
+              <span>${esc(ev.label + qtyStr)} ${badge}${ev.supplier ? ` · ${esc(ev.supplier)}` : ''}</span>
+            </div>
+            ${svgIcon('chevron-right')}
+          </button>${deltaHtml}`;
+      }).join('');
+    }
+
+    function setServiceHubTab(tabName) {
+      fleetPartsState.tab = ['overview', 'history', 'parts'].includes(tabName) ? tabName : 'overview';
+      const ov = doc.getElementById('sbServiceOverviewPanel');
+      const fp = doc.getElementById('sbFleetPartsPanel');
+      doc.querySelectorAll('#sbServiceTabs [data-sb-svc-tab]').forEach(btn => {
+        const on = btn.dataset.sbSvcTab === fleetPartsState.tab;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', String(on));
+      });
+      if (fleetPartsState.tab === 'history') {
+        fleetPartsState.tab = 'overview';
+        if (ov) ov.hidden = false;
+        if (fp) fp.hidden = true;
+        serviceHub.classList.add('is-hidden');
+        doc.getElementById('serviceOrderButton')?.click();
+        return;
+      }
+      if (ov) ov.hidden = fleetPartsState.tab !== 'overview';
+      if (fp) fp.hidden = fleetPartsState.tab !== 'parts';
+      if (fleetPartsState.tab === 'parts') {
+        loadFleetPartsPanel().catch(() => {});
+      }
+    }
+
+    doc.getElementById('sbServiceTabs')?.addEventListener('click', e => {
+      const btn = e.target.closest('[data-sb-svc-tab]');
+      if (!btn) return;
+      setServiceHubTab(btn.dataset.sbSvcTab);
+    });
+    doc.getElementById('sbFpMode')?.addEventListener('click', e => {
+      const btn = e.target.closest('[data-sb-fp-mode]');
+      if (!btn) return;
+      fleetPartsState.mode = btn.dataset.sbFpMode === 'compare' ? 'compare' : 'events';
+      doc.querySelectorAll('#sbFpMode [data-sb-fp-mode]').forEach(b => {
+        const on = b.dataset.sbFpMode === fleetPartsState.mode;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', String(on));
+      });
+      const cc = doc.getElementById('sbFpCompareControls');
+      if (cc) cc.hidden = fleetPartsState.mode !== 'compare';
+      loadFleetPartsPanel().catch(() => {});
+    });
+    let fpTimer = null;
+    doc.getElementById('sbFpSearch')?.addEventListener('input', e => {
+      fleetPartsState.q = e.target.value || '';
+      clearTimeout(fpTimer);
+      fpTimer = setTimeout(() => loadFleetPartsPanel().catch(() => {}), 140);
+    });
+    [['sbFpFrom', 'dateFrom'], ['sbFpTo', 'dateTo'], ['sbFpPlate', 'plate'], ['sbFpMake', 'make'], ['sbFpModel', 'model']].forEach(([id, key]) => {
+      doc.getElementById(id)?.addEventListener('change', e => {
+        fleetPartsState[key] = e.target.value || '';
+        loadFleetPartsPanel().catch(() => {});
+      });
+    });
+    doc.getElementById('sbFpClearBtn')?.addEventListener('click', () => {
+      Object.assign(fleetPartsState, { q: '', category: '', comparableKey: '', dateFrom: '', dateTo: '', plate: '', make: '', model: '' });
+      ['sbFpSearch', 'sbFpFrom', 'sbFpTo', 'sbFpPlate', 'sbFpMake', 'sbFpModel'].forEach(id => {
+        const el = doc.getElementById(id);
+        if (el) el.value = '';
+      });
+      loadFleetPartsPanel().catch(() => {});
+    });
+    doc.getElementById('sbFpCats')?.addEventListener('click', e => {
+      const chip = e.target.closest('[data-sb-fp-cat]');
+      if (!chip) return;
+      const k = chip.dataset.sbFpCat || '';
+      fleetPartsState.category = fleetPartsState.category === k ? '' : k;
+      fleetPartsState.comparableKey = '';
+      loadFleetPartsPanel().catch(() => {});
+    });
+    doc.getElementById('sbFpComp')?.addEventListener('click', e => {
+      const chip = e.target.closest('[data-sb-fp-comp]');
+      if (!chip) return;
+      fleetPartsState.comparableKey = chip.dataset.sbFpComp || '';
+      loadFleetPartsPanel().catch(() => {});
+    });
+    doc.getElementById('sbFpCompareControls')?.addEventListener('click', e => {
+      const btn = e.target.closest('[data-sb-fp-sort]');
+      if (!btn) return;
+      fleetPartsState.sort = btn.dataset.sbFpSort;
+      doc.querySelectorAll('[data-sb-fp-sort]').forEach(b => b.classList.toggle('active', b === btn));
+      loadFleetPartsPanel().catch(() => {});
+    });
+    doc.getElementById('sbFpResults')?.addEventListener('click', async e => {
+      const row = e.target.closest('[data-sb-fp-open-bike]');
+      if (!row) return;
+      const bId = row.dataset.sbFpOpenBike;
+      const sId = row.dataset.sbFpOpenService;
+      returnContext = { kind: 'fleet-parts' };
+      serviceHub.classList.add('is-hidden');
+      setBikeHistoryMode('all');
+      await root.FleetSlateData?.openBikeAtService?.(bId, sId);
+      highlightServiceCard(sId, '← Επιστροφή στα Ανταλλακτικά στόλου');
+    });
+
+    function fillSelect(sel, values, emptyLabel, current) {
+      if (!sel) return;
+      const opts = [`<option value="">${emptyLabel}</option>`].concat(
+        (values || []).map(v => `<option value="${esc(v)}"${v === current ? ' selected' : ''}>${esc(v)}</option>`)
+      );
+      sel.innerHTML = opts.join('');
+    }
+
+    async function loadFleetPartsPanel() {
+      const catsEl = doc.getElementById('sbFpCats');
+      const compEl = doc.getElementById('sbFpComp');
+      const compCtrl = doc.getElementById('sbFpCompareControls');
+      const resEl = doc.getElementById('sbFpResults');
+      if (!catsEl || !resEl) return;
+
+      const qs = new URLSearchParams({ sort: fleetPartsState.sort });
+      if (fleetPartsState.q) qs.set('q', fleetPartsState.q);
+      if (fleetPartsState.category) qs.set('category', fleetPartsState.category);
+      if (fleetPartsState.comparableKey) qs.set('comparableKey', fleetPartsState.comparableKey);
+      if (fleetPartsState.dateFrom) qs.set('dateFrom', fleetPartsState.dateFrom);
+      if (fleetPartsState.dateTo) qs.set('dateTo', fleetPartsState.dateTo);
+      if (fleetPartsState.plate) qs.set('plate', fleetPartsState.plate);
+      if (fleetPartsState.make) qs.set('make', fleetPartsState.make);
+      if (fleetPartsState.model) qs.set('model', fleetPartsState.model);
+
+      resEl.innerHTML = '<p class="sb-parts-loading">Φόρτωση ανταλλακτικών στόλου…</p>';
+      let data;
+      try {
+        data = await root.FleetFollowupAdapter.api('/api/admin/parts-history?' + qs.toString(), { forceRead: true });
+      } catch (err) {
+        resEl.innerHTML = `<p style="color:var(--sb-danger);">${esc(err?.message || 'Σφάλμα φόρτωσης.')}</p>`;
+        return;
+      }
+
+      fillSelect(doc.getElementById('sbFpPlate'), data.filterOptions?.plates, 'Όλες', fleetPartsState.plate);
+      fillSelect(doc.getElementById('sbFpMake'), data.filterOptions?.makes, 'Όλες', fleetPartsState.make);
+      fillSelect(doc.getElementById('sbFpModel'), data.filterOptions?.models, 'Όλα', fleetPartsState.model);
+
+      const cats = Array.isArray(data.categories) ? data.categories : [];
+      catsEl.innerHTML = `<button type="button" class="sb-chip${!fleetPartsState.category ? ' active' : ''}" data-sb-fp-cat="">Όλα (${data.totalEvents || 0})</button>` +
+        cats.map(c => `<button type="button" class="sb-chip${fleetPartsState.category === c.key ? ' active' : ''}" data-sb-fp-cat="${esc(c.key)}">${esc(c.label)} · ${c.count}</button>`).join('');
+
+      const compOpts = Array.isArray(data.comparableOptions) ? data.comparableOptions : [];
+      if (fleetPartsState.mode === 'compare') {
+        if (compCtrl) compCtrl.hidden = false;
+        if (!fleetPartsState.comparableKey && compOpts.length) {
+          fleetPartsState.comparableKey = compOpts[0].key;
+          if (compOpts.length > 1) return loadFleetPartsPanel();
+        }
+        if (compEl) {
+          compEl.innerHTML = compOpts.map(o => `<button type="button" class="sb-chip${(fleetPartsState.comparableKey || data.selectedComparable) === o.key ? ' active' : ''}" data-sb-fp-comp="${esc(o.key)}">${esc(o.label)} (${o.count})</button>`).join('');
+        }
+        const cmp = data.comparison || {};
+        const intLbl = cmp.sampleIntervals === 1 ? '1 διάστημα' : `${cmp.sampleIntervals} διαστήματα`;
+        const bikeLbl = cmp.sampleBikes === 1 ? '1 όχημα' : `${cmp.sampleBikes} οχήματα`;
+        const fleetAvgTxt = cmp.fleetAvgKm !== null && cmp.fleetAvgKm !== undefined
+          ? `${formatKmNum(cmp.fleetAvgKm)} <small>(${intLbl} · ${bikeLbl})</small>`
+          : 'Ανεπαρκές ιστορικό στόλου';
+        const periodHtml = (fleetPartsState.dateFrom || fleetPartsState.dateTo) && data.periodRuleNote
+          ? `<p class="sb-parts-hint">${esc(data.periodRuleNote)}</p>` : '';
+        const rows = Array.isArray(cmp.rows) ? cmp.rows : [];
+        const rowsHtml = rows.length
+          ? rows.map(r => `
+              <div class="sb-compare-card" data-sb-compare-bike="${esc(r.bikeId)}">
+                <div class="sb-compare-top">
+                  <strong>${esc(r.plate)}</strong>
+                  <span class="sb-compare-avg">${r.avgIntervalKm !== null ? esc(formatKmNum(r.avgIntervalKm)) : esc(r.statusLabel || 'Ανεπαρκές ιστορικό')}</span>
+                </div>
+                <div class="sb-compare-meta">
+                  <span>Επιβεβαιωμένες αλλαγές: ${r.confirmedCount} · Έγκυρα διαστήματα: ${r.validIntervalCount}</span>
+                  ${r.smallSample ? '<span class="sb-small-sample">Μικρό δείγμα</span>' : ''}
+                </div>
+                <div class="sb-compare-meta">
+                  <span>Τελευταίο διάστημα: ${r.lastIntervalKm !== null ? esc(formatKmNum(r.lastIntervalKm)) : '—'}</span>
+                  <span>Τελευταίο service: ${esc(formatDateGrShort(r.lastChangeDate))}</span>
+                </div>
+                ${r.kmSinceLastChange !== null ? `<div class="sb-compare-since">Χλμ. από τελευταία αλλαγή: ${esc(formatKmNum(r.kmSinceLastChange))} (ανολοκλήρωτο)</div>` : ''}
+              </div>`).join('')
+          : '<p class="sb-parts-empty">Επίλεξε κατηγορία ή ανταλλακτικό για σύγκριση διάρκειας ζωής μεταξύ οχημάτων.</p>';
+
+        resEl.innerHTML = `
+          <div class="sb-parts-summary-card">
+            <strong class="sb-parts-summary-title">${esc(cmp.comparableLabel || 'Σύγκριση ανταλλακτικού')}</strong>
+            <div class="sb-fleet-avg-line"><span>Μέσος όρος στόλου:</span> <strong>${fleetAvgTxt}</strong></div>
+            ${periodHtml}
+            <p class="sb-parts-disclaimer">${esc(cmp.disclaimer || '')}</p>
+          </div>
+          <div class="sb-compare-list">${rowsHtml}</div>`;
+        return;
+      }
+
+      if (compCtrl) compCtrl.hidden = true;
+      const events = Array.isArray(data.events) ? data.events : [];
+      if (!events.length) {
+        resEl.innerHTML = '<p class="sb-parts-empty">Δεν βρέθηκαν επιβεβαιωμένες καταγραφές για τα επιλεγμένα φίλτρα.</p>';
+        return;
+      }
+      resEl.innerHTML = `<div class="sb-parts-timeline">${events.map(ev => {
+        const dt = formatDateGrShort(ev.date);
+        const kmStr = ev.km !== null ? formatKmNum(ev.km) : 'Άγνωστα χλμ.';
+        const costStr = ev.costCents !== null ? ` · ${formatEuroCents(ev.costCents)}` : '';
+        const qtyStr = ev.quantity > 1 ? ` ×${ev.quantity}` : '';
+        const badge = ev.invoicedOnly ? '<span class="sb-item-kind-pill">Τιμολόγιο</span>' : '';
+        return `
+          <button type="button" class="sb-parts-timeline-item" data-sb-fp-open-bike="${esc(ev.bikeId)}" data-sb-fp-open-service="${esc(ev.serviceId)}">
+            <div class="sb-parts-item-main">
+              <strong>${esc(ev.plate)} · ${esc(dt)} · ${esc(kmStr)}${esc(costStr)}</strong>
+              <span>${esc(ev.label + qtyStr)} ${badge}${ev.supplier ? ` · ${esc(ev.supplier)}` : ''}</span>
+            </div>
+            ${svgIcon('chevron-right')}
+          </button>`;
+      }).join('')}</div>`;
+    }
+
+    root.addEventListener('fleet:sync-updated', () => {
+      if (!serviceHub.classList.contains('is-hidden') && fleetPartsState.tab === 'parts') {
+        loadFleetPartsPanel().catch(() => {});
+      }
+      if (doc.getElementById('sbBikeHistoryMode')?.dataset.mode === 'parts') {
+        loadBikePartsPanel().catch(() => {});
+      }
+    });
 
     // --- 9. Invoices Nav Badge & Clean Hub Actions (§3 & §8) ---
     function renderInvoiceSummary(summary) {

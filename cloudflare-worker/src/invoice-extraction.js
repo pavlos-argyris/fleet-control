@@ -55,17 +55,33 @@ export function parseInvoiceText(value) {
   };
   if (!text.trim() || /^\s*[\[{]/.test(text)) return {data: {}, fields: {}, problems: [{field:'document',code:'no-document-text',message:'Δεν υπάρχει ανεξάρτητο αναγνώσιμο κείμενο του εγγράφου.'}], completeTable:false, rowCount:0, version:INVOICE_RULES_VERSION};
   if (original.length > MAX_INVOICE_TEXT) issue('document', 'text-limit', 'Το κείμενο υπερβαίνει το όριο ανάγνωσης· χρειάζεται έλεγχος του πλήρους PDF.');
-  const plates = [], kms = [], comments = [], dates = [], dateEvidence = [], declaredCounts = [], numbers = [], suppliers = [], money = {netAmount:[],vatAmount:[],totalAmount:[]};
+  const plates = [], kms = [], comments = [], dates = [], dateEvidence = [], declaredCounts = [], numbers = [], suppliers = [], recipients = [], money = {netAmount:[],vatAmount:[],totalAmount:[]};
+  let partySection = '';
   for (let i = 0; i < rows.length; i++) {
     // Label/date/money rules do not apply to item-code rows. Avoid repeated
     // Unicode normalization and header regexes for hundreds of invoice items.
     const row = plainRow(rows[i]);
     if(itemCode.test(row))continue;
     const label = fold(row);
+    if (/^(?:στοιχεια\s+(?:εκδοτη|πωλητη|προμηθευτη)|εκδοτης|πωλητης)\s*:?$/.test(label)) { partySection = 'issuer'; continue; }
+    if (/^(?:στοιχεια\s+(?:πελατη|ληπτη|αποδεκτη|αγοραστη)|πελατης|ληπτης|αποδεκτης|αγοραστης)\s*:?$/.test(label)) { partySection = 'recipient'; continue; }
+    if (/^στοιχεια\s+/.test(label) || tableHeader.test(label)) partySection = '';
     const declaredCount=label.match(/^(?:συνολο\s+γραμμων|πληθος\s+(?:γραμμων|ειδων)|total\s+lines)\s*:?\s*(\d+)$/);
     if(declaredCount)declaredCounts.push(Number(declaredCount[1]));
-    const supplierLabel=label.match(/^(?:προμηθευτης|εκδοτης|επωνυμια\s+εκδοτη|supplier)\s*:\s*/);
-    if(supplierLabel){const name=row.slice(supplierLabel[0].length).trim();if(name.length>2&&name.length<=240)suppliers.push(name);}
+    const recipientLabel=label.match(/^(?:πελατης|ληπτης|αποδεκτης|αγοραστης|επωνυμια\s+(?:πελατη|ληπτη)|customer|recipient)\s*:\s*/);
+    if(recipientLabel){partySection='recipient';const rName=row.slice(recipientLabel[0].length).trim();if(rName.length>2&&rName.length<=240)recipients.push(rName);continue;}
+    const supplierLabel=label.match(/^(?:προμηθευτης|εκδοτης|πωλητης|επωνυμια\s+(?:εκδοτη|προμηθευτη|πωλητη)|supplier|issuer)\s*:\s*/);
+    if(supplierLabel){const name=row.slice(supplierLabel[0].length).trim();if(name.length>2&&name.length<=240&&partySection!=='recipient')suppliers.push(name);}
+    else {
+      const entityLabel=label.match(/^(?:επωνυμια|ονομασια)\s*:\s*/);
+      if(entityLabel){
+        const name=row.slice(entityLabel[0].length).trim();
+        if(name.length>2&&name.length<=240){
+          if(partySection==='issuer')suppliers.push(name);
+          else if(partySection==='recipient')recipients.push(name);
+        }
+      }
+    }
     if (/^σχολια(?=\s|:|$)/.test(label)) {
       let comment = row.replace(/^[^:]*?:\s*/, '');
       if (comment === row) comment = row.replace(/^σχ[όο]λια\s*/i, '');
@@ -125,7 +141,9 @@ export function parseInvoiceText(value) {
   accept('odometerKm', kms, comments.join('\n'));
   accept('invoiceDate', dates, dateEvidence.join('\n'));
   accept('invoiceNumber', numbers, numbers.join(' / '));
-  accept('supplier', suppliers, suppliers.join(' / '));
+  const recipientKeys = new Set(recipients.map(v => fold(v).replace(/\s+/g, ' ').trim()));
+  const safeSuppliers = suppliers.filter(s => !recipientKeys.has(fold(s).replace(/\s+/g, ' ').trim()));
+  accept('supplier', safeSuppliers, safeSuppliers.join(' / '));
   for (const field of Object.keys(money)) accept(field,money[field],money[field].join(' / '),invoiceCents);
   if (comments.length) found.comments = unique(comments).join('\n').slice(0,2000);
   const items = [], itemRows = [];

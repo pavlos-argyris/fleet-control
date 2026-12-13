@@ -15,7 +15,7 @@ import { fleetError, readBody, requireClassicId, sha256 } from '../shared/protoc
 import { workspaceAuthoritySql } from '../sync/workspace-authority.js';
 import { classicInvoiceJobState } from './classic-invoice-status.js';
 import { saveBikeMaintenanceOverride, saveCentralSettings } from '../maintenance/maintenance-settings.js';
-import { checkExistingInvoiceForJob, dismissInvoiceJob, manualLinkInvoiceJob, reopenInvoiceJob } from '../invoices/invoice-resolution.js';
+import { backfillInvoiceSuppliers, checkExistingInvoiceForJob, dismissInvoiceJob, manualLinkInvoiceJob, reopenInvoiceJob } from '../invoices/invoice-resolution.js';
 import { invoiceReason, queueUploadedInvoicePdf, submitFleetInvoiceRetry } from '../invoices/invoice-retry.js';
 import { restartFleetInvoiceJob } from '../invoices/invoice-jobs.js';
 import { classicSourcePhoto, uploadClassicDocument } from '../documents/classic-upload.js';
@@ -30,6 +30,7 @@ const checkExistingInvoicePath = 'admin/service-documents/check-existing';
 const manualLinkInvoicePath = 'admin/service-documents/manual-link';
 const dismissInvoicePath = 'admin/service-documents/dismiss';
 const reopenInvoicePath = 'admin/service-documents/reopen';
+const backfillSupplierPath = 'admin/suppliers/backfill';
 const restartInvoicePath = 'admin/service-documents/restart';
 const batchInvoicePath = 'admin/service-documents/retry-batch';
 const same = (value, other) => stableReviewJson(value) === stableReviewJson(other);
@@ -142,7 +143,7 @@ async function saveMileage(db,auth,mileage) {
     entry: result.bike.history.find(entry=>entry.id===mileage.id), version: result.version };
 }
 
-async function editHistory(db, auth, match, input) {
+async function editHistory(db, auth, match, input, lifecycleActive = false) {
   const id = requireClassicId(decodeURIComponent(match[1])), recordId = requireClassicId(decodeURIComponent(match[2]));
   if (!Number.isSafeInteger(input?.cloudMachineRevision)||input.cloudMachineRevision<1) throw invalid();
   const row = await db.prepare("SELECT kind,data FROM fleet_records WHERE kind IN ('service','mileage') AND machine_id=? AND record_id=? AND deleted=0")
@@ -155,7 +156,34 @@ async function editHistory(db, auth, match, input) {
   const data = historyFields({ ...input, notes },kind);
   const intent = { kind, machineId: id, recordId, revision: input.cloudRevision, data };
   const key = await operationId({...intent,machineRevision:input.cloudMachineRevision});
-  await applyFleetEdit(db,auth,{...intent,operationId:key},input.cloudMachineRevision);
+  const workshopChanged = kind === 'service' && lifecycleActive && !previous.serviceLifecycle &&
+    String(previous.workshop || '').trim() !== String(data.workshop || '').trim() && Boolean(String(data.workshop || '').trim());
+  if (workshopChanged) {
+    const command = { ...intent, operationId: key, expectedMachineRevision: input.cloudMachineRevision, manualWorkshop: true };
+    await applyFleetWorkspacePlan(db, auth, command, async at => {
+      const [svcRow, bikeRows] = await db.batch([
+        db.prepare("SELECT revision,data,deleted FROM fleet_records WHERE kind='service' AND machine_id=? AND record_id=?").bind(id, recordId),
+        db.prepare("SELECT revision,data,deleted FROM fleet_records WHERE kind='machine' AND machine_id=? AND record_id=?").bind(id, id),
+        db.prepare("SELECT data FROM fleet_records WHERE machine_id=? AND kind IN ('mileage','service') AND deleted=0 AND (kind<>'service' OR record_id<>?) LIMIT 1001").bind(id, recordId)
+      ]);
+      const cur = svcRow.results[0], mac = bikeRows.results[0];
+      if (!cur || cur.deleted || cur.revision !== input.cloudRevision) throw conflict();
+      if (!mac || mac.deleted || mac.revision !== input.cloudMachineRevision) throw conflict();
+      const beforeSvc = JSON.parse(cur.data);
+      const saved = {
+        ...beforeSvc, ...data, id: recordId, type: 'service', updatedAt: at,
+        serviceLifecycle: { phase: 'completed', sentOn: data.date, completion: { source: 'manual', at }, manualFields: { workshop: true } }
+      };
+      const metrics = serviceLifecycleMetrics(JSON.parse(mac.data), beforeSvc, saved, []);
+      metrics.updatedAt = at;
+      return [
+        fleetWorkspaceEvent({ kind: 'service', machineId: id, recordId }, cur, saved),
+        fleetWorkspaceEvent({ kind: 'machine', machineId: id, recordId: id }, mac, metrics)
+      ];
+    });
+  } else {
+    await applyFleetEdit(db, auth, { ...intent, operationId: key }, input.cloudMachineRevision);
+  }
   const result = await fleetClassicBike(db,id);
   return { ok: true, bike: result.bike, version: result.version };
 }
@@ -247,7 +275,7 @@ export async function routeFleetClassicWrite(request,env,respond) {
   }
   const maintenanceWritePaths = new Set([
     centralMaintenancePath, bikeMaintenancePath, checkExistingInvoicePath,
-    manualLinkInvoicePath, dismissInvoicePath, reopenInvoicePath
+    manualLinkInvoicePath, dismissInvoicePath, reopenInvoicePath, backfillSupplierPath
   ]);
   if (path !== 'sync/bike' && path !== appointmentPath && path !== lifecyclePath &&
       path !== restartInvoicePath && path !== batchInvoicePath &&
@@ -259,6 +287,7 @@ export async function routeFleetClassicWrite(request,env,respond) {
   if (path === manualLinkInvoicePath) return respond(await manualLinkInvoiceJob(env, auth, input));
   if (path === dismissInvoicePath) return respond(await dismissInvoiceJob(env, auth, input));
   if (path === reopenInvoicePath) return respond(await reopenInvoiceJob(env, auth, input));
+  if (path === backfillSupplierPath) return respond(await backfillInvoiceSuppliers(env, auth, input));
   if (path === restartInvoicePath || path === batchInvoicePath) {
     if (!invoiceProcessingEnabled(env) || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) {
       throw fleetError(503,'invoice_reader_unavailable');
@@ -282,7 +311,7 @@ export async function routeFleetClassicWrite(request,env,respond) {
     if (input?.action==='send' && !serviceLifecycleEnabled(env)) throw fleetError(409,'service_lifecycle_unavailable');
     return respond(await saveAppointment(db,auth,input));
   }
-  if (edit) return respond(await editHistory(db,auth,edit,input));
+  if (edit) return respond(await editHistory(db,auth,edit,input,serviceLifecycleEnabled(env)));
   if (input.mileage) return respond(await saveMileage(db,auth,input.mileage));
   return respond(await saveBike(db,auth,input.bike,maintenance));
 }

@@ -7,8 +7,8 @@ import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = '92fff5c9-763c-4be1-be92-fc9cd124503d';
-const previousLatest = 'ad0d820d-f617-4683-af8f-aab3af6b96be';
+const previous = '87be4cbd-eccb-4a98-8e28-d33737f4e311';
+const previousLatest = '87be4cbd-eccb-4a98-8e28-d33737f4e311';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -196,8 +196,8 @@ async function smokeTest() {
         uiHtml.includes('data-fleet-theme="light"') &&
         uiHtml.includes('content="#E8ECF0"') &&
         uiHtml.includes(`?build=${tested}`) &&
-        cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') && css.includes('.sb-invoice-vbar') &&
-        jsRes.status === 200 && js.includes('sbHomeNumericSearch') && js.includes('sbWorkshopSendDialog') &&
+        cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') && css.includes('.sb-invoice-vbar') && css.includes('.sb-confirmed-icon') &&
+        jsRes.status === 200 && js.includes('sbHomeNumericSearch') && js.includes('sbWorkshopSendDialog') && js.includes('sbBikeHistoryMode') && js.includes('sbServiceTabs') &&
         engRes.status === 200 && eng.includes('FleetMaintenanceEngine') &&
         sessionRes.status === 401 &&
         sessionPayload.error === 'session_required'
@@ -216,7 +216,7 @@ async function smokeTest() {
 await verifyRemoteVersion(uploaded.id);
 let activation;
 try {
-  activation = await deployWorker(uploaded.id, 'Activate #180 Slate Blue Home, Maintenance & Invoices (#158)');
+  activation = await deployWorker(uploaded.id, 'Activate #183 Unified Service Items, Supplier Fix & Parts History (#158)');
   const after = await workerInfo('deployments');
   assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
   await smokeTest();

@@ -3,6 +3,9 @@ import '../maintenance/maintenance-engine.js';
 import { readBikeOverride, readCentralSettings } from '../maintenance/maintenance-settings.js';
 import { serviceLifecycleView } from '../maintenance/service-lifecycle.js';
 import { distinctServiceInvoices } from '../maintenance/service-work.js';
+import { confirmedServiceItems } from '../maintenance/service-items.js';
+import { buildPartsCatalog, partsHistoryQueryParams } from '../maintenance/parts-analytics.js';
+import { resolveInvoiceSupplier } from '../invoices/supplier-normalization.js';
 import { fleetCard } from '../../src/snapshot-store.js';
 import { readIndexedBaselineRow, verifiedFleetArchiveReader } from '../sync/baseline-projection.js';
 import { classicVisibleInvoice, documentKey, invoiceFile } from '../documents/classic-files.js';
@@ -67,9 +70,15 @@ export async function fleetClassicBike(db, id, preview = false) {
   function attach(sid, file) {
     append(attachments,sid,file);
   }
+  const historyDataById = new Map();
+  for (const entry of history.results) {
+    historyDataById.set(entry.record_id, JSON.parse(entry.data));
+  }
   for (const invoice of invoices.results) {
-    attach(invoice.service_id,invoiceFile(id,invoice,preview));
-    append(invoiceRows,invoice.service_id,invoice);
+    const svc = historyDataById.get(invoice.service_id);
+    const manualWorkshop = Boolean(svc?.serviceLifecycle?.manualFields?.workshop && svc?.workshop);
+    attach(invoice.service_id, invoiceFile(id, invoice, preview, { workshop: svc?.workshop || '', manualWorkshop }));
+    append(invoiceRows, invoice.service_id, invoice);
   }
   if (documents.results.length) {
     const read = await verifiedFleetArchiveReader(db);
@@ -86,20 +95,52 @@ export async function fleetClassicBike(db, id, preview = false) {
   }
   const entries = history.results.map(entry => {
     historyRevisions[entry.record_id] = entry.revision;
-    const data = JSON.parse(entry.data);
+    const data = historyDataById.get(entry.record_id) || JSON.parse(entry.data);
     const files = attachments.get(entry.record_id) || [];
-    const activeHistoryInvoiceData = data.invoiceData?.qrJobId && dismissedJobIds.has(String(data.invoiceData.qrJobId))
+    const rawHistoryInvoiceData = data.invoiceData?.qrJobId && dismissedJobIds.has(String(data.invoiceData.qrJobId))
       ? null
       : data.invoiceData;
+    const manualWorkshop = Boolean(data.serviceLifecycle?.manualFields?.workshop && data.workshop);
+    let activeHistoryInvoiceData = rawHistoryInvoiceData;
+    if (activeHistoryInvoiceData && typeof activeHistoryInvoiceData === 'object') {
+      const sup = resolveInvoiceSupplier({
+        supplier: activeHistoryInvoiceData.supplier,
+        rawText: activeHistoryInvoiceData.rawText,
+        portalTables: activeHistoryInvoiceData.portalTables,
+        workshop: data.workshop || '',
+        manualWorkshop
+      });
+      activeHistoryInvoiceData = {
+        ...activeHistoryInvoiceData,
+        ...(sup.supplier ? { supplier: sup.supplier } : {})
+      };
+      if (sup.replacedRecipient && !sup.supplier) delete activeHistoryInvoiceData.supplier;
+    }
+    const distinctInvoices = entry.kind === 'service' ? distinctServiceInvoices(invoiceRows.get(entry.record_id) || []) : [];
+    const lifecycleFields = entry.kind === 'service'
+      ? {
+          ...serviceLifecycleView(data, distinctInvoices),
+          confirmedItems: confirmedServiceItems(data, distinctInvoices, files),
+          invoiceJobs: invoiceJobs.get(entry.record_id) || []
+        }
+      : {};
+    const mergedInvoiceData = pending.get(entry.record_id) || activeHistoryInvoiceData || files.find(file => file.ocr)?.ocr || null;
+    const fallbackSup = resolveInvoiceSupplier({
+      supplier: data.workshop || '',
+      rawText: mergedInvoiceData?.rawText || '',
+      workshop: data.workshop || '',
+      manualWorkshop
+    });
+    const displaySupplier = mergedInvoiceData?.supplier || (manualWorkshop ? data.workshop : fallbackSup.supplier) || data.workshop || '';
     return {
       ...data,
       id: entry.record_id,
       cloudRevision: entry.revision,
-      ...(entry.kind==='service'?{...serviceLifecycleView(data,distinctServiceInvoices(invoiceRows.get(entry.record_id) || [])),
-        invoiceJobs:invoiceJobs.get(entry.record_id) || []}:{}),
+      ...(displaySupplier ? { resolvedSupplier: displaySupplier } : {}),
+      ...lifecycleFields,
       type: entry.kind === 'service' ? 'service' : 'check',
       attachments: files,
-      invoiceData: pending.get(entry.record_id) || activeHistoryInvoiceData || files.find(file => file.ocr)?.ocr || null
+      invoiceData: mergedInvoiceData
     };
   });
   const machineData = { ...JSON.parse(row.data), id, cloudRevision: row.revision, history: entries };
@@ -225,4 +266,74 @@ export async function fleetClassicInvoiceList(db, cursor) {
   }
   const hasMore=invoiceRows.results.length>32;
   return { documents:documents.filter(item=>item.jobId||!retrySourceKeys.has(item.key)), serverVersion:version, hasMore, nextCursor:hasMore?version+':'+(offset+32):'' };
+}
+
+/**
+ * Bounded read-only parts & service-items catalog (1 bike or full fleet)
+ * reading only active indexed D1 records without downloading PDFs or running OCR.
+ */
+export async function fleetClassicPartsHistory(db, searchParams) {
+  const params = partsHistoryQueryParams(searchParams);
+  if (params.bikeId) {
+    const res = await fleetClassicBike(db, params.bikeId, false);
+    return {
+      version: res.version,
+      ...buildPartsCatalog([res.bike], params)
+    };
+  }
+  const [stampRes, machinesRes, servicesRes, invoicesRes] = await db.batch([
+    db.prepare(fleetVersionQuery),
+    db.prepare(`SELECT machine_id, revision, data FROM fleet_records WHERE ${activeMachineWhere} ORDER BY machine_id LIMIT 200`),
+    db.prepare(`SELECT machine_id, record_id, revision, data FROM fleet_records
+      WHERE kind='service' AND deleted=0 ORDER BY machine_id, json_extract(data,'$.date') DESC, record_id DESC LIMIT 5000`),
+    db.prepare(`SELECT i.machine_id, i.service_id, i.record_id, i.data FROM fleet_records i
+      WHERE i.kind='invoice' AND i.deleted=0 AND ${classicVisibleInvoice}
+        AND COALESCE(json_extract(i.data,'$.documentOnly'),0)=0
+        AND COALESCE(json_extract(i.data,'$.reviewedAt'),'')<>''
+      LIMIT 5000`)
+  ]);
+  const version = stampRes.results[0]?.version ?? 0;
+  const invByService = new Map();
+  for (const inv of invoicesRes.results) {
+    const key = inv.machine_id + ':' + inv.service_id;
+    const list = invByService.get(key) || [];
+    list.push(inv);
+    invByService.set(key, list);
+  }
+  const servicesByBike = new Map();
+  for (const svc of servicesRes.results) {
+    const data = JSON.parse(svc.data);
+    const invRows = invByService.get(svc.machine_id + ':' + svc.record_id) || [];
+    const distinctInvoices = distinctServiceInvoices(invRows);
+    const manualWorkshop = Boolean(data.serviceLifecycle?.manualFields?.workshop && data.workshop);
+    const firstInvData = distinctInvoices.find(d => !d.conflict)?.invoice || data.invoiceData || null;
+    const resolvedSup = firstInvData ? resolveInvoiceSupplier({
+      supplier: firstInvData.supplier || data.workshop || '',
+      rawText: firstInvData.rawText || '',
+      portalTables: firstInvData.portalTables,
+      workshop: data.workshop || '',
+      manualWorkshop
+    }) : { supplier: resolveInvoiceSupplier({ supplier: data.workshop || '', workshop: data.workshop || '', manualWorkshop }).supplier };
+    const enriched = {
+      ...data,
+      id: svc.record_id,
+      type: 'service',
+      workshop: resolvedSup.supplier || data.workshop || '',
+      ...(firstInvData ? { invoiceData: { ...firstInvData, supplier: resolvedSup.supplier || firstInvData.supplier || '' } } : {}),
+      confirmedItems: confirmedServiceItems(data, distinctInvoices)
+    };
+    const list = servicesByBike.get(svc.machine_id) || [];
+    list.push(enriched);
+    servicesByBike.set(svc.machine_id, list);
+  }
+  const bikes = machinesRes.results.map(m => ({
+    ...JSON.parse(m.data),
+    id: m.machine_id,
+    cloudRevision: m.revision,
+    history: servicesByBike.get(m.machine_id) || []
+  }));
+  return {
+    version,
+    ...buildPartsCatalog(bikes, params)
+  };
 }

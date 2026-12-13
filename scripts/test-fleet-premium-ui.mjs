@@ -214,6 +214,16 @@ try {
   const sentBoxText = await firstMpyEntry.locator('.sb-sent-unconfirmed').textContent();
   assert.match(sentBoxText, /Έλεγχος πίσω δισκόπλακας/);
   assert.doesNotMatch(sentBoxText, /Αλλαγή λαδιών/, 'Confirmed transferred note must be hidden');
+  // #183: verify unified work & spare parts rendered directly on history card with green checks, duplicate folding & canonical supplier!
+  const firstMpyText = await firstMpyEntry.textContent();
+  for (const expectedItem of ['Εργασίες και ανταλλακτικά', 'Μεγάλο service', 'Έλεγχος φρένων', 'Φίλτρο λαδιού', 'Σιαγώνες φρένων', 'Μπουζί NGK C7HSA', 'Ελαστικό 2.50–17', 'Ελαστικό 2.75–17', 'Αεροθάλαμος', 'Κάλυμμα μαρσπιέ οδηγού']) {
+    assert(firstMpyText.includes(expectedItem), 'Missing confirmed invoice item on history card: ' + expectedItem);
+  }
+  assert.equal(await firstMpyEntry.locator('.pt-confirmed-work li .sb-confirmed-icon').count(), 10, 'All 10 unique folded items (9 invoice + Έλεγχος φρένων) must render with green check icon');
+  assert.equal(await firstMpyEntry.locator('.pt-confirmed-work li').filter({ hasText: 'Αλλαγή λαδιών' }).count(), 1, 'Oil change + engine oil line must fold into ONE row');
+  assert.match(firstMpyText, /Προμηθευτής:\s*YAMAHA ΝΟΥΛΑΣ Ο\.Ε\./);
+  assert.doesNotMatch(firstMpyText, /ΣΥΝΘΕΤΙΚΟΣ ΠΕΛΑΤΗΣ/, 'Recipient name must NEVER display as supplier');
+
   // Check 44x44 touch targets on vertical bar + More menu options
   for (const box of await firstMpyEntry.locator('.sb-vbar-btn').evaluateAll(els => els.map(el => {
     const r = el.getBoundingClientRect();
@@ -226,7 +236,7 @@ try {
   assert.equal(await page.locator('#sbInvoiceMoreDialog [role="menuitem"]').count(), 2);
   await page.locator('#sbMoreOcrBtn').click();
   await visible('#sbOcrViewerDialog[open]');
-  assert.match(await page.locator('#sbOcrViewerBody').textContent(), /Moto Service Athens/);
+  assert.match(await page.locator('#sbOcrViewerBody').textContent(), /YAMAHA ΝΟΥΛΑΣ Ο\.Ε\./);
   await page.locator('#sbOcrViewerCloseBtn').click();
 
   // 2nd entry (0 attachments): 100% full width, zero .sb-invoice-vbar!
@@ -244,6 +254,10 @@ try {
   assert.equal(await abgMulti.locator('.sb-vbar-count').textContent(), '2');
   assert.equal(await abgNoQr.locator('[data-sb-vbar="qr"]').count(), 0, 'Service without qrUrl must omit QR button from vertical bar');
   assert.equal(await abgNoQr.locator('.sb-vbar-btn').count(), 3);
+  assert.match(await abgMulti.textContent(), /ΜΟΤΟ ΚΕΝΤΡΟ ΑΘΗΝΩΝ/, 'Genuine non-Noulas workshop must remain untouched');
+  const abgOlderText = await abgNoQr.textContent();
+  assert.match(abgOlderText, /Φίλτρο αέρα/);
+  assert.match(abgOlderText, /Μπουζί NGK CR7HSA/);
   await abgMulti.locator('[data-sb-vbar="view"]').click();
   await visible('#sbDocSelectDialog[open]');
   assert.equal(await page.locator('#sbDocSelectList button').count(), 2);
@@ -355,9 +369,69 @@ try {
     return c && !c.querySelector('.sb-mileage-stale-badge');
   });
 
+  // 9. #183 Per-Bike Parts History (ΡΝΕ 302: 13.450 -> 21.800 -> 30.192, avg 8.371) & Central Service -> Ανταλλακτικά & Comparison
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator('#sbSidebar [data-sb-route="fleet"]').click();
+  await card.waitFor();
+  await page.locator('#bikeList .bike-card', { hasText: 'ΡΝΕ 302' }).click();
+  await visible('#detailView');
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').click();
+  await visible('#sbBikeHistoryMode');
+  await page.locator('#sbBikeHistoryMode [data-sb-bh-mode="parts"]').click();
+  await visible('#sbBikePartsPanel');
+  await page.locator('#sbBpSearch').fill('σιαγώνες');
+  await page.waitForFunction(() => (document.getElementById('sbBpMetrics')?.textContent || '').includes('8.371'));
+  const bpMetrics = await page.locator('#sbBpMetrics').textContent();
+  assert.match(bpMetrics, /8\.371 χλμ\./);
+  assert.match(bpMetrics, /2\.308 χλμ\./);
+  assert.match(await page.locator('#sbBpTimeline').textContent(), /8\.392 χλμ\. από προηγούμενη αλλαγή/);
+  await screenshot('F1-desktop-bike-parts-history');
+  await page.locator('#sbBpTimeline [data-sb-bp-service]').first().click();
+  await visible('#sbBikePartsReturnBanner');
+  await page.locator('#detailHistory .history-entry.sb-entry-highlight').waitFor({ state: 'visible' });
+  await page.locator('#sbBpBackToPartsBtn').click();
+  await visible('#sbBikePartsPanel');
+  assert.equal(await page.locator('#sbBpSearch').inputValue(), 'σιαγώνες');
+
+  // Central Service Hub -> Ανταλλακτικά (no new bottom nav items)
+  assert.equal(await page.locator('#sbBottomNav [data-sb-route]').count(), 5);
+  await page.locator('#sbSidebar [data-sb-route="service"]').click();
+  await visible('#sbServiceHub');
+  await page.locator('#sbServiceTabs [data-sb-svc-tab="parts"]').click();
+  await visible('#sbFleetPartsPanel');
+  await page.locator('#sbFpSearch').fill('σιαγώνες');
+  await page.waitForFunction(() => {
+    const res = document.getElementById('sbFpResults')?.textContent || '';
+    const cats = document.getElementById('sbFpCats')?.textContent || '';
+    return res.includes('ΡΝΕ 302') && !res.includes('Αλλαγή λαδιών') && cats.includes('Όλα (4)');
+  });
+  await screenshot('F2-desktop-fleet-parts-history');
+  await page.locator('#sbFpMode [data-sb-fp-mode="compare"]').click();
+  await page.waitForFunction(() => (document.getElementById('sbFpResults')?.textContent || '').includes('Μέσος όρος στόλου'));
+  const cmpText = await page.locator('#sbFpResults').textContent();
+  assert.match(cmpText, /8\.371 χλμ\./);
+  assert.match(cmpText, /Ανεπαρκές ιστορικό/);
+  await screenshot('F3-desktop-fleet-parts-compare');
+  await page.locator('#sbFpCompareControls [data-sb-fp-sort="avg_asc"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#sbFpResults .sb-compare-card').length >= 2);
+
+  // Mobile 390px verification for #183 Service -> Ανταλλακτικά & Per-bike Parts
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertNoOverflow('mobile fleet parts 390');
+  await screenshot('F4-mobile-390-fleet-parts');
+  await page.locator('#sbBottomNav [data-sb-route="fleet"]').click();
+  await card.waitFor();
+  await page.locator('#bikeList .bike-card', { hasText: 'ΡΝΕ 302' }).click();
+  await visible('#detailView');
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').click();
+  await page.locator('#sbBikeHistoryMode [data-sb-bh-mode="parts"]').click();
+  await page.locator('#sbBpTimeline [data-sb-bp-service]').first().waitFor({ state: 'visible' });
+  await assertNoOverflow('mobile bike parts 390');
+  await screenshot('F5-mobile-390-bike-parts');
+
   // Ensure zero runtime errors
   assert.deepEqual(runtimeErrors, []);
-  console.log('PASS test-fleet-premium-ui.mjs: All Issue #180 UI, lifecycle, maintenance, invoice resolution, responsive (320-1920), and offline-check checks passed.');
+  console.log('PASS test-fleet-premium-ui.mjs: All Issue #180 & #183 UI, invoice items, supplier normalization, parts history, lifecycle, maintenance, invoice resolution, responsive (320-1920), and offline-check checks passed.');
 } finally {
   await browser?.close();
   if (server.exitCode === null) {

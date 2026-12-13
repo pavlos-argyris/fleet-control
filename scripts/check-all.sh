@@ -112,6 +112,9 @@ node scripts/test-fleet-cloud-replay.mjs
 node scripts/test-fleet-maintenance-engine.mjs
 node scripts/test-fleet-service-lifecycle-180.mjs
 node scripts/test-fleet-invoice-resolution.mjs
+node scripts/test-fleet-invoice-items-183.mjs
+node scripts/test-fleet-supplier-normalization-183.mjs
+node scripts/test-fleet-parts-history-183.mjs
 node scripts/test-fleet-cloud-invoice-id-parity.mjs
 node scripts/test-hybrid-fleet-impact-reader.mjs
 node scripts/test-hybrid-fleet-impact-layout.mjs
