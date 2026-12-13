@@ -13,9 +13,12 @@ export const manuallyRetryableInvoiceReasons = [...retryableInvoiceReasons,
 export const reconcileInvoiceReasons = ['possible_duplicate_invoice','invoice_attempts_exhausted',
   'invoice_lease_expired','invoice_reader_needs_review','invoice_reader_temporarily_unavailable','invoice_portal_layout_review'];
 const activeOrder = alias => `CASE ${alias}.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END`;
-export const visibleInvoiceJob = `NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs other
+export const activeDismissedJob = `NOT EXISTS(SELECT 1 FROM fleet_invoice_dismissed d WHERE d.job_id=j.operation_id AND d.reopened_at IS NULL)`;
+export const visibleInvoiceJob = `${activeDismissedJob} AND NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs other
   WHERE j.qr_hash<>'' AND other.qr_hash=j.qr_hash AND other.machine_id=j.machine_id AND other.service_id=j.service_id
-  AND other.status IN ('queued','running','review') AND (${activeOrder('other')},-other.available_at,other.operation_id)
+  AND other.status IN ('queued','running','review')
+  AND NOT EXISTS(SELECT 1 FROM fleet_invoice_dismissed d2 WHERE d2.job_id=other.operation_id AND d2.reopened_at IS NULL)
+  AND (${activeOrder('other')},-other.available_at,other.operation_id)
     < (${activeOrder('j')},-j.available_at,j.operation_id))`;
 const reasons = {
   invoice_job_missing:'Η παλιά εργασία λείπει. Αν υπάρχει το αρχικό QR στο ίδιο service, μπορεί να υποβληθεί ξανά.',
@@ -84,6 +87,7 @@ const liveTarget = `EXISTS(SELECT 1 FROM fleet_records s JOIN fleet_records b ON
   AND b.kind='machine' AND b.record_id=b.machine_id AND b.deleted=0
   WHERE s.kind='service' AND s.machine_id=j.machine_id AND s.record_id=j.service_id AND s.deleted=0)`;
 const retryable = `j.reason IN (SELECT value FROM json_each(?))
+  AND ${activeDismissedJob}
   AND ((j.machine_id='' AND j.service_id='') OR ${liveTarget})
   AND (j.qr_hash='' OR NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs q WHERE q.qr_hash=j.qr_hash
     AND q.status IN ('queued','running','completed','already_confirmed')))

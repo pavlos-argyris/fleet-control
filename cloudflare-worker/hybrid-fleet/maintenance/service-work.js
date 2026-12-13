@@ -112,3 +112,62 @@ export function withConfirmedMaintenance(entry, invoices) {
     oilChanged:manual.oilChanged ? entry.oilChanged === true : work.some(row=>row.label==='Αλλαγή λαδιών'),
     majorService:manual.majorService ? entry.majorService === true : work.some(row=>row.label==='Μεγάλο service')};
 }
+
+const noteAliases = new Map([
+  ...aliases,
+  ['λαδια', 'Αλλαγή λαδιών'],
+  ['λαδι', 'Αλλαγή λαδιών'],
+  ['φιλτρο λαδιου', 'Αλλαγή φίλτρου λαδιού']
+]);
+
+function noteQualifiers(text) {
+  const f = fold(text);
+  const pos = [];
+  if (/\b(?:μπροστ\S*|εμπρος\S*|front)\b/u.test(f)) pos.push('front');
+  if (/\b(?:πισω|οπισθ\S*|rear)\b/u.test(f)) pos.push('rear');
+  if (/\b(?:αριστερ\S*|left)\b/u.test(f)) pos.push('left');
+  if (/\b(?:δεξι\S*|right)\b/u.test(f)) pos.push('right');
+  let verb = '';
+  if (/^(?:ελεγχ\S*|check|inspect)\b/u.test(f)) verb = 'check';
+  else if (/^(?:αλλαγ\S*|αντικαταστ\S*|τοποθετ\S*|replace|change)\b/u.test(f)) verb = 'replace';
+  else if (/^(?:επισκευ\S*|ρυθμισ\S*|καθαρισμ\S*|repair)\b/u.test(f)) verb = 'repair';
+  const alias = noteAliases.get(f);
+  const canonical = alias ? fold(alias) : f;
+  return { folded: f, canonical, pos: pos.sort().join('+'), verb };
+}
+
+function noteMatchesConfirmedWork(noteText, workItem) {
+  const n = noteQualifiers(noteText);
+  const w = noteQualifiers(workItem.label || '');
+  if (!n.folded || !w.folded) return false;
+  if (n.pos !== w.pos) return false;
+  if (n.verb && w.verb && n.verb !== w.verb) return false;
+  if ((n.verb === 'check') !== (w.verb === 'check')) {
+    // Check/inspection note never proves or gets proved by replacement unless identical canonical text
+    if (n.canonical !== w.canonical) return false;
+  }
+  return n.canonical === w.canonical || n.folded === w.folded;
+}
+
+export function classifyTransferredNotes(transferredNotes, confirmedWork) {
+  const notes = Array.isArray(transferredNotes) ? transferredNotes : [];
+  const work = Array.isArray(confirmedWork) ? confirmedWork : [];
+  const confirmed = [];
+  const unconfirmed = [];
+  const decisions = [];
+  for (const raw of notes) {
+    const note = typeof raw === 'string'
+      ? { id: '', text: raw.trim(), createdAt: '' }
+      : (raw && typeof raw.text === 'string' ? { id: String(raw.id || ''), text: raw.text.trim(), createdAt: String(raw.createdAt || '') } : null);
+    if (!note || !note.text) continue;
+    const match = work.find(item => noteMatchesConfirmedWork(note.text, item));
+    if (match) {
+      confirmed.push(note);
+      decisions.push({ id: note.id, text: note.text, confirmed: true, matchedWorkId: match.id || '', matchedLabel: match.label || '' });
+    } else {
+      unconfirmed.push(note);
+      decisions.push({ id: note.id, text: note.text, confirmed: false, matchedWorkId: '', matchedLabel: '' });
+    }
+  }
+  return { confirmed, unconfirmed, decisions };
+}

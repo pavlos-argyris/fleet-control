@@ -1,10 +1,12 @@
 import { classicUiEnabled, fleetWebReadEnabled, serviceLifecycleEnabled } from '../shared/features.js';
-import { classicBikeView, fleetClassicBike, fleetClassicInvoiceList, fleetClassicQueue } from './classic-data.js';
+import { classicBikeView, fleetClassicBike, fleetClassicInvoiceList } from './classic-data.js';
 import { classicInvoiceJobState } from './classic-invoice-status.js';
 import { fleetClassicCards } from '../machines/classic-cards.js';
 import { routeFleetWebRead, verifiedFleetWebRead } from './fleet-web-read.js';
 import { fleetError, requireClassicId } from '../shared/protocol.js';
 import { fleetClassicAppointments, verifiedServiceTarget } from '../maintenance/classic-maintenance.js';
+import { readAllBikeOverrides, readCentralSettings, readCentralSettingsAudit } from '../maintenance/maintenance-settings.js';
+import { inspectInvoiceJob, invoiceSummary, listDismissedInvoiceJobs, listJobTargets } from '../invoices/invoice-resolution.js';
 import { fleetInvoiceRetryStatus } from '../invoices/invoice-retry.js';
 import { fleetArchivedMachines, fleetHistoryTrash, fleetTrashPreview } from './classic-recycle.js';
 
@@ -43,10 +45,28 @@ export async function routeFleetClassicRead(request, env, respond) {
   }
   const db = env.FLEET_DB;
   if (!['sync', 'sync/bike', 'snapshot', 'service-documents/target', 'admin/service-documents',
-      'admin/service-documents/retry-batch','admin/service-appointments','admin/vehicles/archived','admin/service-trash'].includes(path) &&
+      'admin/service-documents/summary', 'admin/service-documents/job-inspect',
+      'admin/service-documents/retry-batch', 'admin/service-appointments', 'admin/maintenance-settings',
+      'admin/vehicles/archived', 'admin/service-trash'].includes(path) &&
       !path.startsWith(filePrefix + 'jobs/')) return null;
   await verifiedFleetWebRead(request, env);
   if (path === 'snapshot') return respond(await fleetClassicCards(db, null));
+  if (path === 'admin/maintenance-settings') {
+    const [central, bikeOverrides, audit] = await Promise.all([
+      readCentralSettings(db),
+      readAllBikeOverrides(db),
+      params.get('audit') === '1' ? readCentralSettingsAudit(db) : Promise.resolve([])
+    ]);
+    return respond({ settings: central.config, revision: central.revision, updatedAt: central.updatedAt, bikeOverrides, audit });
+  }
+  if (path === 'admin/service-documents/summary') {
+    return respond(await invoiceSummary(db));
+  }
+  if (path === 'admin/service-documents/job-inspect') {
+    if (params.get('dismissed') === '1') return respond({ dismissed: await listDismissedInvoiceJobs(db) });
+    if (params.get('targets') === '1') return respond({ targets: await listJobTargets(db) });
+    return respond(await inspectInvoiceJob(db, env.FLEET_DOCUMENTS, params.get('jobId')));
+  }
   if (path === 'admin/service-documents/retry-batch') return respond({batch:await fleetInvoiceRetryStatus(db,params.get('id'),env.FLEET_DOCUMENTS)});
   if (path === 'admin/service-appointments') return respond(await fleetClassicAppointments(db));
   if (path === 'admin/vehicles/archived') return respond(await fleetArchivedMachines(db));
@@ -57,11 +77,15 @@ export async function routeFleetClassicRead(request, env, respond) {
   if (path === 'admin/service-documents') return respond(await fleetClassicInvoiceList(db, params.get('cursor')));
   if (path === 'sync') {
     if (params.get('view') === 'qr-attention') {
-      const entries = await fleetClassicQueue(db);
-      const entryIds = [...new Set(entries.filter(row => row.status === 'review').map(row => row.bikeId + ':' + row.entryId))];
-      return respond({ count: entryIds.length, ...(params.get('details') === '1' ? { entryIds } : {}) });
+      const summary = await invoiceSummary(db);
+      return respond({
+        count: summary.reviewCount,
+        processingCount: summary.processingCount,
+        dismissedCount: summary.dismissedCount,
+        ...(params.get('details') === '1' ? { entryIds: summary.reviewEntryIds } : {})
+      });
     }
-    return respond(await fleetClassicCards(db, params.get('sinceVersion')));
+    return respond(await fleetClassicCards(db, params.get('sinceVersion'), params.get('sinceConfig')));
   }
   if (path === 'sync/bike') {
     const view = params.get('view');

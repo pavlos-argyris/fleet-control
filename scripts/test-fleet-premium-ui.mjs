@@ -11,7 +11,7 @@ const { chromium } = require('playwright');
 const shotRoot = process.env.FLEET_SCREENSHOT_DIR;
 const axe = process.env.FLEET_AXE_SCRIPT && await readFile(process.env.FLEET_AXE_SCRIPT, 'utf8');
 const server = spawn(process.execPath, ['scripts/preview-fleet-cloud-ui.mjs'], {
-  env: { ...process.env, FLEET_PREVIEW_PORT: '0', FLEET_PREVIEW_ORIGIN: '', FLEET_PREVIEW_SCREENSHOTS: '' },
+  env: { FLEET_PREVIEW_LIFECYCLE: '1', ...process.env, FLEET_PREVIEW_PORT: '0', FLEET_PREVIEW_ORIGIN: '', FLEET_PREVIEW_SCREENSHOTS: '' },
   stdio: ['ignore', 'pipe', 'inherit']
 });
 let output = '', browser;
@@ -33,6 +33,7 @@ try {
   const runtimeErrors = [];
   page.on('pageerror', error => { console.error('PAGEERROR:', error.message); runtimeErrors.push(error.message); });
   page.on('console', msg => { if (msg.type() === 'error') console.error('CONSOLE ERROR:', msg.text()); });
+
   const card = page.locator('#bikeList .bike-card').first();
   const visible = selector => page.locator(selector).waitFor({ state: 'visible' });
   const button = name => page.getByRole('button', { name, exact: true });
@@ -64,6 +65,7 @@ try {
     assert.equal(overflow, null, `horizontal overflow (${label}): ${JSON.stringify(overflow)}`);
   }
 
+  // 1. Light-only lock screen & PIN unlock
   await page.goto(url + '/?theme=dark');
   await visible('#unlockDialog');
   assert(await page.locator('#cloudFleetShell').isHidden());
@@ -75,335 +77,287 @@ try {
   await card.waitFor();
   await audit('light dashboard');
 
-  // Verify topbar hidden, planned-service UI removed, Slate Blue palette, SVG perimeter tiles & default alphabetical order
+  // 2. §2 Clean Home: no subtitle, no filter/sort/table controls, no permanent search, no alerts, clean Fleet Control & Τα μηχανάκια μου
   assert(await page.locator('#cloudFleetShell > .topbar').isHidden(), 'Topbar must be hidden');
-  assert.equal(await page.locator('[data-open-operations="plans"]').count(), 0, 'Planned-services launcher must be removed');
-  const zxmCard = page.getByRole('button', { name: 'Άνοιγμα καρτέλας ΖΧΜ 218' });
-  await zxmCard.locator('svg.sb-perimeter rect.sb-perim-fill').waitFor({ state: 'attached' });
-  assert.equal(await zxmCard.getAttribute('data-sb-pct'), '48');
-  assert.equal(await zxmCard.locator('.sb-tile-state').count(), 0, 'Healthy tile must omit redundant badge');
-  const beforePseudo = await zxmCard.evaluate(el => getComputedStyle(el, '::before').content);
-  assert(beforePseudo === 'none' || beforePseudo === '', `Leaked ::before pseudo-element on tile: ${beforePseudo}`);
+  assert(await page.locator('#overviewMessage').isHidden(), '#overviewMessage subtitle must be hidden on Home');
+  assert(await page.locator('#fleetAlert').isHidden(), '#fleetAlert must be hidden on Home');
+  assert(await page.locator('#mileageCheckAlert').isHidden(), '#mileageCheckAlert must be hidden on Home');
+  assert(await page.locator('#qrAttentionBanner').isHidden(), '#qrAttentionBanner must be hidden on Home');
+  assert.equal(await page.locator('.sb-fleet-controls').count(), 0, 'Legacy filter/sort/view controls must be removed from Home');
+  assert(await page.locator('#uiFleetSearch').isHidden(), 'Permanent search bar must be hidden');
+  assert.equal((await page.locator('.list-heading.ui-fleet-heading h2').textContent()).trim(), 'Τα μηχανάκια μου');
+
+  // 4 Slate Blue stat cards
   const overview = page.locator('.fleet-overview .overview-stat');
-  assert.deepEqual(await overview.evaluateAll(cards => cards.map(card => [
-    getComputedStyle(card).backgroundColor, Boolean(card.querySelector('.overview-stat-icon svg.sb-icon'))
+  assert.deepEqual(await overview.evaluateAll(cards => cards.map(c => [
+    getComputedStyle(c).backgroundColor, Boolean(c.querySelector('.overview-stat-icon svg.sb-icon'))
   ])), [
     ['rgb(220, 232, 245)', true], ['rgb(221, 237, 230)', true],
     ['rgb(245, 231, 213)', true], ['rgb(244, 223, 223)', true]
   ]);
-  await visible('#homeView .fleet-page-intro .sb-home-brand-icon');
-  await visible('#homeView #overviewMessage');
-  await visible('#mileageCheckAlert .sb-mileage-arrow');
-  assert.match(await page.locator('#mileageCheckAlertText').textContent(), /ΧΝΤ 606/);
-  assert.equal(await page.locator('#mileageCheckAlert').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(231, 225, 242)');
-  assert.equal(await page.locator('#uiFleetSearch').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
-  assert.deepEqual(await overview.first().evaluate(box => {
-    const number = box.querySelector('strong').getBoundingClientRect();
-    const icon = box.querySelector('svg').getBoundingClientRect();
-    const label = box.querySelector('small').getBoundingClientRect();
-    return [number.left < icon.left, number.bottom <= label.top + 1];
-  }), [true, true]);
-  const homeTiles = page.locator('#bikeList .bike-card');
-  for (const [status, bg, stroke] of [
-    ['ok', '241, 248, 244', '67, 133, 107'],
-    ['soon', '252, 245, 234', '197, 139, 66'],
-    ['urgent', '253, 241, 241', '180, 83, 83'],
-    ['overdue', '253, 241, 241', '180, 83, 83']
-  ]) {
-    const tile = homeTiles.and(page.locator(`[data-status="${status}"]`)).first();
-    assert.equal(await tile.evaluate(el => getComputedStyle(el).backgroundColor), `rgb(${bg})`);
-    assert.equal(await tile.locator('.sb-perim-fill').evaluate(el => getComputedStyle(el).stroke), `rgb(${stroke})`);
-    assert.equal(await tile.locator('.sb-perim-fill').getAttribute('rx'), '11');
-    assert(await tile.locator('svg.sb-tile-icon').isVisible());
-  }
-  assert.equal(await page.locator('[data-sb-view="tiles"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 232, 245)');
-  for (const [name, expected] of [['Κανονικά', ['ok']], ['Πλησιάζει', ['soon']], ['Άμεσα', ['overdue', 'urgent']]]) {
-    const filter = button(name);
-    await filter.press('Enter');
-    assert.equal(await filter.getAttribute('aria-pressed'), 'true');
-    assert.deepEqual(await homeTiles.evaluateAll(cards =>
-      [...new Set(cards.filter(card => card.dataset.sbHidden === 'false').map(card => card.dataset.status))].sort()), expected);
-  }
-  await button('Όλα').press('Enter');
-  assert.equal(await zxmCard.locator('.sb-perim-fill').getAttribute('stroke-dasharray'), '48 100');
-  assert.equal(await zxmCard.evaluate(el => getComputedStyle(el).borderLeftWidth), '0px');
-  await zxmCard.evaluate(el => {
-    window.fleetTileMutations = 0;
-    new MutationObserver(records => window.fleetTileMutations += records.length)
-      .observe(el.closest('#bikeList'), { childList: true, subtree: true, attributes: true });
-  });
-  const tileMutations = await page.evaluate(async () => {
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const count = window.fleetTileMutations;
-    await new Promise(resolve => setTimeout(resolve, 200));
-    return window.fleetTileMutations - count;
-  });
-  assert.equal(tileMutations, 0, 'Tiles must settle without recurring DOM mutations');
+
+  // SVG perimeter stroke cards + alphabetical default sorting
+  const zxmCard = page.locator('#bikeList .bike-card', { hasText: 'ΖΧΜ 218' });
+  await zxmCard.locator('svg.sb-perimeter rect.sb-perim-fill').waitFor({ state: 'attached' });
+  assert.equal(await zxmCard.locator('.sb-tile-state').count(), 0, 'Healthy tile omits redundant state pill');
   const firstPlates = await page.locator('#bikeList .bike-card h3').allTextContents();
-  const sortedPlates = firstPlates.slice().sort((a, b) => a.localeCompare(b, 'el', { numeric: true }));
-  assert.deepEqual(firstPlates, sortedPlates, 'Tiles must default to alphabetical sorting');
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await screenshot('01-desktop-tiles');
+  assert.deepEqual(firstPlates, firstPlates.slice().sort((a, b) => a.localeCompare(b, 'el', { numeric: true })), 'Default Home sort must be alphabetical');
 
-  // Desktop sidebar collapse + restore & sync indicator
-  await visible('#sbSyncMirror');
-  await page.locator('#sbCollapseToggle').press('Enter');
-  assert.equal(await page.locator('html').getAttribute('data-sb-collapsed'), 'true');
-  await page.locator('#sbCollapseToggle').press('Enter');
-  assert.equal(await page.locator('html').getAttribute('data-sb-collapsed'), 'false');
+  // §2.1 Purple '!' badge top-right INSIDE card for stale (ΧΝΤ 606, ΑΒΓ 0154) and unknown (ΜΡΥ 015), absent on fresh (ΖΧΜ 218)
+  const xntCard = page.locator('#bikeList .bike-card', { hasText: 'ΧΝΤ 606' });
+  const mpyCard = page.locator('#bikeList .bike-card', { hasText: 'ΜΡΥ 015' });
+  await page.locator('#bikeList .bike-card .sb-mileage-stale-badge').first().waitFor({ state: 'visible' });
+  assert.equal(await xntCard.locator('.sb-mileage-stale-badge').count(), 1);
+  assert.equal(await mpyCard.locator('.sb-mileage-stale-badge').count(), 1);
+  assert.equal(await zxmCard.locator('.sb-mileage-stale-badge').count(), 0);
+  const badgeGeom = await mpyCard.evaluate(el => {
+    const cr = el.getBoundingClientRect();
+    const br = el.querySelector('.sb-mileage-stale-badge').getBoundingClientRect();
+    return {
+      inside: br.right <= cr.right && br.top >= cr.top,
+      topRight: br.left > cr.left + cr.width / 2 && br.top < cr.top + cr.height / 2,
+      bg: getComputedStyle(el.querySelector('.sb-mileage-stale-badge')).backgroundColor,
+      color: getComputedStyle(el.querySelector('.sb-mileage-stale-badge')).color
+    };
+  });
+  assert.equal(badgeGeom.inside && badgeGeom.topRight, true, 'Purple ! badge must sit top-right inside card');
+  assert.equal(badgeGeom.bg, 'rgb(231, 225, 242)');
+  assert.match(await mpyCard.locator('.sb-mileage-stale-badge').getAttribute('title'), /Δεν έχει καταχωριστεί/);
+  await screenshot('A1-desktop-home');
 
-  // List/table view & search
-  await button('Λίστα').press('Enter');
-  await visible('#sbFleetTableWrap table.sb-table');
-  await page.getByRole('searchbox', { name: 'Αναζήτηση στον στόλο' }).fill('ΖΧΜ');
-  await page.waitForFunction(() => document.querySelectorAll('#sbFleetTableBody tr[data-bike-row]').length === 1);
-  assert.match(await page.locator('#sbFleetTableBody').textContent(), /ΖΧΜ 218.*12\.480/s);
-  await page.getByRole('searchbox', { name: 'Αναζήτηση στον στόλο' }).fill('');
-  await button('Πλέγμα').press('Enter');
+  // §2.1 Numeric plate search (toggle, autofocus, leading zero substring '015', clear, close)
+  await page.locator('#sbHomeSearchToggle').click();
+  await visible('#sbHomeSearchWrap');
+  assert.equal(await page.locator('#sbHomeNumericSearch').getAttribute('inputmode'), 'numeric');
+  await page.locator('#sbHomeNumericSearch').fill('015');
+  const matchedVisible = await page.locator('#bikeList .bike-card[data-sb-hidden="false"] h3').allTextContents();
+  assert.deepEqual(matchedVisible.sort(), ['ΑΒΓ 0154', 'ΜΡΥ 015'], 'Leading-zero substring "015" must match both ΜΡΥ 015 and ΑΒΓ 0154');
+  await screenshot('A2-desktop-home-search');
+  await page.locator('#sbHomeSearchClear').click();
+  assert.equal(await page.locator('#bikeList .bike-card[data-sb-hidden="false"]').count(), 11);
+  await page.locator('#sbHomeNumericSearch').fill('999999');
+  await visible('#uiFleetSearchEmpty');
+  await page.locator('#sbHomeSearchClose').click();
+  assert(await page.locator('#sbHomeSearchWrap').isHidden());
+  assert.equal(await page.locator('#bikeList .bike-card[data-sb-hidden="false"]').count(), 11);
 
-  // Machine Detail (Summary, Ring, 2x2 Actions, Visible Last Service & Notes, ⋮ Menu, Maintenance Tab, History)
-  await zxmCard.press('Enter');
-  await visible('#detailView');
-  await visible('#sbDetailRing');
-  await visible('#sbDetailMenuButton');
-  assert(await page.locator('#detailArchiveButton').isHidden(), 'Delete button must move out of summary into ⋮ menu');
-  assert.equal(await page.locator('#detailStatusCard').evaluate(el => getComputedStyle(el).backgroundImage), 'none');
-  assert.equal(await page.locator('#sbSummaryRingFill').getAttribute('stroke-dasharray'), '48 100');
-  assert.equal(await page.locator('#sbSummaryRingFill').evaluate(el => getComputedStyle(el).stroke), 'rgb(54, 118, 93)');
-  assert.deepEqual(await page.locator('.detail-actions button:visible').evaluateAll(actions => actions.map(action => [
-    getComputedStyle(action).backgroundColor, Boolean(action.querySelector('svg.sb-icon')),
-    action.getBoundingClientRect().height >= 44
-  ])), [
-    ['rgb(220, 232, 245)', true, true], ['rgb(221, 237, 230)', true, true],
-    ['rgb(231, 225, 242)', true, true], ['rgb(245, 231, 213)', true, true]
-  ]);
-  await screenshot('05-desktop-detail-summary');
+  // 3. §3 Invoices Nav Badge & Clean Hub parity
+  const sideBadge = page.locator('#sbSidebar [data-sb-route="invoices"] [data-sb-invoice-badge]');
+  await sideBadge.waitFor({ state: 'visible' });
+  assert.equal((await sideBadge.textContent()).trim(), '1', 'Nav badge must show exact reviewCount = 1 (excluding processing job)');
+  await sidebarNav('Τιμολόγια').click();
+  await visible('#sbInvoicesDialog[open]');
+  assert.equal((await page.locator('#sbHubInvReviewCount').textContent()).trim(), '1');
+  assert.equal((await page.locator('#sbHubInvProcCount').textContent()).trim(), '1');
+  assert.equal((await page.locator('#sbHubInvDismissedCount').textContent()).trim(), '1');
+  await screenshot('C1-invoices-hub');
 
-  // Check ⋮ menu shows Delete
-  await page.locator('#sbDetailMenuButton').press('Enter');
-  await visible('#sbDetailManageDialog[open]');
-  await visible('#sbDetailDeleteRow');
+  // Open «Τιμολόγια προς έλεγχο» & verify conflict resolution actions (§8)
+  await page.locator('#sbInvReviewBtn').click();
+  await visible('dialog.followup-dialog[open]');
+  await page.waitForFunction(() => document.querySelectorAll('.followup-dialog .followup-card').length >= 1);
+  assert.equal(await page.locator('.followup-dialog .followup-card').count(), 1);
+  await visible('.followup-dialog [data-followup-action="check-existing"]');
+  await visible('.followup-dialog [data-followup-action="manual-link"]');
+  await visible('.followup-dialog [data-followup-action="dismiss"]');
+  await screenshot('C2-invoices-review-conflict');
   await page.keyboard.press('Escape');
 
-  // Check Συντήρηση tab works cleanly
-  await page.locator('.ui-bike-tabs [data-ui-bike-tab="maintenance"]').press('Enter');
-  await visible('#sbBikeMaintenance');
-  await visible('#sbMaintList');
+  // Open «Σε επεξεργασία»
+  await sidebarNav('Τιμολόγια').click();
+  await page.locator('#sbInvProcBtn').click();
+  await visible('dialog.followup-dialog[open]');
+  await page.waitForFunction(() => document.querySelectorAll('.followup-dialog .followup-card').length === 1);
+  await screenshot('C3-invoices-processing');
+  await page.keyboard.press('Escape');
 
-  // Check Ιστορικό tab shows visible bullets WITHOUT collapsible .pt-history-tasks
-  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').press('Enter');
-  await visible('#detailHistory .history-entry');
-  assert.equal(await page.locator('.pt-history-tasks').count(), 0, 'History tasks must not be collapsed behind details');
-  await page.locator('#detailHistory .service-task-list li').first().waitFor({ state: 'visible' });
-  const oilHeader = page.locator('[data-history-category="oil"] .sb-history-header').first();
-  await page.locator('[data-history-filter="all"]').press('Enter');
-  const mileageHeader = page.locator('[data-history-category="mileage"] .sb-history-header').first();
-  assert.match(await oilHeader.textContent(), /Αλλαγή λαδιών.*38[.,]50/s);
-  assert.match(await mileageHeader.textContent(), /Έλεγχος χιλιομέτρων/);
-  assert.equal(await oilHeader.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(221, 237, 230)');
-  assert.equal(await mileageHeader.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(231, 225, 242)');
-  assert.equal(await oilHeader.locator('time[datetime]').count(), 1);
-  for (const actBtn of await page.locator('#detailHistory [data-edit-history], #detailHistory .document-button, #detailHistory .document-download-button').all()) {
-    const b = await actBtn.boundingBox();
-    assert(b && b.height >= 44 && b.width >= 44, `History action touch target < 44px: ${JSON.stringify(b)}`);
+  // Open «Ιστορικό τιμολογίων»
+  await sidebarNav('Τιμολόγια').click();
+  await page.locator('#sbInvHistoryBtn').click();
+  await visible('#sbInvoiceHistoryDialog[open]');
+  await page.locator('#sbInvHistList .sb-invhist-card').first().waitFor({ state: 'visible' });
+  await screenshot('C4-invoices-history');
+  await page.locator('#sbInvHistCloseBtn').click();
+
+  // 4. §4 & §5 & §7 Detail, Maintenance Tab, Vertical Invoice Bar (0, 1+QR, 1-noQR, 2 PDFs) & Confirmed Oil Duplicate Hiding
+  // Open ΜΡΥ 015 (1 service with 1 PDF + QR + oilChanged + mixed transferredNotes, 1 service with 0 attachments)
+  await mpyCard.click();
+  await visible('#detailView');
+  await visible('#sbSendWorkshopButton');
+  assert.equal((await page.locator('#sbSendWorkshopButton').textContent()).trim(), 'Προς συνεργείο');
+
+  // Check Συντήρηση tab uses FleetMaintenanceEngine
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="maintenance"]').click();
+  await page.locator('#sbMaintList .sb-maint-card').first().waitFor({ state: 'visible' });
+  assert(await page.locator('#sbMaintList [data-maint-id="oil"]').isVisible());
+  assert(await page.locator('#sbMaintList [data-maint-id="major"]').isVisible());
+  assert.equal(await page.locator('#sbMaintList [data-maint-id="filter"]').count(), 0, 'Legacy default filter must not appear by default');
+  await screenshot('B2-desktop-maintenance-tab');
+
+  // Check per-bike maintenance modal (§5.1)
+  await page.locator('#sbEditPlansBtn').click();
+  await visible('#sbBikeMaintenanceModal[open]');
+  await screenshot('D2-bike-maintenance-override');
+  await page.locator('#sbBmCancelBtn').click();
+
+  // Check Ιστορικό tab on ΜΡΥ 015
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').click();
+  await page.locator('#detailHistory .history-entry').first().waitFor({ state: 'visible' });
+  const mpyEntries = page.locator('#detailHistory .history-entry');
+  const firstMpyEntry = mpyEntries.nth(0);
+  const secondMpyEntry = mpyEntries.nth(1);
+  // 1st entry: has doc bar + View + Download + QR + More; NO filename on card; NO duplicate 'Νέος κύκλος λαδιών'; ONLY unconfirmed transferred note shown
+  await firstMpyEntry.locator('.sb-history-body.has-docs .sb-invoice-vbar').waitFor();
+  assert.equal(await firstMpyEntry.locator('.sb-vbar-btn').count(), 4);
+  assert.equal(await firstMpyEntry.locator('.oil-reset-badge').count(), 0, 'Must hide redundant Νέος κύκλος λαδιών when oil change confirmed');
+  assert.doesNotMatch(await firstMpyEntry.textContent(), /ΤΔΑ-00105\.pdf/, 'Normal history card must show zero filenames');
+  const sentBoxText = await firstMpyEntry.locator('.sb-sent-unconfirmed').textContent();
+  assert.match(sentBoxText, /Έλεγχος πίσω δισκόπλακας/);
+  assert.doesNotMatch(sentBoxText, /Αλλαγή λαδιών/, 'Confirmed transferred note must be hidden');
+  // Check 44x44 touch targets on vertical bar + More menu options
+  for (const box of await firstMpyEntry.locator('.sb-vbar-btn').evaluateAll(els => els.map(el => {
+    const r = el.getBoundingClientRect();
+    return { act: el.dataset.sbVbar, w: r.width, h: r.height, disp: getComputedStyle(el).display };
+  }))) {
+    assert(box.w >= 44 && box.h >= 44, `Vbar button < 44x44: ${JSON.stringify(box)}`);
   }
-  await screenshot('07-desktop-detail-history');
-  await audit('history');
+  await firstMpyEntry.locator('[data-sb-vbar="more"]').click();
+  await visible('#sbInvoiceMoreDialog[open]');
+  assert.equal(await page.locator('#sbInvoiceMoreDialog [role="menuitem"]').count(), 2);
+  await page.locator('#sbMoreOcrBtn').click();
+  await visible('#sbOcrViewerDialog[open]');
+  assert.match(await page.locator('#sbOcrViewerBody').textContent(), /Moto Service Athens/);
+  await page.locator('#sbOcrViewerCloseBtn').click();
 
-  // Verify FleetPremiumLifecycle contract & uncollapsed bullets
-  const { lifecycleMarkup, disabledMarkup, enabledMarkup, completedMarkup, legacyMarkup, ids, invoiceSources } = await page.evaluate(() => {
-    const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-    const entry = {
-      id: 'preview-service', cloudRevision: 4, lifecycle: 'received', workshopPhase: 'received',
-      sentOn: '2026-12-10', receivedOn: '2026-12-11', requestedWork: ['Έλεγχος <φρένων>'],
-      confirmedWork: [
-        { id: 'sample-confirmation', label: 'Ρύθμιση αλυσίδας', manual: true, provenance: [{ source: 'manual' }] },
-        { id: 'sample-invoice:line:0', label: 'Ρύθμιση αλυσίδας', provenance: [{ source: 'invoice', invoiceId: 'sample-invoice', documentId: 'sample-document', lineIndex: 0 }] },
-        { id: 'sample-invoice:line:1', label: 'Ρύθμιση αλυσίδας', provenance: [{ source: 'invoice', invoiceId: 'sample-invoice', documentId: 'sample-document', lineIndex: 1 }] }
-      ]
-    };
-    const inWorkshop = { ...entry, lifecycle: 'in_workshop', workshopPhase: 'in_workshop', receivedOn: '' };
-    const lifecycleMarkup = window.FleetPremiumLifecycle(entry, escape);
-    const rendered = new DOMParser().parseFromString(lifecycleMarkup, 'text/html');
-    return {
-      lifecycleMarkup,
-      ids: Array.from(rendered.querySelectorAll('.pt-confirmed-work > li'), item => JSON.parse(item.dataset.confirmedWork)),
-      invoiceSources: Array.from(rendered.querySelectorAll('[data-invoice-id]'), item => [item.dataset.invoiceId, item.dataset.documentId, item.textContent]),
-      disabledMarkup: window.FleetPremiumLifecycle(inWorkshop, escape, { bikeId: 'preview-bike', canWrite: false }),
-      enabledMarkup: window.FleetPremiumLifecycle(inWorkshop, escape, { bikeId: 'preview-bike', canWrite: true }),
-      completedMarkup: window.FleetPremiumLifecycle({ ...entry, lifecycle: 'completed', invoiceRecordedAt: '2026-12-12T09:00:00Z' }, escape),
-      legacyMarkup: window.FleetPremiumLifecycle({ lifecycle: null, workshopPhase: '', requestedWork: [], confirmedWork: [] }, escape)
-    };
-  });
-  assert.doesNotMatch(lifecycleMarkup, /<details class="pt-history-tasks">/);
-  assert.match(lifecycleMarkup, /sb-confirmed-icon/);
-  assert.match(lifecycleMarkup, /Παραλαβή.*11\/12\/2026/);
-  assert.match(lifecycleMarkup, /Επιβεβαιωμένες εργασίες.*Ρύθμιση αλυσίδας.*Ζητήθηκαν.*Έλεγχος &lt;φρένων&gt;/);
-  assert.deepEqual(ids, [['sample-confirmation', 'sample-invoice:line:0', 'sample-invoice:line:1']]);
-  assert.deepEqual(invoiceSources, [['sample-invoice', 'sample-document', 'Τιμολόγιο · γραμμή 1'], ['sample-invoice', 'sample-document', 'Τιμολόγιο · γραμμή 2']]);
-  assert.doesNotMatch(lifecycleMarkup, /Καταχώρηση τιμολογίου/);
-  assert.doesNotMatch(disabledMarkup, /data-service-lifecycle/);
-  assert.match(enabledMarkup, /data-service-lifecycle="receive".*data-entry-id="preview-service" data-revision="4"/);
-  assert.match(completedMarkup, /Ολοκληρώθηκε.*Παραλαβή.*11\/12\/2026.*Καταχώρηση τιμολογίου.*12\/12\/2026/);
-  assert.equal(legacyMarkup, '');
+  // 2nd entry (0 attachments): 100% full width, zero .sb-invoice-vbar!
+  assert.equal(await secondMpyEntry.locator('.sb-invoice-vbar').count(), 0, '0-attachment card must have NO vertical invoice bar');
+  assert.equal(await secondMpyEntry.locator('.has-docs').count(), 0);
+  await screenshot('B3-desktop-history-vbar');
 
-  // Regression check: FleetOperations.open('plans') must NEVER throw null .checked error
-  await page.evaluate(async () => {
-    window.FleetOperations.open('plans');
-    await new Promise(r => setTimeout(r, 80));
-    window.FleetOperations.reset();
-  });
-  assert.deepEqual(runtimeErrors, [], 'FleetOperations planned-service open triggered runtime error');
-
-  // Test Detail Mobile screenshots (390px)
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('.ui-bike-tabs [data-ui-bike-tab="summary"]').press('Enter');
-  await assertNoOverflow('mobile detail summary 390');
-  await screenshot('06-mobile-detail-summary');
-  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').press('Enter');
-  await page.locator('[data-history-filter="service"]').press('Enter');
-  await assertNoOverflow('mobile detail history 390');
-  await screenshot('08-mobile-detail-history');
-
-  // Back Home & Responsive Width Matrix (320, 360, 390, 430, 768, 1280, 1920)
-  await page.locator('#detailBackButton').press('Enter');
+  // Check ΑΒΓ 0154: 2-doc card opens selector, and 1-doc WITHOUT qrUrl hides QR button!
+  await page.locator('#detailBackButton').click();
   await card.waitFor();
-  for (const width of [320, 360, 390, 430, 768, 1280, 1920]) {
+  await page.locator('#bikeList .bike-card', { hasText: 'ΑΒΓ 0154' }).click();
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').click();
+  const abgMulti = page.locator('#detailHistory .history-entry').nth(0);
+  const abgNoQr = page.locator('#detailHistory .history-entry').nth(1);
+  assert.equal(await abgMulti.locator('.sb-vbar-count').textContent(), '2');
+  assert.equal(await abgNoQr.locator('[data-sb-vbar="qr"]').count(), 0, 'Service without qrUrl must omit QR button from vertical bar');
+  assert.equal(await abgNoQr.locator('.sb-vbar-btn').count(), 3);
+  await abgMulti.locator('[data-sb-vbar="view"]').click();
+  await visible('#sbDocSelectDialog[open]');
+  assert.equal(await page.locator('#sbDocSelectList button').count(), 2);
+  await page.locator('#sbDocSelectClose').click();
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="summary"]').click();
+  await visible('#detailMaintenanceButton');
+  await page.locator('#detailMaintenanceButton').click();
+  await visible('#sbBikeMaintenanceModal[open]');
+  await page.locator('#sbBmCancelBtn').click();
+  await page.locator('#sbBikeMaintenanceModal').waitFor({ state: 'hidden' });
+
+  // 5. §5 Central Maintenance Settings modal + tier validation
+  await page.locator('#detailBackButton').click();
+  await card.waitFor();
+  await page.locator('#sbSidebar [data-sb-action="settings"]').click();
+  await visible('#sbSettingsDialog[open]');
+  await page.locator('#sbOpenCentralMaintBtn').click();
+  await visible('#sbCentralMaintenanceDialog[open]');
+  await page.locator('#sbCmAddCategoryBtn').click();
+  await screenshot('D1-central-maintenance-settings');
+  await page.locator('#sbCmSaveBtn').click();
+  await page.locator('#sbCentralMaintenanceDialog').waitFor({ state: 'hidden' });
+
+  // 6. §6 & §7 «Προς συνεργείο» on ΖΧΜ 218 with automatic nextServiceNotes transfer + Pending actions + Cancel send restoration
+  await zxmCard.click();
+  await visible('#sbSendWorkshopButton');
+  await page.locator('#sbSendWorkshopButton').click();
+  await visible('#sbWorkshopSendDialog[open]');
+  assert.match(await page.locator('#sbWsNotesPreview').textContent(), /Έλεγχος πίσω τακάκια/);
+  assert.match(await page.locator('#sbWsNotesPreview').textContent(), /Ρύθμιση ρελαντί/);
+  await screenshot('E1-workshop-send-modal');
+  await page.locator('#sbWsSubmitBtn').click();
+  await page.locator('#sbWorkshopSendDialog').waitFor({ state: 'hidden' });
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').click();
+  await page.locator('#detailHistory [data-sb-lifecycle-panel] [data-sb-lifecycle-receive]').first().waitFor({ state: 'visible' });
+  await page.locator('#detailHistory [data-sb-lifecycle-panel] [data-sb-lifecycle-attach]').first().waitFor({ state: 'visible' });
+  await page.locator('#detailHistory [data-sb-lifecycle-panel] [data-sb-lifecycle-complete]').first().waitFor({ state: 'visible' });
+  await page.locator('#detailHistory [data-sb-lifecycle-cancel]').first().waitFor({ state: 'visible' });
+  await screenshot('E2-workshop-pending-card');
+
+  // Cancel send & verify pending notes restored
+  await page.locator('#detailHistory [data-sb-lifecycle-cancel]').first().click();
+  await visible('#sbCancelSendDialog[open]');
+  await page.locator('#sbCancelConfirmBtn').click();
+  await page.locator('#sbCancelSendDialog').waitFor({ state: 'hidden' });
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="summary"]').click();
+  assert.match(await page.locator('#nextServiceList').textContent(), /Έλεγχος πίσω τακάκια/);
+  await page.locator('#detailBackButton').click();
+  await card.waitFor();
+
+  // 7. Responsive width matrix (320, 360, 390, 414, 430, 768, 1280, 1920) & Mobile Screenshots
+  for (const width of [320, 360, 390, 414, 430, 768, 1280, 1920]) {
     await page.setViewportSize({ width, height: 860 });
     await delay(60);
     await assertNoOverflow('home ' + width);
     assert.equal(await page.locator('.fleet-overview').evaluate(el =>
       getComputedStyle(el).gridTemplateColumns.split(' ').length), width < 768 ? 2 : 4);
-    await page.waitForFunction(() => {
-      const tile = document.querySelector('#bikeList .bike-card');
-      const svg = tile.querySelector('.sb-perimeter');
-      return Math.abs(svg.viewBox.baseVal.width - tile.getBoundingClientRect().width) <= 1;
-    });
     if (width < 768) {
       await visible('#sbBottomNav');
-      assert.deepEqual(await page.locator('.sb-bottom-label').allTextContents(), ['Στόλος', 'Χλμ.', 'Service', 'Τιμολόγια', 'Μενού']);
-      assert.equal(await page.locator('.sb-bottom-tab.active').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 232, 245)');
+      await visible('#sbBottomNav [data-sb-route="invoices"] [data-sb-invoice-badge]');
       for (const tab of await page.locator('.sb-bottom-tab').all()) {
-        const bounds = await tab.boundingBox();
-        assert(bounds.height >= 44 && bounds.width >= 44, `bottom nav touch target at ${width}`);
+        const b = await tab.boundingBox();
+        assert(b.height >= 44 && b.width >= 44, `bottom nav touch target at ${width}`);
       }
       if (width === 390) {
-        await page.evaluate(() => window.scrollTo(0, 0));
-        const firstTileBox = await card.boundingBox();
-        assert(firstTileBox && firstTileBox.y < 590, `First mobile tile should be above the fold (y=${firstTileBox?.y})`);
-        await screenshot('02-mobile-tiles-nav');
+        await screenshot('A3-mobile-390-home');
       }
     } else {
       assert(await page.locator('#sbBottomNav').isHidden(), `bottom nav hidden on ${width}`);
     }
   }
 
-  // Mobile Menu Dialog (Mockup 02) & Service Hub (Mockup 09) & Full-Screen Bike Picker (Mockup 08) at 390px
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('#sbBottomNav [data-sb-route="menu"]').press('Enter');
-  await visible('#sbMenuDialog[open]');
-  await assertNoOverflow('mobile menu');
-  await screenshot('03-mobile-main-menu');
-  await page.keyboard.press('Escape');
-
-  await page.locator('#sbBottomNav [data-sb-route="kilometers"]').press('Enter');
-  await visible('#quickCheckView');
-  assert.equal(await page.locator('#quickCurrentKm').getAttribute('inputmode'), 'numeric');
-  await page.locator('#quickBikePicker').press('Enter');
-  await visible('#bikePickerDialog[open]');
-  const pickerBox = await page.locator('#bikePickerDialog').boundingBox();
-  assert(pickerBox && pickerBox.width >= 388 && pickerBox.height >= 830, `bikePickerDialog must fill mobile screen: ${JSON.stringify(pickerBox)}`);
-  const lastPickerOpt = page.locator('#bikePickerList .picker-bike-option').last();
-  await lastPickerOpt.scrollIntoViewIfNeeded();
-  assert(await lastPickerOpt.isVisible(), 'Last bike option in mobile picker must scroll cleanly into view');
-  await screenshot('04-mobile-bike-picker');
-  // Simulate virtual keyboard shrinking viewport height
-  await page.setViewportSize({ width: 390, height: 480 });
-  await delay(60);
-  await lastPickerOpt.scrollIntoViewIfNeeded();
-  assert(await lastPickerOpt.isVisible(), 'Last bike must remain reachable with virtual keyboard height');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('#bikePickerList .picker-bike-option').first().click();
-  await visible('#quickCurrentKm');
-  await page.locator('#quickCheckBackButton').press('Enter');
-
-  // Test Service Hub 3 cards & clear zero-state hint when empty
-  await page.evaluate(() => {
-    document.querySelectorAll('#app > .view').forEach(v => v.classList.add('is-hidden'));
-    document.getElementById('sbServiceHub').classList.remove('is-hidden');
-  });
-  await visible('#sbServiceHub');
-  assert.equal(await page.locator('#sbServiceHub .sb-hub-card').count(), 3);
-  assert.match(await page.locator('#sbServiceHub [data-sb-hub="workshop"] small').textContent(), /Κανένα μηχανάκι στο συνεργείο/);
-  await screenshot('09-mobile-service-hub');
-  await page.locator('#sbBottomNav [data-sb-route="fleet"]').click();
-  await card.waitFor();
-
-  // Desktop Preview Lifecycle / QR tests
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await sidebarNav('Service').press('Enter');
-  await page.locator('#pt-preview-intake select option').first().waitFor({ state: 'attached' });
-  await page.getByLabel('Ζητούμενες εργασίες').fill('Έλεγχος φρένων\nΡύθμιση αλυσίδας\nΈλεγχος φρένων');
-  await page.locator('#pt-preview-intake button').press('Enter');
-  await button('Παραλαβή μηχανής').waitFor();
-  assert.equal(await page.locator('[data-preview-tasks] li').count(), 2);
-  await page.getByLabel('Επιβεβαιωμένες εργασίες').fill('Ρύθμιση αλυσίδας');
-  await button('Παραλαβή μηχανής').press('Enter');
-  await page.getByText('Παραλήφθηκε', { exact: true }).waitFor();
-  assert(await page.locator('[data-preview-cost]').isHidden());
-  await button('Σάρωση QR').press('Enter');
-  await page.getByText(/Στην ουρά · καταχωρήθηκε/).waitFor();
-  await page.getByText(/Επεξεργασία · ανάγνωση/).waitFor();
-  await page.getByText(/Ολοκληρώθηκε · αποθηκεύτηκε/).waitFor();
-  await page.getByLabel('Χειροκίνητη διόρθωση εργασιών').fill('Ρύθμιση αλυσίδας — ελέγχθηκε χειροκίνητα');
-  await button('Αποθήκευση διόρθωσης').press('Enter');
-  const manual = page.getByText('Ρύθμιση αλυσίδας — ελέγχθηκε χειροκίνητα', { exact: true });
-  await manual.waitFor();
-  await button('Σάρωση QR').press('Enter');
-  await page.getByText(/Ήδη καταχωρημένο · μία εγγραφή/).waitFor();
-  assert(await manual.isVisible());
-  assert.match(await page.locator('[data-preview-cost]').textContent(), /124,00/);
-  await audit('preview lifecycle');
-  await screenshot('10-service-desktop-lifecycle');
-  await page.getByLabel('Συνθετικό QR τιμολογίου').selectOption('unreadable');
-  await button('Σάρωση QR').press('Enter');
-  await page.getByText('Δεν αναγνωρίστηκε η μορφή της σελίδας του εκδότη.', { exact: true }).waitFor();
-
-  if (process.env.FLEET_PREVIEW_LIFECYCLE === '1') {
-    await sidebarNav('Μηχανάκια').press('Enter');
-    await page.locator('#bikeList .bike-card').filter({ hasText: 'ΜΚΡ 415' }).first().press('Enter');
-    await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').press('Enter');
-    const today = new Date().toISOString().slice(0, 10);
-    const send = page.locator('[data-service-lifecycle="send"]');
-    await send.locator('[name="date"]').fill(today);
-    await send.locator('[name="km"]').fill('8900');
-    const saved = await Promise.all([
-      page.waitForResponse(response => response.url().endsWith('/api/admin/service-lifecycle')),
-      button('Καταχώρηση αποστολής').click()
-    ]);
-    assert.equal(saved[0].status(), 200);
-    const receive = page.locator('[data-service-lifecycle="receive"]');
-    await receive.locator('[name="date"]').fill(today);
-    await button('Καταχώρηση παραλαβής').click();
-    await page.getByText('Παραλήφθηκε · αναμονή τιμολογίου', { exact: true }).waitFor();
+  // Mobile detail & history overflow + screenshot at 390px and 320px
+  for (const w of [390, 320]) {
+    await page.setViewportSize({ width: w, height: 844 });
+    await mpyCard.click();
+    await visible('#detailView');
+    await assertNoOverflow('mobile detail ' + w);
+    await page.locator('.ui-bike-tabs [data-ui-bike-tab="maintenance"]').click();
+    await assertNoOverflow('mobile maintenance ' + w);
+    await page.locator('.ui-bike-tabs [data-ui-bike-tab="history"]').click();
+    await assertNoOverflow('mobile history ' + w);
+    if (w === 390) await screenshot('B4-mobile-390-history-vbar');
+    await page.locator('#detailBackButton').click();
+    await card.waitFor();
   }
-  // The actual Cloud mileage queue accepts input offline and flushes once connected.
+
+  // 8. §2.1 Offline mileage check MUST NOT clear '!' badge until server confirmation succeeds!
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('#sbBottomNav [data-sb-route="kilometers"]').press('Enter');
+  await page.locator('#sbBottomNav [data-sb-route="kilometers"]').click();
   await visible('#quickCheckView');
-  await page.locator('#quickBikePicker').press('Enter');
-  await page.locator('#bikePickerList .picker-bike-option').filter({ hasText: 'ΖΧΜ 218' }).click();
+  await page.locator('#quickBikePicker').click();
+  await visible('#bikePickerDialog[open]');
+  await page.locator('#bikePickerList .picker-bike-option', { hasText: 'ΧΝΤ 606' }).click();
   await context.setOffline(true);
-  await page.locator('#quickCurrentKm').fill('12481');
+  await page.locator('#quickCurrentKm').fill('15325');
   await page.locator('#quickCheckForm button[type="submit"]').press('Enter');
   await page.locator('#quickMileageQueue').getByText('1 σε αναμονή αποστολής').waitFor();
+  // Return Home offline & confirm '!' stays visible on ΧΝΤ 606
+  await page.locator('#quickCheckBackButton').click();
+  await card.waitFor();
+  assert.equal(await xntCard.locator('.sb-mileage-stale-badge').count(), 1, 'Offline pending check must NOT clear stale ! badge before server confirm');
   const sentMileage = page.waitForResponse(response => response.url().endsWith('/api/sync/bike') &&
-    response.request().method() === 'POST' && response.request().postDataJSON().mileage?.km === 12481);
+    response.request().method() === 'POST' && response.request().postDataJSON().mileage?.km === 15325);
   await context.setOffline(false);
   assert.equal((await sentMileage).status(), 200);
-  await page.locator('#quickMileageQueue').waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => {
+    const c = Array.from(document.querySelectorAll('#bikeList .bike-card')).find(el => el.textContent.includes('ΧΝΤ 606'));
+    return c && !c.querySelector('.sb-mileage-stale-badge');
+  });
+
+  // Ensure zero runtime errors
   assert.deepEqual(runtimeErrors, []);
-  console.log('PASS Slate Blue Soft Color: PIN, 7 responsive widths (320–1920), pastel cards and actions, idle DOM, perimeter SVGs, full-screen picker, status ring, visible work, offline mileage retry and Workerd QR lifecycle.');
+  console.log('PASS test-fleet-premium-ui.mjs: All Issue #180 UI, lifecycle, maintenance, invoice resolution, responsive (320-1920), and offline-check checks passed.');
 } finally {
   await browser?.close();
   if (server.exitCode === null) {

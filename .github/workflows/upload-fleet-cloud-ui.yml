@@ -56,4 +56,4 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/upload-fleet-cloud-ui.mjs
-# Combined release request: Slate Blue Soft Color and approved home screen (#158), verified active and latest baseline 8db29589.
+# Combined release request: #180 Slate Blue Home, Maintenance & Invoices (#158), verified active baseline 92fff5c9.

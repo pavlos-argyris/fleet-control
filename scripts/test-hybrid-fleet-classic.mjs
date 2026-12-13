@@ -373,7 +373,7 @@ try {
   assert(await page.getByRole('heading',{name:'Τα μηχανάκια μου'}).isVisible());
   await page.getByRole('button',{name:'Άνοιγμα καρτέλας ΑΑΑ 111'}).click();
   await page.locator('#detailView').waitFor({state:'visible'});
-  assert(await page.getByRole('button',{name:'Νέο σέρβις'}).isVisible());
+  assert(await page.getByRole('button',{name:'Νέο service'}).isVisible());
   assert(await page.getByRole('button',{name:'Ενημέρωση χλμ.'}).isVisible());
   await page.getByRole('button',{name:'Ενημέρωση χλμ.'}).click();
   await page.locator('#quickCurrentKm').fill('8900');

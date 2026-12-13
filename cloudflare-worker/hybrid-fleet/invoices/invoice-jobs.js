@@ -113,6 +113,15 @@ export async function stageInvoiceJobs(env,credential,epoch,input) {
   const receipts=[];
   for (const {job,input,fingerprint} of jobs) {
     const qr=safeQr(job.qrValue,hostnames),qrHash=qr?await sha256(qr):'';
+    if (backupSources.has(job.source)) {
+      const dismissed=await db.prepare(`SELECT job_id FROM fleet_invoice_dismissed WHERE reopened_at IS NULL
+        AND (job_id=? OR (?<>'' AND qr_hash=? AND machine_id=? AND service_id=?)) LIMIT 1`)
+        .bind(job.operationId,qrHash,qrHash,job.machineId,job.serviceId).first();
+      if (dismissed) {
+        receipts.push({operationId:dismissed.job_id,status:'dismissed',reason:'invoice_dismissed',replayed:true});
+        continue;
+      }
+    }
     const automaticScan=web&&job.source==='automatic-scan';
     const manual=job.source==='targeted-scan';
     const live=manual||automaticScan;
@@ -297,6 +306,7 @@ export async function restartFleetInvoiceJob(env, auth, { operationId, machineId
   const now=Date.now();
   const updated=await db.prepare(`UPDATE fleet_invoice_jobs SET status='queued',reason='',attempts=0,generation=generation+1,recovery_checked=1,available_at=?,
     lease_token=NULL,lease_until=NULL WHERE operation_id=? AND status='review' AND reason=? AND ${ACTIVE_TARGET}
+    AND NOT EXISTS(SELECT 1 FROM fleet_invoice_dismissed d WHERE d.job_id=fleet_invoice_jobs.operation_id AND d.reopened_at IS NULL)
     AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
     AND (?='' OR NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE ${queuedQr}))
     AND NOT EXISTS(SELECT 1 FROM fleet_invoice_identity WHERE identity='qr:'||?)`)

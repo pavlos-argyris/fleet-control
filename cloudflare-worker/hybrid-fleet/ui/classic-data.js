@@ -1,12 +1,16 @@
+import '../maintenance/maintenance-engine.js';
+import { readBikeOverride, readCentralSettings } from '../maintenance/maintenance-settings.js';
 import { serviceLifecycleView } from '../maintenance/service-lifecycle.js';
 import { distinctServiceInvoices } from '../maintenance/service-work.js';
 import { fleetCard } from '../../src/snapshot-store.js';
 import { readIndexedBaselineRow, verifiedFleetArchiveReader } from '../sync/baseline-projection.js';
 import { classicVisibleInvoice, documentKey, invoiceFile } from '../documents/classic-files.js';
 import { activeMachineWhere, fleetVersionQuery } from '../machines/classic-cards.js';
+import { documentQr } from '../invoices/invoice-identity.js';
 import { invoiceJobProgress, invoiceReason, manuallyRetryableInvoiceReasons, visibleInvoiceJob } from '../invoices/invoice-retry.js';
 import { fleetError, requireClassicId } from '../shared/protocol.js';
 
+const engine = globalThis.FleetMaintenanceEngine;
 const visibleHistory = "kind IN ('service','mileage') AND deleted=0";
 const byMachine = (db, sql, id) => db.prepare(sql).bind(id);
 
@@ -24,38 +28,42 @@ function queueInvoiceData(job) {
 
 export async function fleetClassicBike(db, id, preview = false) {
   requireClassicId(id);
-  const [stamp, machine, history, invoices, documents, jobs] = await db.batch([
-    db.prepare(fleetVersionQuery),
-    byMachine(db, `SELECT record_id,revision,data FROM fleet_records WHERE ${activeMachineWhere} AND machine_id=?`, id),
+  const [stamp, machine, history, invoices, documents, jobs, dismissedRes, central, bikeOverride] = await Promise.all([
+    db.prepare(fleetVersionQuery).first(),
+    byMachine(db, `SELECT record_id,revision,data FROM fleet_records WHERE ${activeMachineWhere} AND machine_id=?`, id).first(),
     byMachine(db, `SELECT record_id,revision,kind,data FROM fleet_records WHERE ${visibleHistory}
-      AND machine_id=? ORDER BY json_extract(data,'$.date') DESC,record_id DESC LIMIT 501`, id),
+      AND machine_id=? ORDER BY json_extract(data,'$.date') DESC,record_id DESC LIMIT 501`, id).all(),
     byMachine(db, `SELECT i.record_id,i.service_id,i.data FROM fleet_records i WHERE i.kind='invoice' AND i.deleted=0
-      AND i.machine_id=? AND ${classicVisibleInvoice} LIMIT 5001`, id),
+      AND i.machine_id=? AND ${classicVisibleInvoice} LIMIT 5001`, id).all(),
     byMachine(db, `SELECT d.record_id,d.start_byte,d.end_byte,d.digest,l.service_id FROM fleet_baseline_document_links l
       JOIN fleet_baseline_rows d ON d.kind='document' AND d.machine_id='' AND d.record_id=l.file_key
       JOIN fleet_records s ON s.kind='service' AND s.machine_id=l.machine_id AND s.record_id=l.service_id AND s.deleted=0
       WHERE l.machine_id=? AND NOT EXISTS(SELECT 1 FROM fleet_records i WHERE i.kind='invoice' AND i.deleted=0
          AND i.machine_id=l.machine_id AND i.service_id=l.service_id
          AND (json_extract(i.data,'$.attachmentKey')=l.file_key OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key))
-      ORDER BY d.start_byte LIMIT 5001`, id),
+      ORDER BY d.start_byte LIMIT 5001`, id).all(),
     byMachine(db, `SELECT operation_id,service_id,status,reason,input,available_at FROM fleet_invoice_jobs j
       WHERE machine_id=? AND status IN ('queued','running','review') AND ${visibleInvoiceJob}
-      ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, available_at DESC LIMIT 501`, id)
+      ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, available_at DESC LIMIT 501`, id).all(),
+    byMachine(db, 'SELECT job_id FROM fleet_invoice_dismissed WHERE machine_id=? AND reopened_at IS NULL', id).all().catch(() => ({ results: [] })),
+    readCentralSettings(db),
+    readBikeOverride(db, id)
   ]);
-  const row = machine.results[0];
+  const dismissedJobIds = new Set((dismissedRes?.results || []).map(r => String(r.job_id)));
+  const row = machine;
   if (!row) throw fleetError(404, 'fleet_machine_missing');
   if (history.results.length > 500 || invoices.results.length > 5000 || documents.results.length > 5000 || jobs.results.length > 500) {
     throw fleetError(409, 'fleet_history_edit_limit');
   }
   const attachments = new Map(), pending = new Map(), historyRevisions = Object.create(null);
   const invoiceRows = new Map(), invoiceJobs = new Map();
-  function append(group,id,value) {
-    const rows=group.get(id) || [];
+  function append(group,sid,value) {
+    const rows=group.get(sid) || [];
     rows.push(value);
-    group.set(id,rows);
+    group.set(sid,rows);
   }
-  function attach(id, file) {
-    append(attachments,id,file);
+  function attach(sid, file) {
+    append(attachments,sid,file);
   }
   for (const invoice of invoices.results) {
     attach(invoice.service_id,invoiceFile(id,invoice,preview));
@@ -78,6 +86,9 @@ export async function fleetClassicBike(db, id, preview = false) {
     historyRevisions[entry.record_id] = entry.revision;
     const data = JSON.parse(entry.data);
     const files = attachments.get(entry.record_id) || [];
+    const activeHistoryInvoiceData = data.invoiceData?.qrJobId && dismissedJobIds.has(String(data.invoiceData.qrJobId))
+      ? null
+      : data.invoiceData;
     return {
       ...data,
       id: entry.record_id,
@@ -86,21 +97,43 @@ export async function fleetClassicBike(db, id, preview = false) {
         invoiceJobs:invoiceJobs.get(entry.record_id) || []}:{}),
       type: entry.kind === 'service' ? 'service' : 'check',
       attachments: files,
-      invoiceData: pending.get(entry.record_id) || data.invoiceData || files.find(file => file.ocr)?.ocr || null
+      invoiceData: pending.get(entry.record_id) || activeHistoryInvoiceData || files.find(file => file.ocr)?.ocr || null
     };
   });
-  return { version: stamp.results[0].version,
-    bike: { ...JSON.parse(row.data), id, cloudRevision: row.revision, history: entries },
-    revision: row.revision, historyRevisions };
+  const machineData = { ...JSON.parse(row.data), id, cloudRevision: row.revision, history: entries };
+  const maintenanceSummary = engine.evaluateBikeSummary(machineData, central.config, bikeOverride, engine.athensToday());
+  return {
+    version: stamp.version,
+    centralSettings: central.config,
+    centralSettingsRevision: central.revision,
+    maintenanceOverride: bikeOverride,
+    maintenanceItems: maintenanceSummary.items,
+    maintenanceSummary,
+    bike: { ...machineData, maintenanceOverride: bikeOverride, maintenanceSummary },
+    revision: row.revision,
+    historyRevisions
+  };
 }
 
 export function classicBikeView(result, view) {
-  const { bike, version } = result;
+  const { bike, version, centralSettings, centralSettingsRevision, maintenanceOverride, maintenanceItems, maintenanceSummary } = result;
   if (view === 'history' || view === 'history-preview') return result;
   if (view === 'summary') {
     const last = bike.history.find(entry => entry.type === 'service' && (entry.lifecycle===null || entry.lifecycle==='completed') && !/^Αρχικ[ήη]/iu.test(entry.notes || ''));
-    return { bike: { ...fleetCard(bike), nextServiceNotes: bike.nextServiceNotes },
-      lastService: last ? { date: last.date, km: last.km, tasks: last.tasks || [] } : null, version };
+    return {
+      bike: {
+        ...fleetCard(bike),
+        nextServiceNotes: bike.nextServiceNotes,
+        maintenancePlans: bike.maintenancePlans,
+        maintenanceOverride,
+        maintenanceSummary
+      },
+      lastService: last ? { date: last.date, km: last.km, tasks: last.tasks || [] } : null,
+      version,
+      centralSettings,
+      centralSettingsRevision,
+      maintenanceItems
+    };
   }
   if (view === 'files') return { version, files: bike.history.flatMap(service => service.attachments.map(file => ({
     key: file.key, name: file.name, serviceDate: service.date, invoiceDate: file.ocr?.invoiceDate || service.date
@@ -172,6 +205,9 @@ export async function fleetClassicInvoiceList(db, cursor) {
     documents.push({ id:job.operation_id, jobId:job.operation_id, bikeId:job.machine_id, bikeName:job.bike_name,
       entryId:job.service_id, serviceDate:job.service_date, serviceKm:job.service_km,
       name:source.name||'Τιμολόγιο QR', key, queueStatus:job.status,
+      qrUrl:documentQr(source.qrValue || source.qrUrl || ''),
+      jobReason:job.reason,
+      canResolve:job.status==='review',
       status:job.status==='review'?'error':'processing', invoiceData:queueInvoiceData(job),
       canRestart:job.status==='review'&&manuallyRetryableInvoiceReasons.includes(job.reason),
       ...(job.status==='review'?{error:invoiceReason(job.reason||'unverified')}:{}) });
