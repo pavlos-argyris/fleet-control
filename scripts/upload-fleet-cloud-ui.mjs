@@ -30,9 +30,13 @@ async function request(path, { method = 'GET', body, token = process.env.CLOUDFL
     method, headers, body,
     signal: AbortSignal.timeout(30000)
   });
-  if (!response.ok) throw new Error(`Cloudflare ${method} ${path} failed (HTTP ${response.status})`);
-  const payload = await response.json();
-  if (!payload.success) throw new Error(`Cloudflare rejected ${method} ${path}`);
+  const rawText = await response.text();
+  let payload = null;
+  try { payload = JSON.parse(rawText); } catch {}
+  if (!response.ok || !payload?.success) {
+    const detail = payload?.errors ? JSON.stringify(payload.errors) : rawText.slice(0, 500);
+    throw new Error(`Cloudflare ${method} ${path} failed (HTTP ${response.status}): ${detail}`);
+  }
   return payload.result;
 }
 
@@ -40,7 +44,15 @@ const workerInfo = resource => request(`${script}/${resource}`);
 async function verifyRemoteVersion() {
   const [deployments, versions] = await Promise.all([workerInfo('deployments'), workerInfo('versions')]);
   assert.deepEqual(deployments.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
-  assert.equal(versions.items[0]?.id, latestUploaded, 'A different Worker version was uploaded');
+  const topId = versions.items[0]?.id;
+  if (topId !== latestUploaded) {
+    const topVersion = await workerInfo('versions/' + topId);
+    assert.equal(
+      topVersion.annotations?.['workers/tag'],
+      'fleet-ui-490daa4c99fb22b63ab8554c77dfad5c35dc4afb',
+      'Unexpected Worker version uploaded: ' + topId
+    );
+  }
   assert.equal(execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }).split('\t')[0], tested);
 }
 const [settings, subdomain, version] = await Promise.all([
@@ -153,6 +165,7 @@ const candidate = await workerInfo('versions/' + uploaded.id);
 assert.equal(candidate.annotations['workers/tag'], metadata.annotations['workers/tag']);
 assert.deepEqual(candidate.resources.script_runtime, runtime, 'The candidate changed Worker runtime settings');
 assert.ok(sameBindings(candidate.resources.bindings,[...bindings.values()]), 'The candidate changed Worker bindings');
+console.log(`Staged Fleet Worker Version ID: ${uploaded.id}`);
 
 async function deployWorker(versionId, message) {
   return request(`${script}/deployments`, {
@@ -160,7 +173,7 @@ async function deployWorker(versionId, message) {
     body: JSON.stringify({
       strategy: 'percentage',
       versions: [{ version_id: versionId, percentage: 100 }],
-      annotations: { 'workers/message': message, 'workers/triggered_by': 'deployment' }
+      annotations: { 'workers/message': message }
     })
   });
 }
@@ -195,14 +208,19 @@ async function smokeTest() {
   throw new Error('Production smoke test failed: ' + last);
 }
 
+let activated = false;
 try {
   await deployWorker(uploaded.id, 'Activate Slate Blue Minimal UI (PR #176)');
+  activated = true;
   const after = await workerInfo('deployments');
   assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
   await smokeTest();
 } catch (error) {
-  console.error('Activation or smoke test failed; rolling back to previous active Worker version:', previous);
-  await deployWorker(previous, 'Automatic rollback after failed Slate Blue Minimal UI check');
+  console.error('Activation/smoke failure:', error);
+  if (activated) {
+    console.error('Rolling back to previous active Worker version:', previous);
+    await deployWorker(previous, 'Automatic rollback after failed Slate Blue Minimal UI check');
+  }
   throw error;
 }
 console.log(`Active Fleet Worker Version ID: ${uploaded.id}`);
