@@ -48,7 +48,7 @@ jobs:
       - name: Package the Fleet UI from the tested source
         if: steps.request.outputs.upload == 'true'
         run: node scripts/prepare-fleet-cloud-ui.mjs
-      - name: Upload, activate and smoke-test Fleet Slate Blue Minimal UI
+      - name: Upload, activate and smoke-test Fleet Slate Blue Soft Color
         if: steps.request.outputs.upload == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -56,5 +56,4 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/upload-fleet-cloud-ui.mjs
-# Release request: PR #177 Slate Blue Minimal refinement (75aa5124).
-# Release request: PR #177 with verified active baseline dd86cb83.
+# Release request: Slate Blue Soft Color (#158), verified active and latest baseline 8db29589.

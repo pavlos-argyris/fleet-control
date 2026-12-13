@@ -1,4 +1,4 @@
-/* Fleet Control — Slate Blue Minimal UI (Light Only, Flat Minimal) */
+/* Fleet Control — Slate Blue Soft Color */
 
 html[data-fleet-ui="premium"] {
   --sb-bg: #E8ECF0;
@@ -7,7 +7,20 @@ html[data-fleet-ui="premium"] {
   --sb-primary-hover: #1E293B;
   --sb-ink: #182536;
   --sb-secondary: #475569;
-  --sb-muted: #64748B;
+  --sb-muted: #475569;
+  --sb-major-bg: #DCE8F5;
+  --sb-major-ink: #315C91;
+  --sb-oil-bg: #DDEDE6;
+  --sb-oil-ink: #36765D;
+  --sb-repair-bg: #F5E7D5;
+  --sb-repair-ink: #A16A28;
+  --sb-mileage-bg: #E7E1F2;
+  --sb-mileage-ink: #75629B;
+  --sb-document-bg: #E0EDF2;
+  --sb-document-ink: #42768B;
+  --sb-urgent-bg: #F4DFDF;
+  --sb-urgent-ink: #B45353;
+  --sb-confirmed: #43856B;
   --sb-soft: #E2E8F0;
   --sb-tab: #EEF1F5;
   --sb-border: #CBD5E1;
@@ -188,7 +201,7 @@ html[data-fleet-ui="premium"] .pt-secondary {
   color: var(--sb-secondary) !important;
   border: 1px solid var(--sb-border) !important;
   border-radius: var(--sb-radius-sm);
-  min-height: 42px;
+  min-height: 44px;
   padding: 9px 13px;
   font-weight: 600;
   font-size: 0.9rem;
@@ -222,9 +235,9 @@ html[data-fleet-ui="premium"] button.danger {
 
 html[data-fleet-ui="premium"] .round-button,
 html[data-fleet-ui="premium"] .close-button {
-  width: 38px;
-  height: 38px;
-  min-height: 38px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
   padding: 0;
   border-radius: var(--sb-radius-sm);
   background: var(--sb-tab);
@@ -584,31 +597,60 @@ html[data-fleet-ui="premium"] .fleet-overview {
 
 @media (max-width: 767px) {
   html[data-fleet-ui="premium"] .fleet-overview {
-    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-    gap: 5px !important;
-    margin: 0 0 8px !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 }
 
-html[data-fleet-ui="premium"] .overview-stat,
-html[data-fleet-ui="premium"] .fleet-overview .overview-stat {
-  background: var(--sb-surface) !important;
-  background-image: none !important;
-  border: 1px solid var(--sb-border) !important;
-  border-radius: var(--sb-radius-sm);
-  padding: 8px 10px !important;
-  box-shadow: none !important;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  text-align: left;
-  min-height: 0;
-  transition: background-color 120ms ease, border-color 120ms ease;
+[data-overview-filter="all"],
+html[data-fleet-ui="premium"] .detail-actions #detailCheckButton,
+.history-entry[data-history-category="major"] {
+  --sb-card-bg: var(--sb-major-bg);
+  --sb-card-ink: var(--sb-major-ink);
 }
 
-html[data-fleet-ui="premium"] .overview-stat:hover {
-  background: var(--sb-tab) !important;
-  border-color: var(--sb-muted) !important;
+[data-overview-filter="ok"],
+html[data-fleet-ui="premium"] .detail-actions #detailServiceButton,
+.history-entry[data-history-category="oil"] {
+  --sb-card-bg: var(--sb-oil-bg);
+  --sb-card-ink: var(--sb-oil-ink);
+}
+
+[data-overview-filter="attention"],
+html[data-fleet-ui="premium"] .detail-actions #detailMaintenanceButton,
+.history-entry[data-history-category="repair"] {
+  --sb-card-bg: var(--sb-repair-bg);
+  --sb-card-ink: var(--sb-repair-ink);
+}
+
+[data-overview-filter="overdue"] {
+  --sb-card-bg: var(--sb-urgent-bg);
+  --sb-card-ink: var(--sb-urgent-ink);
+}
+
+html[data-fleet-ui="premium"] .detail-actions #detailExportButton,
+.history-entry[data-history-category="mileage"] {
+  --sb-card-bg: var(--sb-mileage-bg);
+  --sb-card-ink: var(--sb-mileage-ink);
+}
+
+html[data-fleet-ui="premium"] .fleet-overview .overview-stat {
+  background: var(--sb-card-bg) !important;
+  border: 1px solid transparent !important;
+  border-radius: var(--sb-radius-sm);
+  padding: 6px 9px !important;
+  box-shadow: none !important;
+  display: flex;
+  flex-direction: row !important;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 48px;
+  min-width: 0;
+  text-align: left;
+}
+
+html[data-fleet-ui="premium"] .fleet-overview .overview-stat:hover {
+  border-color: var(--sb-card-ink) !important;
 }
 
 html[data-fleet-ui="premium"] .overview-stat::after {
@@ -617,65 +659,34 @@ html[data-fleet-ui="premium"] .overview-stat::after {
 }
 
 html[data-fleet-ui="premium"] .overview-stat-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  background: var(--sb-soft) !important;
-  color: var(--sb-secondary) !important;
+  width: 24px;
+  height: 24px;
+  color: var(--sb-card-ink) !important;
+  background: transparent !important;
+  display: grid !important;
+  place-items: center;
   flex: none;
 }
 
-@media (max-width: 767px) {
-  html[data-fleet-ui="premium"] .fleet-overview .overview-stat {
-    padding: 6px 6px !important;
-    flex-direction: column !important;
-    align-items: center;
-    text-align: center;
-    gap: 2px;
-  }
-
-  html[data-fleet-ui="premium"] .overview-stat-icon {
-    display: none !important;
-  }
-}
-
-html[data-fleet-ui="premium"] .overview-stat-icon.amber-icon {
-  background: var(--sb-warn-bg) !important;
-  color: var(--sb-warn-ink) !important;
-}
-
-html[data-fleet-ui="premium"] .overview-stat-icon.red-icon {
-  background: var(--sb-danger-bg) !important;
-  color: var(--sb-danger) !important;
-}
-
 html[data-fleet-ui="premium"] .overview-stat-copy {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  width: 100%;
+  text-align: left;
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy small {
-  display: block;
-  font-size: 0.7rem;
-  color: var(--sb-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  order: 1;
+  font-size: 0.72rem;
+  line-height: 1.15;
+  color: var(--sb-ink);
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy strong {
-  font-size: 1.08rem;
+  font-size: 1.35rem;
   font-weight: 800;
-  color: var(--sb-ink);
-  line-height: 1.15;
-}
-
-html[data-fleet-ui="premium"] .overview-stat.overdue-stat .overview-stat-copy strong {
-  color: var(--sb-danger);
-}
-
-html[data-fleet-ui="premium"] .overview-stat.attention-meter.has-alerts .overview-stat-copy strong {
-  color: var(--sb-warn-ink);
+  color: var(--sb-card-ink);
+  line-height: 1.06;
 }
 
 html[data-fleet-ui="premium"] .overview-stat-copy em {
@@ -797,7 +808,7 @@ html[data-fleet-ui="premium"] #uiFleetSearch {
   padding: 6px 10px;
   font-size: 0.78rem;
   font-weight: 650;
-  min-height: 36px;
+  min-height: 44px;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
@@ -907,18 +918,22 @@ html[data-fleet-ui="premium"] #bikeList .bike-card[data-sb-hidden="true"] {
 
 .sb-perim-fill {
   fill: none;
-  stroke: var(--sb-muted);
+  stroke: var(--sb-oil-ink);
   stroke-width: 3.5;
   stroke-linecap: round;
 }
 
-.bike-card[data-status="soon"] .sb-perim-fill,
-.bike-card[data-status="urgent"] .sb-perim-fill {
-  stroke: var(--sb-warn);
+.bike-card[data-sb-pct="0"] .sb-perim-fill {
+  visibility: hidden;
 }
 
+.bike-card[data-status="soon"] .sb-perim-fill {
+  stroke: var(--sb-repair-ink);
+}
+
+.bike-card[data-status="urgent"] .sb-perim-fill,
 .bike-card[data-status="overdue"] .sb-perim-fill {
-  stroke: var(--sb-danger);
+  stroke: var(--sb-urgent-ink);
 }
 
 .sb-tile-body {
@@ -980,15 +995,15 @@ html[data-fleet-ui="premium"] #bikeList .bike-card h3 {
   display: none !important;
 }
 
-.sb-tile-state.soon,
-.sb-tile-state.urgent {
-  background: var(--sb-warn-bg);
-  color: var(--sb-warn-ink);
+.sb-tile-state.soon {
+  background: var(--sb-repair-bg);
+  color: var(--sb-ink);
 }
 
+.sb-tile-state.urgent,
 .sb-tile-state.overdue {
-  background: var(--sb-danger-bg);
-  color: var(--sb-danger);
+  background: var(--sb-urgent-bg);
+  color: var(--sb-ink);
 }
 
 /* Table / List Mode */
@@ -1252,7 +1267,7 @@ html[data-fleet-ui="premium"] .ui-bike-tabs {
 html[data-fleet-ui="premium"] .ui-bike-tabs button {
   flex: 1 1 auto;
   min-width: 74px;
-  min-height: 38px;
+  min-height: 44px;
   padding: 8px 12px;
   border-radius: 7px !important;
   border: 1px solid transparent !important;
@@ -1355,35 +1370,34 @@ html[data-fleet-ui="premium"] .detail-primary-metric strong {
   stroke-width: 5.5;
 }
 
+#detailStatusCard {
+  --sb-ring-ink: var(--sb-oil-ink);
+}
+
+#detailStatusCard.status-soon {
+  --sb-ring-ink: var(--sb-repair-ink);
+}
+
+#detailStatusCard.status-urgent,
+#detailStatusCard.status-overdue {
+  --sb-ring-ink: var(--sb-urgent-ink);
+}
+
 .sb-summary-ring-fill {
   fill: none;
-  stroke: var(--sb-primary);
+  stroke: var(--sb-ring-ink);
   stroke-width: 5.5;
   stroke-linecap: round;
 }
 
-#detailStatusCard.status-soon .sb-summary-ring-fill,
-#detailStatusCard.status-urgent .sb-summary-ring-fill {
-  stroke: var(--sb-warn);
-}
-
-#detailStatusCard.status-overdue .sb-summary-ring-fill {
-  stroke: var(--sb-danger);
+.sb-summary-ring-fill[stroke-dasharray="0 100"] {
+  visibility: hidden;
 }
 
 .sb-summary-ring-value {
   font-size: 19px;
   font-weight: 800;
-  fill: var(--sb-ink);
-}
-
-#detailStatusCard.status-soon .sb-summary-ring-value,
-#detailStatusCard.status-urgent .sb-summary-ring-value {
-  fill: var(--sb-warn-ink);
-}
-
-#detailStatusCard.status-overdue .sb-summary-ring-value {
-  fill: var(--sb-danger);
+  fill: var(--sb-ring-ink);
 }
 
 .sb-summary-ring-unit {
@@ -1443,14 +1457,12 @@ html[data-fleet-ui="premium"] .detail-major-service {
 }
 
 html[data-fleet-ui="premium"] .major-service-symbol {
-  background: var(--sb-primary) !important;
-  color: #FFFFFF !important;
-  border-radius: 7px !important;
-  font-weight: 800;
-  font-size: 0.85rem;
-  padding: 9px 11px !important;
-  min-width: 48px;
-  text-align: center;
+  background: var(--sb-major-bg) !important;
+  color: var(--sb-major-ink) !important;
+  border-radius: 7px;
+  padding: 9px !important;
+  display: grid;
+  place-items: center;
 }
 
 html[data-fleet-ui="premium"] #detailMajorService {
@@ -1474,21 +1486,24 @@ html[data-fleet-ui="premium"] .detail-actions {
 
 html[data-fleet-ui="premium"] .detail-actions button {
   min-height: 46px;
+  min-width: 0;
+  padding-inline: 8px;
 }
 
-html[data-fleet-ui="premium"] .detail-actions #detailCheckButton,
-html[data-fleet-ui="premium"] .detail-actions #detailServiceButton {
-  background: var(--sb-primary) !important;
-  background-image: none !important;
-  color: #FFFFFF !important;
-  border: 1px solid var(--sb-primary) !important;
+html[data-fleet-ui="premium"] .detail-actions button:is(#detailCheckButton, #detailServiceButton, #detailExportButton, #detailMaintenanceButton) {
+  background: var(--sb-card-bg) !important;
+  color: var(--sb-ink) !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
 }
 
-html[data-fleet-ui="premium"] .detail-actions #detailExportButton,
-html[data-fleet-ui="premium"] .detail-actions #detailMaintenanceButton {
-  background: var(--sb-surface) !important;
-  color: var(--sb-secondary) !important;
-  border: 1px solid var(--sb-border) !important;
+html[data-fleet-ui="premium"] .detail-actions button:is(#detailCheckButton, #detailServiceButton, #detailExportButton, #detailMaintenanceButton):hover {
+  border-color: var(--sb-card-ink) !important;
+}
+
+html[data-fleet-ui="premium"] .detail-actions .sb-icon {
+  color: var(--sb-card-ink);
+  flex-shrink: 0;
 }
 
 html[data-fleet-ui="premium"] .detail-actions #detailArchiveButton {
@@ -1545,9 +1560,9 @@ html[data-fleet-ui="premium"] .ui-bike-history-shortcut {
   border: 0 !important;
   border-top: 1px solid var(--sb-divider) !important;
   border-radius: 0 !important;
-  padding: 12px 0 2px !important;
+  padding: 8px 0 !important;
   margin-top: 10px;
-  min-height: 0 !important;
+  min-height: 44px !important;
   color: var(--sb-ink) !important;
   font-weight: 650;
 }
@@ -1612,8 +1627,8 @@ html[data-fleet-ui="premium"] #nextServiceAddHelp {
 }
 
 html[data-fleet-ui="premium"] #nextServiceAdd {
-  min-height: 42px;
-  height: 42px;
+  min-height: 44px;
+  height: 44px;
   resize: none;
   padding: 10px 12px;
   line-height: 1.3;
@@ -1623,8 +1638,8 @@ html[data-fleet-ui="premium"] #nextServiceAdd {
 html[data-fleet-ui="premium"] #nextServiceSave {
   width: 44px;
   min-width: 44px;
-  height: 42px;
-  min-height: 42px;
+  height: 44px;
+  min-height: 44px;
   padding: 0 !important;
   background: var(--sb-primary) !important;
   color: #FFFFFF !important;
@@ -1648,64 +1663,83 @@ html[data-fleet-ui="premium"] #detailHistory .history-entry {
   background: var(--sb-surface) !important;
   border: 1px solid var(--sb-border) !important;
   border-radius: var(--sb-radius) !important;
-  padding: 15px 16px !important;
-  display: grid !important;
-  grid-template-columns: 38px minmax(0, 1fr);
-  gap: 0 12px;
+  padding: 0 !important;
+  min-width: 0;
+  display: block !important;
   box-shadow: none !important;
 }
 
+.sb-history-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--sb-radius) var(--sb-radius) 0 0;
+  background: var(--sb-card-bg, var(--sb-tab));
+  color: var(--sb-card-ink, var(--sb-secondary));
+}
+
 html[data-fleet-ui="premium"] #detailHistory .history-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--sb-radius-sm);
-  background: var(--sb-soft) !important;
-  color: var(--sb-secondary) !important;
+  width: 24px;
+  height: 24px;
+  background: transparent !important;
+  color: inherit !important;
   display: grid;
   place-items: center;
   margin: 0;
 }
 
-html[data-fleet-ui="premium"] #detailHistory .history-content {
+.sb-history-heading {
   min-width: 0;
-}
-
-html[data-fleet-ui="premium"] #detailHistory .history-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
+  color: var(--sb-ink);
 }
 
 .sb-history-head-meta {
-  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  color: var(--sb-secondary);
+  font-size: 0.8rem;
 }
 
-.sb-history-date {
-  display: block;
-  font-size: 0.96rem;
-  font-weight: 750;
-  color: var(--sb-ink);
+html[data-fleet-ui="premium"] #detailHistory .sb-history-head-meta .history-km {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
 }
 
-.sb-history-km {
-  display: block;
-  font-size: 0.82rem;
-  color: var(--sb-muted);
-}
-
-.sb-history-cost {
+html[data-fleet-ui="premium"] #detailHistory .sb-history-cost {
+  margin: 0;
   font-size: 1.05rem;
   font-weight: 800;
   color: var(--sb-ink);
+  overflow-wrap: anywhere;
+  max-width: 10ch;
+  text-align: right;
+}
+
+.sb-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 
-.sb-history-divider {
-  border: 0;
-  border-top: 1px solid var(--sb-divider);
-  margin: 10px 0;
-  grid-column: 1 / -1;
+html[data-fleet-ui="premium"] #detailHistory .history-content {
+  min-width: 0;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+
+html[data-fleet-ui="premium"] #detailHistory .history-content:not(:has(> *)) {
+  display: none;
 }
 
 html[data-fleet-ui="premium"] .service-task-list {
@@ -1713,6 +1747,19 @@ html[data-fleet-ui="premium"] .service-task-list {
   padding-left: 20px !important;
   line-height: 1.75;
   color: var(--sb-ink);
+}
+
+html[data-fleet-ui="premium"] .pt-confirmed-work > li {
+  list-style: none;
+  position: relative;
+  padding-left: 4px;
+}
+
+.sb-confirmed-icon {
+  position: absolute;
+  left: -20px;
+  top: 0.28em;
+  color: var(--sb-confirmed);
 }
 
 .sb-requested-block {
@@ -1760,6 +1807,8 @@ html[data-fleet-ui="premium"] .service-task-list {
   cursor: pointer;
   color: var(--sb-secondary);
   font-weight: 600;
+  min-height: 44px;
+  padding: 10px 0;
 }
 
 .pt-lifecycle-form {
@@ -1828,7 +1877,8 @@ html[data-fleet-ui="premium"] .service-task-list {
 }
 
 html[data-fleet-ui="premium"] #detailHistory .history-documents {
-  flex: 1 1 200px;
+  flex: 1 1 100%;
+  min-width: 0;
   margin: 0;
 }
 
@@ -1890,15 +1940,17 @@ html[data-fleet-ui="premium"] #detailHistory [data-delete-history] {
   border-color: #FECACA !important;
 }
 
-@media (max-width: 430px) {
-  html[data-fleet-ui="premium"] #detailHistory .history-entry {
-    padding: 13px 13px !important;
-    gap: 0 10px;
-  }
+html[data-fleet-ui="premium"] #detailHistory :is(.document-button, .document-download-button) {
+  background: var(--sb-document-bg) !important;
+  color: var(--sb-ink) !important;
+  min-width: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 
-  html[data-fleet-ui="premium"] #detailHistory .sb-history-footer {
-    gap: 10px;
-  }
+html[data-fleet-ui="premium"] #detailHistory :is(.document-button, .document-download-button) .sb-icon {
+  color: var(--sb-document-ink);
+  flex-shrink: 0;
 }
 
 html[data-fleet-ui="premium"] .history-filters {
@@ -1912,7 +1964,7 @@ html[data-fleet-ui="premium"] .history-filters button {
   color: var(--sb-secondary);
   border: 1px solid transparent;
   border-radius: 7px;
-  min-height: 36px;
+  min-height: 44px;
 }
 
 html[data-fleet-ui="premium"] .history-filters button.active {
@@ -1996,7 +2048,7 @@ html[data-fleet-ui="premium"] dialog.service-tools-dialog {
   color: var(--sb-ink) !important;
   border: 1px solid var(--sb-border) !important;
   border-radius: var(--sb-radius);
-  box-shadow: 0 18px 40px rgba(24, 37, 54, 0.16);
+  box-shadow: none;
 }
 
 .sb-menu-list {

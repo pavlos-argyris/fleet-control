@@ -1,4 +1,4 @@
-/* Fleet Control — Slate Blue Minimal UI Controller */
+/* Fleet Control — Slate Blue Soft Color UI Controller */
 (function () {
   'use strict';
 
@@ -30,6 +30,8 @@
 
   const ICON_PATHS = {
     'layout-grid': 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
+    'droplet': 'M12 2.7 5.6 9.8a8 8 0 1 0 12.8 0Z',
+    'check-circle': 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M8 12l2.5 2.5L16 9',
     'gauge': 'm12 14 4-4M3.34 19a10 10 0 1 1 17.32 0',
     'wrench': 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z',
     'receipt-text': 'M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z M14 8H8 M16 12H8 M13 16H8',
@@ -96,7 +98,7 @@
         return '<li data-invoice-id="' + escape(source.invoiceId) + '" data-document-id="' + escape(source.documentId) +
           '">Τιμολόγιο' + line + quantity + '</li>';
       }).join('');
-      return '<li data-confirmed-work="' + escape(JSON.stringify([...ids])) + '">' + escape(label) +
+      return '<li data-confirmed-work="' + escape(JSON.stringify([...ids])) + '">' + svgIcon('check-circle', 'sb-confirmed-icon') + escape(label) +
         (evidence ? '<details class="pt-work-evidence"><summary>Πηγές</summary><ul>' + evidence + '</ul></details>' : '') + '</li>';
     }).join('');
     return '<p class="sb-work-heading"><strong>Επιβεβαιωμένες εργασίες</strong></p><ul class="service-task-list pt-confirmed-work">' + bullets + '</ul>';
@@ -162,51 +164,37 @@
     }
   });
 
-  // Transform history markup cleanly into Mockup 05 cards with ALWAYS visible bullet lists
+  const historyIcons = { major: 'wrench', oil: 'droplet', repair: 'settings', mileage: 'gauge', service: 'wrench' };
+
   root.FleetPremiumHistory = (target, markup) => {
     target.innerHTML = markup;
     target.querySelectorAll('.history-entry').forEach(entry => {
-      const isService = entry.classList.contains('service');
-      const icon = entry.querySelector('.history-icon');
-      if (icon) icon.innerHTML = svgIcon(isService ? 'wrench' : 'gauge');
-
-      const top = entry.querySelector('.history-top');
-      const time = top?.querySelector('time');
-      const kmNode = entry.querySelector('.history-km');
-      const costNode = entry.querySelector('.history-cost');
-      if (top && time && kmNode) {
-        const meta = doc.createElement('div');
-        meta.className = 'sb-history-head-meta';
-        const dEl = doc.createElement('span');
-        dEl.className = 'sb-history-date';
-        dEl.textContent = time.textContent.trim();
-        const kEl = doc.createElement('span');
-        kEl.className = 'sb-history-km';
-        kEl.textContent = kmNode.textContent.trim();
-        meta.append(dEl, kEl);
-        top.replaceChildren(meta);
-        kmNode.remove();
-        if (costNode) {
-          const rawCost = costNode.textContent.replace(/^Κόστος service:\s*/i, '').trim();
-          const cEl = doc.createElement('span');
-          cEl.className = 'sb-history-cost';
-          cEl.textContent = rawCost;
-          top.append(cEl);
-          costNode.remove();
-        }
-      }
-
-      // Group status badges
       const content = entry.querySelector('.history-content');
-      if (!content) return;
-      const badgeSelectors = '.oil-reset-badge, .major-service-history-badge, .history-source-badge';
-      const looseBadges = Array.from(content.querySelectorAll(':scope > ' + badgeSelectors));
-      if (looseBadges.length) {
-        const badgeWrap = doc.createElement('div');
-        badgeWrap.className = 'sb-history-badges';
-        looseBadges.forEach(b => badgeWrap.append(b));
-        content.append(badgeWrap);
+      const icon = entry.querySelector('.history-icon');
+      const top = content?.querySelector('.history-top');
+      const km = content?.querySelector('.history-km');
+      const time = top?.querySelector('time');
+      const title = top?.querySelector('strong');
+      if (!content || !icon || !top || !km || !time || !title) return;
+
+      icon.innerHTML = svgIcon(historyIcons[entry.dataset.historyCategory]);
+      const header = doc.createElement('header');
+      header.className = 'sb-history-header';
+      const heading = doc.createElement('div');
+      heading.className = 'sb-history-heading';
+      const meta = doc.createElement('div');
+      meta.className = 'sb-history-head-meta';
+      meta.append(time, km);
+      heading.append(title, meta);
+      header.append(icon, heading);
+      const cost = content.querySelector('.history-cost');
+      if (cost) {
+        cost.classList.add('sb-history-cost');
+        cost.querySelector('strong')?.classList.add('sb-visually-hidden');
+        header.append(cost);
       }
+      entry.prepend(header);
+      top.remove();
 
       // Add crisp divider before tasks/content if bullets or workshop exist
       const taskList = content.querySelector('.service-task-list');
@@ -221,7 +209,7 @@
       // Style invoice & footer action buttons cleanly without emoji glyphs
       entry.querySelectorAll('.document-button').forEach(btn => {
         btn.textContent = btn.textContent.replace(/^📎\s*/, '').trim();
-        if (!btn.querySelector('svg')) btn.prepend(svgIconToNode('receipt-text'));
+        btn.prepend(svgIconToNode('eye'));
       });
       entry.querySelectorAll('.document-download-button').forEach(btn => {
         if (!btn.querySelector('svg')) {
@@ -236,12 +224,12 @@
         }
       });
 
-      const docs = content.querySelector('.history-documents');
+      const documents = content.querySelectorAll('.history-documents');
       const actions = content.querySelector('.history-entry-actions');
-      if (docs || actions) {
+      if (documents.length || actions) {
         const footer = doc.createElement('div');
         footer.className = 'sb-history-footer';
-        if (docs) footer.append(docs);
+        footer.append(...documents);
         if (actions) footer.append(actions);
         content.append(footer);
       }
@@ -522,31 +510,43 @@
       });
     }
 
-    // Perimeter SVG ResizeObserver for geometrically round rectangle corners
+    const overviewIcons = { all: 'layout-grid', ok: 'check-circle', attention: 'clock', overdue: 'alert-circle' };
+    doc.querySelectorAll('.overview-stat[data-overview-filter]').forEach(card => {
+      const icon = card.querySelector('.overview-stat-icon');
+      if (icon) icon.innerHTML = svgIcon(overviewIcons[card.dataset.overviewFilter]);
+    });
+    const majorServiceIcon = doc.querySelector('.major-service-symbol');
+    if (majorServiceIcon) majorServiceIcon.innerHTML = svgIcon('wrench');
+
+    const observedCards = new Set();
     const perimObserver = root.ResizeObserver
       ? new root.ResizeObserver(entries => {
-          for (const item of entries) {
-            const w = Math.max(80, Math.round(item.contentRect.width));
-            const h = Math.max(70, Math.round(item.contentRect.height));
-            const svg = item.target.querySelector('.sb-perimeter');
-            if (!svg) continue;
-            svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-            svg.querySelectorAll('rect').forEach(r => {
-              r.setAttribute('width', String(Math.max(10, w - 4)));
-              r.setAttribute('height', String(Math.max(10, h - 4)));
+          for (const { target } of entries) {
+            const svg = target.querySelector('.sb-perimeter');
+            const { width, height } = target.getBoundingClientRect();
+            if (!svg || width < 5 || height < 5) continue;
+            svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+            svg.querySelectorAll('rect').forEach(rect => {
+              rect.setAttribute('width', String(width - 4));
+              rect.setAttribute('height', String(height - 4));
             });
           }
         })
       : null;
 
-    function syncPerimeterObservers() {
-      if (!bikeList) return;
-      bikeList.querySelectorAll('.bike-card').forEach(card => {
-        if (perimObserver && !card.dataset.sbObserved) {
-          card.dataset.sbObserved = '1';
-          perimObserver.observe(card);
-        }
-      });
+    function syncPerimeterObservers(cards) {
+      if (!perimObserver) return;
+      const current = new Set(cards);
+      for (const card of observedCards) {
+        if (current.has(card)) continue;
+        perimObserver.unobserve(card);
+        observedCards.delete(card);
+      }
+      for (const card of current) {
+        if (observedCards.has(card)) continue;
+        perimObserver.observe(card, { box: 'border-box' });
+        observedCards.add(card);
+      }
     }
 
     let bikeListObserver = null;
@@ -621,7 +621,7 @@
         if (empty && !doc.getElementById('uiFleetSearch')?.value) {
           empty.hidden = shown > 0 || cards.length === 0;
         }
-        syncPerimeterObservers();
+        syncPerimeterObservers(cards);
         updateServiceHubCounts();
       } finally {
         observeBikeList();
@@ -838,10 +838,6 @@
     const expBtn = doc.getElementById('detailExportButton');
     if (expBtn && !expBtn.querySelector('.sb-icon')) {
       expBtn.innerHTML = `${svgIcon('file-down')} Εξαγωγή PDF`;
-    }
-    const maintBtn = doc.getElementById('detailMaintenanceButton');
-    if (maintBtn && !maintBtn.querySelector('.sb-icon')) {
-      maintBtn.innerHTML = `${svgIcon('settings')} Συντήρηση`;
     }
     const checkBtn = doc.getElementById('detailCheckButton');
     if (checkBtn) {
