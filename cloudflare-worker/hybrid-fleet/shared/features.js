@@ -40,4 +40,6 @@ export const webPushEnabled = env => notificationsEnabled(env) &&
   (hasStaticVapid(env) || (Boolean(env.FLEET_DB) && env.FLEET_WEB_PUSH_AUTO_VAPID !== '0'));
 
 export const financialsEnabled = env => fleetWebReadEnabled(env) &&
-  (env.FLEET_FINANCIALS_ENABLED === '1' || (env.FLEET_FINANCIALS_ENABLED !== '0' && fleetNextAuto(env)));
+  (env.FLEET_FINANCIALS_ENABLED === '1' ||
+    (env.FLEET_FINANCIALS_ENABLED !== '0' && (fleetNextAuto(env) || digitalFolderEnabled(env))) ||
+    (classicUiEnabled(env) && digitalFolderEnabled(env)));
