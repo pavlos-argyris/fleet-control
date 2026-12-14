@@ -1,3 +1,11 @@
+## #182 — Ενιαίο Fleet Next Cloud: Έγγραφα, Άδεια Κυκλοφορίας, Κάλυψη & Οικονομικά
+
+Η υλοποίηση του [#182](https://github.com/pavlos-argyris/fleet-control/issues/182) (`feat/182-fleet-next-compliance-financials` από `b73280dac7cf317ab8ab8498956be0ed1944e924`) ενσωματώνει τα PR `#172`–`#175` πάνω από το `#180` και `#183` διατηρώντας απαράλλαχτη την αισθητική Slate Blue Soft Color (`#E8ECF0`), την αρχική οθόνη και την κάτω μπάρα 5 εικονιδίων (χωρίς `#157`):
+- **Αυτόματη ενεργοποίηση & self-init σχήματος (`features.js`, `0025`, `schema-fleet-next.js`)**: Όταν `FLEET_CLASSIC_UI=1` & `FLEET_SERVICE_LIFECYCLE=1`, ενεργοποιούνται τα `digitalFolder`, `insurance`, `kteo`, `notifications`, `webPush`, `financials` και `complianceSync` (0€ πρόσθετα έξοδα, με auto-VAPID στον πίνακα `fleet_web_push_vapid` και push-only `/fleet-ui/sw.js`).
+- **Φάση A — Ψηφιακός Φάκελος, Ασφάλεια, ΚΤΕΟ & Άδεια Κυκλοφορίας**: Πολυ-σταδιακή δωρεάν εξαγωγή PDF (`pdf-text-extract.js`, `registration-extract.js`, `vehicle-profile.js`, `folder-completeness.js`), dialog επαλήθευσης/επεξεργασίας άδειας με έλεγχο σύγκρουσης πινακίδας/VIN, 5 κατηγορίες φακέλου, ενεργή/προγραμματισμένη/ληγμένη ασφάλεια, ΚΤΕΟ με ρητή εξαίρεση `not_required` και Android backup/sync parity (`fleet-cloud-compliance.js`).
+- **Φάση B — Υποχρεώσεις Στόλου & Δωρεάν Admin Web Push**: Προσβάσιμες από sidebar/Μενού (`Υποχρεώσεις στόλου`) με φίλτρα, acknowledge και ρητή ενεργοποίηση Web Push διαχειριστή στον Chrome/PWA (`/fleet-ui/sw.js` χωρίς `fetch` handler).
+- **Φάση C — Οικονομικά & Σύγκριση Στόλου (`financials/`, `fleet-next-182.{css,js}`)**: Καρτέλα «Οικονομικά» ανά μηχανάκι, «Οικονομικά στόλου» και «Σύγκριση στόλου» με έγκυρα λειτουργικά κόστη (`maintenance` + `insurance` + `kteo` χωρίς διπλές χρεώσεις), χωριστό κόστος αγοράς και ασφαλή υπολογισμό `€/1.000 km`.
+
 ## #183 — Ενιαίες Εργασίες & Ανταλλακτικά, Πάροχος ΝΟΥΛΑΣ & Σύγκριση Διάρκειας Ζωής
 
 Η υλοποίηση του [#183](https://github.com/pavlos-argyris/fleet-control/issues/183) (`feat/183-invoice-items-supplier-parts` από `801ddc920c5ab1a04b3357d90f2d850732c01622`) επεκτείνει το `#180`:

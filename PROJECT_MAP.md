@@ -19,12 +19,15 @@
 | Χιλιόμετρα | [mileage](cloudflare-worker/hybrid-fleet/mileage/AGENTS.md) | Ενδείξεις χιλιομέτρων και μετρικές από το ιστορικό |
 | Service | [maintenance](cloudflare-worker/hybrid-fleet/maintenance/AGENTS.md) | Σημειώσεις, ραντεβού, [ροή και προβολή service](docs/FLEET_MODULE_CONTRACTS_GR.md#ροή-service-150), κεντρικά/τοπικά όρια συντήρησης (`maintenance-engine.js`), ενιαία στοιχεία & διπλότυπα (`service-items.js`), ανταλλακτικά & σύγκριση διάρκειας ζωής (`parts-analytics.js`), εργασίες και στόχοι |
 | Τιμολόγια | [invoices](cloudflare-worker/hybrid-fleet/invoices/AGENTS.md) | QRs, PDF, ουρά, επανάληψη, επίλυση συγκρούσεων & λογική κατάργηση (`invoice-resolution.js`), κανονικοποίηση προμηθευτή εκδότη/λήπτη (`supplier-normalization.js`), αντιστοίχιση, φορολογική ταυτότητα και συμφιλίωση |
-| Έγγραφα | [documents](cloudflare-worker/hybrid-fleet/documents/AGENTS.md) | Συσχετίσεις, επαλήθευση και μεταφορά ιδιωτικών αρχείων |
+| Έγγραφα | [documents](cloudflare-worker/hybrid-fleet/documents/AGENTS.md) | Συσχετίσεις, ψηφιακός φάκελος (#151), πληρότητα στόλου, αναγνώριση άδειας κυκλοφορίας (#182), επαλήθευση SHA-256 και μεταφορά ιδιωτικών αρχείων |
 | Πρόσβαση | [auth](cloudflare-worker/hybrid-fleet/auth/AGENTS.md) | PIN, browser sessions, CSRF και credential συσκευής |
 | Συγχρονισμός | [sync](cloudflare-worker/hybrid-fleet/sync/AGENTS.md) | Baseline, source deltas, cloud ledger, ownership και handoff |
-| Βάση και κοινά primitives | [database](cloudflare-worker/hybrid-fleet/database/AGENTS.md), [shared](cloudflare-worker/hybrid-fleet/shared/AGENTS.md) | Συναλλαγές Fleet Workspace, migrations (έως `0024`), IDs, HTTP, checksum και feature flags |
-| UI | [ui](cloudflare-worker/hybrid-fleet/ui/AGENTS.md) | Προβολές, Slate Blue `#180`/`#183` (κάθετη μπάρα τιμολογίων, hub, lifecycle, ενιαίες εργασίες/ανταλλακτικά με τικ, αναζήτηση & σύγκριση διάρκειας ζωής), HTTP adapters και συσκευασία Classic |
-| Ασφάλειες, ΚΤΕΟ, ειδοποιήσεις, οικονομικά | [εξαρτήσεις επόμενων εργασιών](docs/FLEET_MODULE_CONTRACTS_GR.md#επόμενα-modules) | #152, #153, #154, #155 και #156 αξιοποιούν τα κοινά συμβόλαια |
+| Βάση και κοινά primitives | [database](cloudflare-worker/hybrid-fleet/database/AGENTS.md), [shared](cloudflare-worker/hybrid-fleet/shared/AGENTS.md) | Συναλλαγές Fleet Workspace, migrations (έως `0025`), IDs, HTTP, checksum και feature flags |
+| UI | [ui](cloudflare-worker/hybrid-fleet/ui/AGENTS.md) | Προβολές, Slate Blue `#180`/`#183`/`#182` (κάθετη μπάρα τιμολογίων, hub, lifecycle, ενιαίες εργασίες/ανταλλακτικά με τικ, έγγραφα, ασφάλεια, ΚΤΕΟ, υποχρεώσεις/Web Push, οικονομικά & σύγκριση), HTTP adapters και συσκευασία Classic |
+| Ασφάλειες | [insurance](cloudflare-worker/hybrid-fleet/insurance/AGENTS.md) | Ασφαλιστήρια (#152), κάλυψη, κενά/επικαλύψεις, εξαγωγή PDF, συμβόλαιο #154/#155 |
+| ΚΤΕΟ | [kteo](cloudflare-worker/hybrid-fleet/kteo/AGENTS.md) | Έλεγχοι ΚΤΕΟ (#153), `not_required`/`unknown`, χωρίς εικασία προθεσμιών, συμβόλαιο #154/#155 |
+| Ειδοποιήσεις & Υποχρεώσεις | [notifications](cloudflare-worker/hybrid-fleet/notifications/AGENTS.md) | Υποχρεώσεις στόλου (#154), `Europe/Athens`, dedup, ακύρωση ανανέωσης, δωρεάν admin Web Push |
+| Οικονομικά, συγκρίσεις | [financials](cloudflare-worker/hybrid-fleet/financials/AGENTS.md) | Οικονομική καρτέλα, οικονομικά στόλου & σύγκριση (#155/#156/#182) |
 
 Ο Cloudflare Worker είναι η κύρια πηγή για το Fleet μηχανών. Ο Android Server κρατά το αντίγραφο και εξυπηρετεί τα υπόλοιπα υποσυστήματα μέσω Direct. Κοινές αλλαγές API/schema, merge και release συντονίζονται στο [#158](https://github.com/pavlos-argyris/fleet-control/issues/158), με τη σειρά του [Roadmap #159](https://github.com/pavlos-argyris/fleet-control/issues/159).
 

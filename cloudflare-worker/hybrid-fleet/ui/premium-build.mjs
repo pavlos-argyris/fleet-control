@@ -590,6 +590,6 @@ export function premiumPage(page, version) {
   page = replaceOnce(page, '<h2>Διάλεξε μηχανάκι</h2>', '<h2>Επιλογή μηχανής</h2>');
   page = replaceOnce(page, 'placeholder="Αναζήτηση πινακίδας ή κωδικού"', 'placeholder="Αναζήτηση πινακίδας..."');
   page = replaceOnce(page, '<button type="button" class="secondary-button followup-launcher" data-open-operations="plans"><span><strong>Προγραμματισμένα service</strong><small>Ραντεβού συνεργείου και επιβεβαίωση όταν ολοκληρωθούν.</small></span><b aria-hidden="true">→</b></button>', '');
-  page = replaceOnce(page, '</head>', `  <link rel="stylesheet" href="./assets/v${version}/premium-teal.css">\n</head>`);
-  return replaceOnce(page, '</body>', `  <script src="./assets/v${version}/maintenance-engine.js" defer></script>\n  <script src="./assets/v${version}/premium-teal.js" defer></script>\n</body>`);
+  page = replaceOnce(page, '</head>', `  <link rel="stylesheet" href="./assets/v${version}/premium-teal.css">\n  <link rel="stylesheet" href="./assets/v${version}/fleet-next-182.css">\n</head>`);
+  return replaceOnce(page, '</body>', `  <script src="./assets/v${version}/maintenance-engine.js" defer></script>\n  <script src="./assets/v${version}/premium-teal.js" defer></script>\n  <script src="./assets/v${version}/fleet-next-182.js" defer></script>\n</body>`);
 }
