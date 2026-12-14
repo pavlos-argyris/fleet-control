@@ -8,7 +8,7 @@ import { extname, posix, sep } from 'node:path';
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
 const previous = '41e57d3b-4c94-4ae3-ab5d-073ccbb31f3a';
-const previousLatest = '41e57d3b-4c94-4ae3-ab5d-073ccbb31f3a';
+const previousLatest = '1c2f925c-f7f6-490b-8952-6f2da4641333';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -68,6 +68,9 @@ for (const name of ['FLEET_WORKSPACE_AUTHORITY', 'FLEET_WORKSPACE_SCHEMA', 'FLEE
 }
 const lifecycle = bindings.get('FLEET_SERVICE_LIFECYCLE');
 assert.ok(lifecycle?.type === 'plain_text' && lifecycle.text === '1', 'Keep the active service lifecycle setting');
+console.log('Active plain_text flags:', [...bindings.values()]
+  .filter(b => b.type === 'plain_text' && (b.text === '0' || b.text === '1'))
+  .map(b => `${b.name}=${b.text}`).sort().join(', '));
 const versionBindings = version.resources.bindings.filter(binding => binding.type !== 'secret_text').map(binding => {
   const { name, type, text, service, environment, bucket_name, id, database_id } = binding;
   assert.ok(['plain_text','service','d1','r2_bucket','assets'].includes(type), 'An unsupported binding requires review');
@@ -175,6 +178,8 @@ async function smokeTest() {
   const uiUrl = `${origin}/fleet-ui/`;
   const sessionUrl = `${origin}/api/fleet-web/v1/session`;
   const folderUrl = `${origin}/api/fleet-web/v1/folder/completeness`;
+  const insuranceUrl = `${origin}/api/fleet-web/v1/insurance/summary`;
+  const kteoUrl = `${origin}/api/fleet-web/v1/kteo/summary`;
   const obligationsUrl = `${origin}/api/fleet-web/v1/obligations`;
   const financialsUrl = `${origin}/api/fleet-web/v1/financials/fleet`;
   const swUrl = `${origin}/fleet-ui/sw.js`;
@@ -193,10 +198,12 @@ async function smokeTest() {
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const noStore = { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) };
-      const [uiRes, sessionRes, folderRes, obligationsRes, financialsRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes] = await Promise.all([
+      const [uiRes, sessionRes, folderRes, insuranceRes, kteoRes, obligationsRes, financialsRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes] = await Promise.all([
         fetch(uiUrl, noStore),
         fetch(sessionUrl, noStore),
         fetch(folderUrl, noStore),
+        fetch(insuranceUrl, noStore),
+        fetch(kteoUrl, noStore),
         fetch(obligationsUrl, noStore),
         fetch(financialsUrl, noStore),
         fetch(swUrl, noStore),
@@ -206,10 +213,12 @@ async function smokeTest() {
         fetch(nextCssUrl, noStore),
         fetch(nextJsUrl, noStore)
       ]);
-      const [uiHtml, sessionPayload, folderPayload, obligationsPayload, financialsPayload, swJs, css, js, eng, nextCss, nextJs] = await Promise.all([
+      const [uiHtml, sessionPayload, folderPayload, insurancePayload, kteoPayload, obligationsPayload, financialsPayload, swJs, css, js, eng, nextCss, nextJs] = await Promise.all([
         uiRes.text(),
         sessionRes.json(),
         folderRes.json(),
+        insuranceRes.json(),
+        kteoRes.json(),
         obligationsRes.json(),
         financialsRes.json(),
         swRes.text(),
@@ -232,12 +241,14 @@ async function smokeTest() {
         nextJsRes.status === 200 && nextJs.includes('sbFolderHubView') &&
         sessionRes.status === 401 && sessionPayload.error === 'session_required' &&
         folderRes.status === 401 && folderPayload.error === 'session_required' &&
+        insuranceRes.status === 401 && insurancePayload.error === 'session_required' &&
+        kteoRes.status === 401 && kteoPayload.error === 'session_required' &&
         obligationsRes.status === 401 && obligationsPayload.error === 'session_required' &&
         financialsRes.status === 401 && financialsPayload.error === 'session_required'
       ) {
         return;
       }
-      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} auth ${sessionRes.status}/${folderRes.status}/${obligationsRes.status}/${financialsRes.status}`;
+      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} auth ${sessionRes.status}/${folderRes.status}/${insuranceRes.status}/${kteoRes.status}/${obligationsRes.status}/${financialsRes.status}(${financialsPayload?.error || ''})`;
     } catch (error) {
       last = String(error);
     }
