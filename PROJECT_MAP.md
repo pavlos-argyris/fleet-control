@@ -24,3 +24,4 @@
 - [Κοινά συμβόλαια, δοκιμές και rollback](docs/FLEET_MODULE_CONTRACTS_GR.md)
 - [Backend API #151–154/#182](docs/FLEET_NEXT_BACKEND_API_CONTRACTS_GR.md)
 - [Συντονισμός #158](https://github.com/pavlos-argyris/fleet-control/issues/158) και [Roadmap #159](https://github.com/pavlos-argyris/fleet-control/issues/159)
+- [Ανάθεση σε agents, worktrees και πύλες CI](docs/FLEET_AGENT_WORKFLOW_GR.md)

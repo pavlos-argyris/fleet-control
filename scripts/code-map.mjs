@@ -62,6 +62,10 @@ function validate(quiet = false) {
     }
     for (const file of mod.docs || []) if (!inventorySet.has(file)) errors.push(mod.id + ': missing guide ' + file);
   }
+  for (const file of doc.fleetBrowserTests || []) {
+    if (!doc.modules.some(mod => mod.fleetScoped && mod.tests.some(rule => matches(file, rule))) ||
+        !inventorySet.has(file)) errors.push('Unknown Fleet browser test ' + file);
+  }
   for (const mod of doc.modules) {
     for (const rel of mod.related || []) if (rel === mod.id || !ids.has(rel))
       errors.push(mod.id + ': invalid related module ' + rel);
@@ -74,8 +78,14 @@ const args = process.argv.slice(2);
 validate(args[0] === '--fleet-plan');
 
 function fleetPlan(base) {
-  const full = reason => ({mode:'full', reason, tests:[]});
+  const full = reason => ({mode:'full', reason, tests:[], browser:true});
   if (!/^[0-9a-f]{40}$/.test(base || '')) return full('missing or invalid base SHA');
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', base, 'HEAD'],
+      {cwd:root, stdio:['ignore','pipe','pipe']});
+  } catch {
+    return full('base is not an available ancestor of HEAD');
+  }
   let diff;
   try {
     diff = execFileSync('git', ['diff', '--name-status', '--no-renames', '-z', base, 'HEAD', '--'],
@@ -96,7 +106,11 @@ function fleetPlan(base) {
       return full('shared or unmapped source: ' + file);
     for (const mod of affected) addTests(tests, mod);
   }
-  return {mode:tests.size ? 'scoped' : 'docs', tests:[...tests].sort()};
+  const selected = [...tests].sort();
+  const browser = doc.fleetBrowserTests
+    ? selected.some(file => doc.fleetBrowserTests.includes(file))
+    : selected.length > 0;
+  return {mode:tests.size ? 'scoped' : 'docs', tests:selected, browser};
 }
 
 if (args.length === 2 && ['--fleet-check','--fleet-plan'].includes(args[0])) {
@@ -107,18 +121,20 @@ if (args.length === 2 && ['--fleet-check','--fleet-plan'].includes(args[0])) {
     execFileSync('bash', ['scripts/check-all.sh'], {cwd:root, stdio:'inherit'});
   } else {
     console.log('Fleet test selection: ' + (plan.tests.join(', ') || 'documentation only'));
-    for (const file of plan.tests) execFileSync(process.execPath, [file], {cwd:root, stdio:'inherit'});
+    runTests(plan.tests);
   }
   process.exit(0);
 }
 
 if (!args.length || (args.length === 1 && args[0] === '--check')) process.exit(0);
-if (args.length === 2 && args[0] === '--module') {
+if (args[0] === '--module' && (args.length === 2 || (args.length === 3 && args[2] === '--run'))) {
   const module = doc.modules.find(mod => mod.id === args[1]);
   if (!module) throw Error('Unknown module: ' + args[1]);
+  if (args[2] === '--run' && !module.fleetScoped) throw Error('Choose a scoped Fleet module for --run.');
   const tests = new Set();
   printModule(module, tests);
-  printTests(tests);
+  if (args[2] === '--run') runTests([...tests].sort());
+  else printTests(tests);
   process.exit(0);
 }
 let changed;
@@ -130,7 +146,7 @@ if (args.length === 2 && args[0] === '--base') {
 } else if (args[0] === '--paths' && args.length > 1) {
   changed = args.slice(1);
 } else {
-  throw Error('Usage: node scripts/code-map.mjs [--check | --module ID | --base origin/main | --paths PATH ... | --fleet-plan SHA | --fleet-check SHA]');
+  throw Error('Usage: node scripts/code-map.mjs [--check | --module ID [--run] | --base origin/main | --paths PATH ... | --fleet-plan SHA | --fleet-check SHA]');
 }
 if (!changed.length) { console.log('No changed paths.'); process.exit(0); }
 const affected = doc.modules.filter(mod => changed.some(file => mod.paths.some(rule => matches(file, rule))));
@@ -154,4 +170,16 @@ function printModule(mod, tests) {
 function printTests(tests) {
   if (tests.size) console.log('\nSuggested targeted tests (run in a suitable prepared environment):\n' +
     [...tests].sort().map(file => '  node ' + file).join('\n'));
+}
+
+function runTests(tests) {
+  for (const file of tests) {
+    const started = performance.now();
+    console.log('Running ' + file);
+    try {
+      execFileSync(process.execPath, [file], {cwd:root, stdio:'inherit'});
+    } finally {
+      console.log(file + ': ' + ((performance.now() - started) / 1000).toFixed(2) + ' s');
+    }
+  }
 }

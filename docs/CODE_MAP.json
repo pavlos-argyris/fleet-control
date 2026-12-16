@@ -1,6 +1,12 @@
 {
   "schemaVersion": 1,
   "description": "Human-reviewed feature ownership and advisory targeted tests; full check.yml remains mandatory before merge/publish.",
+  "fleetBrowserTests": [
+    "scripts/test-fleet-182-ui.mjs",
+    "scripts/test-fleet-premium-ui.mjs",
+    "scripts/test-hybrid-fleet-classic.mjs",
+    "scripts/test-ui-system-browser.mjs"
+  ],
   "modules": [
     {
       "id": "server-foundation",
