@@ -49,6 +49,9 @@ const response = (value, status=200) => Response.json(value,{
     'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"}
 });
 
+const notifyComplianceWrite = (env, machineId) =>
+  reconcileAndDispatchNotifications(env, { triggerSource: 'write_hook', machineId });
+
 // This receiver is separate from the public Direct redirect and the OTA channel.
 export default {
   async scheduled(controller,env) {
@@ -106,9 +109,9 @@ export default {
       if (edited) return edited;
       const folderDocs=await routeFleetDocuments(request,env,response);
       if (folderDocs) return folderDocs;
-      const insurance=await routeFleetInsurance(request,env,response);
+      const insurance=await routeFleetInsurance(request,env,response,notifyComplianceWrite);
       if (insurance) return insurance;
-      const kteo=await routeFleetKteo(request,env,response);
+      const kteo=await routeFleetKteo(request,env,response,notifyComplianceWrite);
       if (kteo) return kteo;
       const notifications=await routeFleetNotifications(request,env,response);
       if (notifications) return notifications;

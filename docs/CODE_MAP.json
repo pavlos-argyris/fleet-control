@@ -788,7 +788,7 @@
     {
       "id": "hybrid-fleet",
       "title": "Σύνθεση Worker και κοινά συμβόλαια Fleet",
-      "entryPoints": ["cloudflare-worker/hybrid-fleet/worker.js", "cloudflare-worker/hybrid-fleet/shared/protocol.js", "cloudflare-worker/hybrid-fleet/shared/features.js"],
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/worker.js", "cloudflare-worker/hybrid-fleet/shared/protocol.js", "cloudflare-worker/hybrid-fleet/shared/features.js", "cloudflare-worker/hybrid-fleet/shared/athens-calendar.js"],
       "paths": [
         "cloudflare-worker/hybrid-fleet/worker.js",
         "cloudflare-worker/hybrid-fleet/shared/",
@@ -938,7 +938,7 @@
     {
       "id": "fleet-documents",
       "title": "Ιδιωτικά έγγραφα Fleet",
-      "entryPoints": ["cloudflare-worker/hybrid-fleet/documents/folder-api.js", "cloudflare-worker/hybrid-fleet/documents/folder-storage.js", "cloudflare-worker/hybrid-fleet/documents/classic-upload.js", "cloudflare-worker/hybrid-fleet/documents/invoice-files.js"],
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/documents/folder-api.js", "cloudflare-worker/hybrid-fleet/documents/folder-storage.js", "cloudflare-worker/hybrid-fleet/documents/classic-upload.js", "cloudflare-worker/hybrid-fleet/documents/service-document-storage.js", "cloudflare-worker/hybrid-fleet/documents/invoice-files.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/documents/",

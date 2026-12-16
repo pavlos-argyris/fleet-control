@@ -2,7 +2,7 @@ import { invoiceCents } from '../../src/invoice-extraction.js';
 import { isValidIsoDate } from '../documents/folder-validation.js';
 import { canonicalInvoiceKey, invoiceCanonicalKeys, invoiceNumberParts } from '../invoices/invoice-identity.js';
 import { distinctServiceInvoices } from '../maintenance/service-work.js';
-import { athensNowParts } from '../notifications/athens-time.js';
+import { athensNowParts } from '../shared/athens-calendar.js';
 
 const GREEK_MONTHS = [
   'Ιανουάριος', 'Φεβρουάριος', 'Μάρτιος', 'Απρίλιος', 'Μάιος', 'Ιούνιος',
