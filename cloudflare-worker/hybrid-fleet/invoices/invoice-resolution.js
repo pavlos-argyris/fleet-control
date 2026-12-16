@@ -1,12 +1,13 @@
 import { ensureSchema0024 } from '../database/schema-0024.js';
 import { fleetWebWriteGrant } from '../auth/pin.js';
 import { classicVisibleInvoice, documentKey, invoiceFile } from '../documents/classic-files.js';
+import { workspaceDocumentKey } from '../../src/fleet-workspace-document.js';
 import { verifiedServiceTarget } from '../maintenance/classic-maintenance.js';
 import { fleetError, requireClassicId, sha256, validFleetRecordId, validOperationId } from '../shared/protocol.js';
 import { workspaceAuthoritySql } from '../sync/workspace-authority.js';
-import { confirmedInvoiceForServiceQr, documentQr, visibleReconciledInvoice } from './invoice-identity.js';
+import { confirmedInvoiceForServiceQr, documentQr, normalizeInvoiceDateIso, visibleReconciledInvoice } from './invoice-identity.js';
 import { resolveInvoiceSupplier } from './supplier-normalization.js';
-import { invoiceJobProgress, invoiceReason, manuallyRetryableInvoiceReasons, visibleInvoiceJob } from './invoice-retry.js';
+import { hasManualTarget, invoiceJobProgress, invoiceLinkState, invoiceReason, manuallyRetryableInvoiceReasons, visibleInvoiceJob } from './invoice-retry.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 
 const ACTIVE_TARGET = `EXISTS(SELECT 1 FROM fleet_records s JOIN fleet_records b ON b.kind='machine'
@@ -19,26 +20,60 @@ async function r2Verified(bucket, sha, size) {
   return Boolean(head && head.size === size && head.checksums?.toJSON()?.sha256 === sha);
 }
 
-export async function invoiceSummary(db) {
+function docMatchesDateRange(dateStr, from, to) {
+  if (!from && !to) return true;
+  const iso = normalizeInvoiceDateIso(dateStr || '');
+  if (!iso) return false;
+  if (from && iso < from) return false;
+  if (to && iso > to) return false;
+  return true;
+}
+
+/**
+ * Computes the unified canonical pending inventory and counters across
+ * QR review jobs, unconfirmed attachments, and active processing jobs.
+ * Source photos/files are linked to jobs strictly via verified identity/source proof.
+ */
+export async function collectPendingInvoiceInventory(db, filters = {}) {
   await ensureSchema0024(db);
-  const [stamp, jobsRes, unreviewedRes, baselineFilesRes, dismissedRes] = await Promise.all([
+  const bikeIdFilter = typeof filters.bikeId === 'string' && filters.bikeId ? filters.bikeId : '';
+  const fromFilter = normalizeInvoiceDateIso(filters.from || '');
+  const toFilter = normalizeInvoiceDateIso(filters.to || '');
+
+  const [stamp, allJobsRes, unreviewedRes, baselineFilesRes, dismissedRes, photoScansRes] = await Promise.all([
     db.prepare('SELECT COALESCE(MAX(cursor),0) AS version FROM fleet_mutations').first(),
-    db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.reason,j.input,raw.record_id AS original_pdf
+    db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.reason,j.attempts,j.available_at,j.invoice_id,j.qr_hash,j.input,
+      CASE WHEN EXISTS(SELECT 1 FROM fleet_invoice_dismissed d WHERE d.job_id=j.operation_id AND d.reopened_at IS NULL) THEN 1 ELSE 0 END AS is_dismissed,
+      CASE WHEN ${visibleInvoiceJob} THEN 1 ELSE 0 END AS is_visible,
+      raw.record_id AS original_pdf,
+      json_extract(b.data,'$.name') AS bike_name,
+      json_extract(s.data,'$.date') AS service_date,
+      json_extract(s.data,'$.km') AS service_km,
+      EXISTS(SELECT 1 FROM fleet_records ci WHERE ci.kind='invoice' AND ci.machine_id=j.machine_id AND ci.service_id=j.service_id
+        AND ci.deleted=0 AND COALESCE(json_extract(ci.data,'$.documentOnly'),0)=0
+        AND COALESCE(json_extract(ci.data,'$.reviewedAt'),'')<>''
+        AND (ci.record_id=j.invoice_id OR json_extract(ci.data,'$.sha256')=json_extract(j.input,'$.sourceSha256'))) AS confirmed_target_exists
       FROM fleet_invoice_jobs j
+      LEFT JOIN fleet_records b ON b.machine_id=j.machine_id AND b.kind='machine' AND b.record_id=b.machine_id AND b.deleted=0
+      LEFT JOIN fleet_records s ON s.machine_id=j.machine_id AND s.kind='service' AND s.record_id=j.service_id AND s.deleted=0
       LEFT JOIN fleet_records raw ON raw.kind='invoice' AND raw.machine_id=j.machine_id AND raw.service_id=j.service_id
         AND raw.record_id=j.invoice_id AND raw.deleted=0 AND json_extract(raw.data,'$.documentOnly')=1
-      WHERE j.status IN ('queued','running','review') AND ${visibleInvoiceJob}
-      LIMIT 501`).all(),
-    db.prepare(`SELECT i.record_id,i.machine_id,i.service_id,
-      COALESCE(json_extract(i.data,'$.documentOnly'),0) AS doc_only,
-      COALESCE(json_extract(i.data,'$.contentType'),'') AS content_type
+      WHERE j.status IN ('queued','running','review','completed','already_confirmed')
+      ORDER BY j.available_at, j.operation_id LIMIT 2000`).all(),
+    db.prepare(`SELECT i.record_id,i.machine_id,i.service_id,i.data,
+      json_extract(b.data,'$.name') AS bike_name,
+      json_extract(s.data,'$.date') AS service_date,
+      json_extract(s.data,'$.km') AS service_km
       FROM fleet_records i
       JOIN fleet_records b ON b.machine_id=i.machine_id AND b.kind='machine' AND b.record_id=b.machine_id AND b.deleted=0
       JOIN fleet_records s ON s.machine_id=i.machine_id AND s.kind='service' AND s.record_id=i.service_id AND s.deleted=0
       WHERE i.kind='invoice' AND i.deleted=0 AND ${classicVisibleInvoice}
         AND COALESCE(json_extract(i.data,'$.documentOnly'),0)=1
-      LIMIT 501`).all(),
-    db.prepare(`SELECT l.file_key,l.machine_id,l.service_id
+      ORDER BY i.machine_id, i.service_id, i.record_id LIMIT 1000`).all(),
+    db.prepare(`SELECT l.file_key,l.machine_id,l.service_id,d.details,
+      json_extract(b.data,'$.name') AS bike_name,
+      json_extract(s.data,'$.date') AS service_date,
+      json_extract(s.data,'$.km') AS service_km
       FROM fleet_baseline_document_links l
       JOIN fleet_baseline_rows d ON d.kind='document' AND d.machine_id='' AND d.record_id=l.file_key
       JOIN fleet_records b ON b.kind='machine' AND b.machine_id=l.machine_id AND b.record_id=b.machine_id AND b.deleted=0
@@ -48,46 +83,210 @@ export async function invoiceSummary(db) {
       AND NOT EXISTS(SELECT 1 FROM fleet_records i WHERE i.kind='invoice' AND i.deleted=0
         AND i.machine_id=l.machine_id AND (json_extract(i.data,'$.attachmentKey')=l.file_key
           OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key))
-      LIMIT 501`).all(),
-    db.prepare('SELECT COUNT(*) AS n FROM fleet_invoice_dismissed WHERE reopened_at IS NULL').first().catch(() => ({ n: 0 }))
+      LIMIT 1000`).all(),
+    db.prepare('SELECT COUNT(*) AS n FROM fleet_invoice_dismissed WHERE reopened_at IS NULL').first().catch(() => ({ n: 0 })),
+    db.prepare('SELECT machine_id, service_id, record_id, qr_scan_status, qr_value, linked_job_id FROM fleet_photo_qr_scans').all().catch(() => ({ results: [] }))
   ]);
 
-  const retrySourceKeys = new Set();
-  const reviewJobs = [];
-  let processingCount = 0;
-  for (const job of jobsRes.results) {
-    const source = JSON.parse(job.input);
-    const key = job.original_pdf
-      ? documentKey(job.machine_id, job.service_id, 'invoice', job.original_pdf)
-      : source.source === 'stored-pdf'
-        ? documentKey(job.machine_id, job.service_id, source.sourceRevision ? 'invoice' : 'original', source.sourceId)
-        : '';
-    if (key) retrySourceKeys.add(key);
-    if (job.status === 'review') reviewJobs.push(job);
-    else processingCount++;
+  const photoScanMap = new Map();
+  for (const s of photoScansRes.results || []) {
+    photoScanMap.set(`${s.machine_id}::${s.service_id}::${s.record_id}`, s);
   }
 
-  const unreviewedDocs = unreviewedRes.results.filter(row =>
-    !retrySourceKeys.has(documentKey(row.machine_id, row.service_id, 'invoice', row.record_id))
-  );
-  const baselineDocs = baselineFilesRes.results.filter(row =>
-    !retrySourceKeys.has(documentKey(row.machine_id, row.service_id, 'original', row.file_key))
-  );
+  const linkedDocKeys = new Set();
+  const linkedSourcePhotoByJob = new Map();
+  const docIndex = new Map();
+  for (const row of unreviewedRes.results) {
+    const parsedRaw = JSON.parse(row.data || '{}');
+    const scanMeta = photoScanMap.get(`${row.machine_id}::${row.service_id}::${row.record_id}`);
+    const parsedDoc = scanMeta
+      ? {
+          ...parsedRaw,
+          qrScanStatus: scanMeta.qr_scan_status || parsedRaw.qrScanStatus || '',
+          ...(scanMeta.qr_value ? { qrValue: scanMeta.qr_value } : {}),
+          ...(scanMeta.linked_job_id ? { linkedJobId: scanMeta.linked_job_id } : {})
+        }
+      : parsedRaw;
+    const docKey = documentKey(row.machine_id, row.service_id, 'invoice', row.record_id);
+    const sha = String(parsedDoc.sha256 || '').toLowerCase();
+    const wsKey = sha ? workspaceDocumentKey(sha, parsedDoc.contentType || '') : '';
+    docIndex.set(docKey, { row, parsedDoc, docKey, sha, wsKey });
+  }
+
+  // Proven source-to-job linking: only verified exact document/source identity suppresses duplicate photo counting
+  for (const job of allJobsRes.results) {
+    const source = JSON.parse(job.input || '{}');
+    const isActiveOrReview = ['queued', 'running', 'review'].includes(job.status);
+    const isConfirmed = ['completed', 'already_confirmed'].includes(job.status) && Boolean(job.confirmed_target_exists);
+    if (!isActiveOrReview && !isConfirmed) continue;
+
+    // 1. Direct PDF / invoice_id match on exact target
+    if (job.original_pdf) {
+      const k = documentKey(job.machine_id, job.service_id, 'invoice', job.original_pdf);
+      linkedDocKeys.add(k);
+      linkedSourcePhotoByJob.set(job.operation_id, k);
+    }
+    if (source.source === 'stored-pdf' && source.sourceId) {
+      const k = documentKey(job.machine_id, job.service_id, source.sourceRevision ? 'invoice' : 'original', source.sourceId);
+      linkedDocKeys.add(k);
+      linkedSourcePhotoByJob.set(job.operation_id, k);
+    }
+    // 2. Cryptographic sourceSha256 + sourceKey match (strictly requires exact sha256 AND exact workspace sourceKey)
+    const srcSha = String(source.sourceSha256 || '').toLowerCase();
+    const srcKey = String(source.sourceKey || '');
+    if (srcSha && srcKey) {
+      for (const item of docIndex.values()) {
+        if (item.sha === srcSha && item.wsKey === srcKey) {
+          linkedDocKeys.add(item.docKey);
+          if (!linkedSourcePhotoByJob.has(job.operation_id)) linkedSourcePhotoByJob.set(job.operation_id, item.docKey);
+        }
+      }
+    }
+  }
+
+  const qrReviewItems = [];
+  const processingItems = [];
+  for (const job of allJobsRes.results) {
+    if (!['queued', 'running', 'review'].includes(job.status) || !job.is_visible) continue;
+    const source = JSON.parse(job.input || '{}');
+    if (bikeIdFilter && String(job.machine_id) !== bikeIdFilter) continue;
+    if (!docMatchesDateRange(job.service_date || '', fromFilter, toFilter)) continue;
+
+    const manualTargetSaved = hasManualTarget(source);
+    const progress = invoiceJobProgress(job.status, job.reason, job.available_at, { manualTargetSaved });
+    const sourceDocKey = linkedSourcePhotoByJob.get(job.operation_id) || '';
+    const item = {
+      id: job.operation_id,
+      jobId: job.operation_id,
+      bikeId: job.machine_id,
+      bikeName: job.bike_name || '',
+      entryId: job.service_id,
+      serviceDate: job.service_date || '',
+      serviceKm: job.service_km ?? null,
+      name: source.name || 'Τιμολόγιο QR',
+      key: sourceDocKey,
+      sourceDocumentKey: sourceDocKey,
+      queueStatus: job.status,
+      qrUrl: documentQr(source.qrValue || source.qrUrl || ''),
+      jobReason: job.reason,
+      canResolve: job.status === 'review',
+      pendingCategory: job.status === 'review' ? 'qr_review' : 'processing',
+      status: job.status === 'review' ? 'error' : 'processing',
+      manualTargetSaved,
+      manualTarget: source.manualTarget || null,
+      canUndoManualLink: manualTargetSaved && ['queued', 'review'].includes(job.status),
+      linkState: progress.linkState,
+      linkStateLabel: progress.linkStateLabel,
+      invoiceData: {
+        qrJobId: job.operation_id,
+        source: 'qr',
+        qrUrl: source.qrUrl || source.qrValue || '',
+        qrProcessingStatus: job.status === 'review' ? 'error' : 'processing',
+        qrProcessingError: job.status === 'review' ? invoiceReason(job.reason || 'unverified') : '',
+        qrProcessingStage: invoiceReason(job.reason) || (job.status === 'running' ? 'Ανάγνωση τιμολογίου' : manualTargetSaved ? 'Αποθηκευμένη επιλογή' : 'Στην ουρά'),
+        qrProcessingProgress: '0',
+        linkState: progress.linkState,
+        linkStateLabel: progress.linkStateLabel
+      },
+      canRestart: job.status === 'review' && (manuallyRetryableInvoiceReasons.includes(job.reason) || (manualTargetSaved && ['invoice_matching_ambiguous', 'original_match_needs_review'].includes(job.reason))),
+      ...(job.status === 'review' ? { error: invoiceReason(job.reason || 'unverified') } : {})
+    };
+    if (job.status === 'review') qrReviewItems.push(item);
+    else processingItems.push(item);
+  }
+
+  const unconfirmedItems = [];
+  for (const item of docIndex.values()) {
+    if (linkedDocKeys.has(item.docKey)) continue;
+    const { row, parsedDoc, docKey } = item;
+    if (bikeIdFilter && String(row.machine_id) !== bikeIdFilter) continue;
+    if (!docMatchesDateRange(row.service_date || '', fromFilter, toFilter)) continue;
+
+    const contentType = String(parsedDoc.contentType || '');
+    const isImage = contentType.startsWith('image/');
+    const qrScanStatus = String(parsedDoc.qrScanStatus || (isImage ? 'unscanned' : ''));
+    const linkInfo = invoiceLinkState({ unconfirmedAttachment: true });
+    unconfirmedItems.push({
+      id: docKey,
+      key: docKey,
+      recordId: row.record_id,
+      bikeId: row.machine_id,
+      bikeName: row.bike_name || '',
+      entryId: row.service_id,
+      serviceDate: row.service_date || '',
+      serviceKm: row.service_km ?? null,
+      name: parsedDoc.name || 'Συνημμένο',
+      contentType,
+      size: parsedDoc.size,
+      uploadedAt: parsedDoc.uploadedAt || '',
+      pendingCategory: 'unconfirmed_attachment',
+      status: 'review',
+      linkState: linkInfo.linkState,
+      linkStateLabel: linkInfo.linkStateLabel,
+      isImageAttachment: isImage,
+      canReprocessQr: isImage,
+      qrScanStatus,
+      ...(contentType === 'application/pdf' ? { cloudPdfRetry: true } : {}),
+      ...(isImage && qrScanStatus === 'no_qr_found' ? { error: 'Δεν αναγνωρίστηκε QR στη φωτογραφία. Χρειάζεται επανεπεξεργασία ή χειροκίνητη σύνδεση.' } : {}),
+      ...(isImage && qrScanStatus === 'qr_provider_not_verified' ? { error: 'Ο πάροχος του QR στη φωτογραφία δεν υποστηρίζεται. Χρησιμοποίησε χειροκίνητη σύνδεση.' } : {})
+    });
+  }
+
+  for (const row of baselineFilesRes.results) {
+    const key = documentKey(row.machine_id, row.service_id, 'original', row.file_key);
+    if (linkedDocKeys.has(key)) continue;
+    if (bikeIdFilter && String(row.machine_id) !== bikeIdFilter) continue;
+    if (!docMatchesDateRange(row.service_date || '', fromFilter, toFilter)) continue;
+    const data = JSON.parse(row.details || '{}');
+    const linkInfo = invoiceLinkState({ unconfirmedAttachment: true });
+    unconfirmedItems.push({
+      id: key,
+      key,
+      name: data.name || row.file_key.split('/').at(-1),
+      contentType: 'application/pdf',
+      size: data.size,
+      bikeId: row.machine_id,
+      bikeName: row.bike_name || '',
+      entryId: row.service_id,
+      serviceDate: row.service_date || '',
+      serviceKm: row.service_km ?? null,
+      pendingCategory: 'unconfirmed_attachment',
+      status: 'review',
+      linkState: linkInfo.linkState,
+      linkStateLabel: linkInfo.linkStateLabel,
+      cloudPdfRetry: true
+    });
+  }
 
   const reviewEntryIds = [...new Set([
-    ...reviewJobs.map(j => j.machine_id + ':' + j.service_id),
-    ...unreviewedDocs.map(d => d.machine_id + ':' + d.service_id),
-    ...baselineDocs.map(f => f.machine_id + ':' + f.service_id)
+    ...qrReviewItems.map(j => j.bikeId + ':' + j.entryId),
+    ...unconfirmedItems.map(d => d.bikeId + ':' + d.entryId)
   ])];
 
   return {
-    loaded: true,
     version: stamp?.version ?? 0,
-    reviewCount: reviewJobs.length + unreviewedDocs.length + baselineDocs.length,
-    processingCount,
-    dismissedCount: Number(dismissedRes?.n || 0),
-    reviewEntryIds
+    qrReviewItems,
+    unconfirmedItems,
+    processingItems,
+    linkedDocKeys,
+    summary: {
+      loaded: true,
+      version: stamp?.version ?? 0,
+      qrReviewCount: qrReviewItems.length,
+      unconfirmedAttachmentCount: unconfirmedItems.length,
+      processingCount: processingItems.length,
+      pendingCount: qrReviewItems.length + unconfirmedItems.length,
+      totalPendingCount: qrReviewItems.length + unconfirmedItems.length,
+      reviewCount: qrReviewItems.length + unconfirmedItems.length,
+      dismissedCount: Number(dismissedRes?.n || 0),
+      reviewEntryIds
+    }
   };
+}
+
+export async function invoiceSummary(db, filters = {}) {
+  const inventory = await collectPendingInvoiceInventory(db, filters);
+  return inventory.summary;
 }
 
 export async function listDismissedInvoiceJobs(db) {
@@ -127,18 +326,53 @@ export async function listDismissedInvoiceJobs(db) {
   });
 }
 
+function formatTargetDateGr(iso) {
+  const clean = normalizeInvoiceDateIso(iso || '');
+  return clean ? clean.split('-').reverse().join('/') : 'Χωρίς ημερομηνία';
+}
+
 export async function listJobTargets(db) {
-  const [bikesRes, servicesRes] = await Promise.all([
+  const [bikesRes, servicesRes, invoicesRes, baselineDocsRes] = await Promise.all([
     db.prepare(`SELECT record_id, json_extract(data,'$.name') AS name, json_extract(data,'$.currentKm') AS current_km
       FROM fleet_records WHERE kind='machine' AND machine_id=record_id AND deleted=0
       ORDER BY json_extract(data,'$.name'), record_id LIMIT 41`).all(),
     db.prepare(`SELECT machine_id, record_id,
       json_extract(data,'$.date') AS date, json_extract(data,'$.km') AS km,
       json_extract(data,'$.notes') AS notes, json_extract(data,'$.workshop') AS workshop,
+      json_extract(data,'$.cost') AS cost,
+      COALESCE(json_extract(data,'$.majorService'),0) AS major_service,
+      COALESCE(json_extract(data,'$.oilChanged'),0) AS oil_changed,
+      json_extract(data,'$.tasks') AS tasks_json,
       json_extract(data,'$.serviceLifecycle.phase') AS phase
       FROM fleet_records WHERE kind='service' AND deleted=0
-      ORDER BY json_extract(data,'$.date') DESC, record_id DESC LIMIT 2000`).all()
+      ORDER BY json_extract(data,'$.date') DESC, record_id DESC LIMIT 2000`).all(),
+    db.prepare(`SELECT i.machine_id, i.service_id,
+      COALESCE(json_extract(i.data,'$.documentOnly'),0) AS doc_only,
+      COALESCE(json_extract(i.data,'$.reviewedAt'),'') AS reviewed_at,
+      COALESCE(json_extract(i.data,'$.totalAmount'),'') AS total_amount
+      FROM fleet_records i
+      WHERE i.kind='invoice' AND i.deleted=0 AND ${classicVisibleInvoice}`).all(),
+    db.prepare(`SELECT machine_id, service_id, COUNT(*) AS n
+      FROM fleet_baseline_document_links GROUP BY machine_id, service_id`).all()
   ]);
+  const invStats = new Map();
+  for (const r of invoicesRes.results) {
+    const key = r.machine_id + ':' + r.service_id;
+    const st = invStats.get(key) || { confirmed: 0, attachments: 0, amounts: [] };
+    if (!r.doc_only && r.reviewed_at) {
+      st.confirmed++;
+      if (r.total_amount) st.amounts.push(String(r.total_amount));
+    } else {
+      st.attachments++;
+    }
+    invStats.set(key, st);
+  }
+  for (const r of baselineDocsRes.results) {
+    const key = r.machine_id + ':' + r.service_id;
+    const st = invStats.get(key) || { confirmed: 0, attachments: 0, amounts: [] };
+    st.attachments += Number(r.n || 0);
+    invStats.set(key, st);
+  }
   const byBike = new Map();
   for (const b of bikesRes.results) {
     byBike.set(b.record_id, { bikeId: b.record_id, bikeName: b.name, currentKm: b.current_km, services: [] });
@@ -147,13 +381,41 @@ export async function listJobTargets(db) {
     if (s.phase === 'cancelled') continue;
     const entry = byBike.get(s.machine_id);
     if (!entry) continue;
+    const st = invStats.get(s.machine_id + ':' + s.record_id) || { confirmed: 0, attachments: 0, amounts: [] };
+    const majorService = Boolean(s.major_service);
+    const oilChanged = Boolean(s.oil_changed);
+    let tasks = [];
+    try { tasks = JSON.parse(s.tasks_json || '[]'); } catch {}
+    if (!Array.isArray(tasks)) tasks = [];
+    const hasInvoice = st.confirmed > 0 || st.attachments > 0;
+    const invoiceLabel = st.confirmed > 0
+      ? `Με παραστατικό (${st.amounts.length ? st.amounts[0] + '€' : st.confirmed})`
+      : st.attachments > 0
+        ? `Με συνημμένο (${st.attachments})`
+        : 'Χωρίς παραστατικό';
+    const shortId = String(s.record_id).slice(-6);
+    const typeTag = majorService ? 'Μεγάλο service' : oilChanged ? 'Αλλαγή λαδιών' : 'Service';
+    const kmTag = s.km != null ? `${Number(s.km).toLocaleString('el-GR')} χλμ.` : 'Χωρίς χλμ.';
+    const workshopTag = s.workshop ? ` · ${s.workshop}` : '';
+    const notesTag = !s.workshop && s.notes ? ` · ${String(s.notes).split(/\r?\n/)[0].slice(0, 28)}` : '';
+    const displayLabel = `${formatTargetDateGr(s.date)} · ${kmTag} · ${typeTag} · ${invoiceLabel}${workshopTag}${notesTag} [#${shortId}]`;
     entry.services.push({
       entryId: s.record_id,
       date: s.date || '',
       km: s.km ?? null,
       workshop: s.workshop || '',
       notes: s.notes || '',
-      phase: s.phase || ''
+      cost: s.cost || '',
+      phase: s.phase || '',
+      majorService,
+      oilChanged,
+      tasks: tasks.slice(0, 5),
+      confirmedInvoiceCount: st.confirmed,
+      attachmentCount: st.attachments,
+      hasInvoice,
+      invoiceLabel,
+      shortId,
+      displayLabel
     });
   }
   return [...byBike.values()];
@@ -224,6 +486,8 @@ export async function inspectInvoiceJob(db, bucket, jobId) {
   }));
 
   const isDismissed = Boolean(dismissedRow && !dismissedRow.reopened_at);
+  const manualTargetSaved = hasManualTarget(input);
+  const progress = invoiceJobProgress(job.status, job.reason, job.available_at, { manualTargetSaved });
   return {
     job: {
       jobId: job.operation_id,
@@ -236,7 +500,9 @@ export async function inspectInvoiceJob(db, bucket, jobId) {
       qrUrl,
       sourceSha256: sourceSha,
       priorTarget: input.priorTarget || null,
-      ...invoiceJobProgress(job.status, job.reason, job.available_at)
+      manualTarget: input.manualTarget || null,
+      canUndoManualLink: manualTargetSaved && ['queued', 'review'].includes(job.status) && !isDismissed,
+      ...progress
     },
     target: {
       bikeId: job.machine_id,
@@ -257,8 +523,9 @@ export async function inspectInvoiceJob(db, bucket, jobId) {
     resolutionAudit: auditRes.results,
     allowedActions: {
       checkExisting: job.status === 'review' && !isDismissed,
-      manualLink: job.status === 'review' && !isDismissed,
-      retry: job.status === 'review' && !isDismissed && manuallyRetryableInvoiceReasons.includes(job.reason),
+      manualLink: ['review', 'queued'].includes(job.status) && !isDismissed,
+      undoManualLink: manualTargetSaved && ['queued', 'review'].includes(job.status) && !isDismissed,
+      retry: job.status === 'review' && !isDismissed && (manuallyRetryableInvoiceReasons.includes(job.reason) || (manualTargetSaved && ['invoice_matching_ambiguous', 'original_match_needs_review'].includes(job.reason))),
       dismiss: job.status === 'review' && !isDismissed,
       reopen: isDismissed
     }
@@ -383,7 +650,7 @@ export async function manualLinkInvoiceJob(env, auth, input) {
   if (!job) throw fleetError(404, 'invoice_job_missing');
   const dismissed = await db.prepare('SELECT reopened_at FROM fleet_invoice_dismissed WHERE job_id=?').bind(jobId).first().catch(() => null);
   if (dismissed && !dismissed.reopened_at) throw fleetError(409, 'invoice_job_dismissed');
-  if (job.status !== 'review') throw fleetError(409, 'invoice_job_not_in_review');
+  if (!['review', 'queued'].includes(job.status)) throw fleetError(409, 'invoice_job_not_in_review');
 
   await verifiedServiceTarget(db, bikeId, entryId);
   const targetRow = await db.prepare(`SELECT json_extract(b.data,'$.name') AS bike_name,
@@ -456,15 +723,30 @@ export async function manualLinkInvoiceJob(env, auth, input) {
   if (sameTarget && sameTargetVerified) {
     const updatedInput = stableReviewJson({
       ...parsed,
+      source: 'targeted-scan',
+      originalSource: parsed.originalSource || parsed.source || '',
       machineId: bikeId,
       serviceId: entryId,
       explicitId: parsed.explicitId || job.operation_id,
-      priorTarget: parsed.priorTarget || { machineId: job.machine_id, serviceId: job.service_id, reason: job.reason }
+      manualTarget: {
+        machineId: bikeId,
+        serviceId: entryId,
+        selectedAt: now,
+        previousMachineId: job.machine_id,
+        previousServiceId: job.service_id
+      },
+      priorTarget: parsed.priorTarget || {
+        machineId: job.machine_id,
+        serviceId: job.service_id,
+        source: parsed.source || '',
+        status: job.status,
+        reason: job.reason
+      }
     });
     const [updated] = await db.batch([
       db.prepare(`UPDATE fleet_invoice_jobs
         SET machine_id=?, service_id=?, input=?, status='already_confirmed', reason='', invoice_id=?, generation=generation+1
-        WHERE operation_id=? AND status='review' AND ${ACTIVE_TARGET}
+        WHERE operation_id=? AND status IN ('review', 'queued') AND ${ACTIVE_TARGET}
           AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}`).bind(
         bikeId, entryId, updatedInput, sameTarget.record_id, jobId, bikeId, entryId, auth.sessionHash, nowMs
       ),
@@ -477,15 +759,37 @@ export async function manualLinkInvoiceJob(env, auth, input) {
           bikeId, entryId, stableReviewJson({ invoiceId: sameTarget.record_id }), now, jobId)
     ]);
     if (!updated.meta.changes) throw fleetError(409, 'invoice_resolution_conflict');
-    return { linked: true, status: 'already_confirmed', invoiceId: sameTarget.record_id, bikeId, entryId };
+    return {
+      linked: true,
+      status: 'already_confirmed',
+      invoiceId: sameTarget.record_id,
+      bikeId,
+      entryId,
+      ...invoiceLinkState({ status: 'already_confirmed', manualTargetSaved: true })
+    };
   }
 
   const updatedInput = stableReviewJson({
     ...parsed,
+    source: 'targeted-scan',
+    originalSource: parsed.originalSource || parsed.source || '',
     machineId: bikeId,
     serviceId: entryId,
     explicitId: parsed.explicitId || job.operation_id,
-    priorTarget: parsed.priorTarget || { machineId: job.machine_id, serviceId: job.service_id, reason: job.reason }
+    manualTarget: {
+      machineId: bikeId,
+      serviceId: entryId,
+      selectedAt: now,
+      previousMachineId: job.machine_id,
+      previousServiceId: job.service_id
+    },
+    priorTarget: parsed.priorTarget || {
+      machineId: job.machine_id,
+      serviceId: job.service_id,
+      source: parsed.source || '',
+      status: job.status,
+      reason: job.reason
+    }
   });
   // Clear reviewReason if imported with one so runInvoiceQueue can process the explicit target
   const cleanedObj = JSON.parse(updatedInput);
@@ -496,7 +800,7 @@ export async function manualLinkInvoiceJob(env, auth, input) {
     db.prepare(`UPDATE fleet_invoice_jobs
       SET machine_id=?, service_id=?, input=?, status='queued', reason='', attempts=0,
         generation=generation+1, recovery_checked=1, available_at=?, lease_token=NULL, lease_until=NULL
-      WHERE operation_id=? AND status='review' AND ${ACTIVE_TARGET}
+      WHERE operation_id=? AND status IN ('review', 'queued') AND ${ACTIVE_TARGET}
         AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
         AND (qr_hash='' OR NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs q WHERE q.qr_hash=fleet_invoice_jobs.qr_hash
           AND q.operation_id<>fleet_invoice_jobs.operation_id AND q.status IN ('queued','running','completed','already_confirmed')))`)
@@ -511,7 +815,73 @@ export async function manualLinkInvoiceJob(env, auth, input) {
   ]);
 
   if (!updated.meta.changes) throw fleetError(409, 'invoice_resolution_conflict');
-  return { linked: true, queued: true, status: 'queued', jobId, bikeId, entryId };
+  return {
+    linked: true,
+    queued: true,
+    status: 'queued',
+    jobId,
+    bikeId,
+    entryId,
+    manualTargetSaved: true,
+    ...invoiceLinkState({ status: 'queued', manualTargetSaved: true })
+  };
+}
+
+export async function undoManualLinkInvoiceJob(env, auth, input) {
+  const db = env.FLEET_DB;
+  await ensureSchema0024(db);
+  const { jobId, reason = '' } = input || {};
+  if (!validOperationId(jobId || '')) throw fleetError(400, 'invalid_invoice_job');
+  const job = await db.prepare('SELECT * FROM fleet_invoice_jobs WHERE operation_id=?').bind(jobId).first();
+  if (!job) throw fleetError(404, 'invoice_job_missing');
+  if (!['queued', 'review'].includes(job.status)) throw fleetError(409, 'invoice_manual_link_already_attached');
+  const parsed = JSON.parse(job.input || '{}');
+  if (!hasManualTarget(parsed) || !parsed.priorTarget) throw fleetError(409, 'invoice_manual_link_missing');
+
+  const prior = parsed.priorTarget;
+  const restoredSource = prior.source || parsed.originalSource || 'automatic-scan';
+  const nextObj = {
+    ...parsed,
+    source: restoredSource,
+    machineId: prior.machineId || '',
+    serviceId: prior.serviceId || ''
+  };
+  delete nextObj.manualTarget;
+  if (restoredSource === 'automatic-scan') nextObj.explicitId = '';
+  const restoredInput = stableReviewJson(nextObj);
+  const restoredReason = prior.reason || 'invoice_matching_ambiguous';
+  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const auditId = crypto.randomUUID();
+  const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 300) : 'Αναίρεση χειροκίνητης επιλογής service';
+
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE fleet_invoice_jobs
+      SET machine_id=?, service_id=?, input=?, status='review', reason=?, attempts=0,
+        generation=generation+1, lease_token=NULL, lease_until=NULL
+      WHERE operation_id=? AND status IN ('queued','review')
+        AND ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}`)
+      .bind(prior.machineId || '', prior.serviceId || '', restoredInput, restoredReason, jobId, auth.sessionHash, nowMs),
+    db.prepare(`INSERT INTO fleet_invoice_resolution_audit(
+      id, job_id, action, before_status, before_reason, before_machine_id, before_service_id,
+      after_status, after_reason, after_machine_id, after_service_id, reason, evidence, actor, created_at)
+      SELECT ?, ?, 'manual_link', ?, ?, ?, ?, 'review', ?, ?, ?, ?, ?, 'Fleet', ?
+      WHERE EXISTS(SELECT 1 FROM fleet_invoice_jobs WHERE operation_id=? AND status='review')`)
+      .bind(auditId, jobId, job.status, job.reason, job.machine_id, job.service_id,
+        restoredReason, prior.machineId || '', prior.serviceId || '', cleanReason,
+        stableReviewJson({ undo: true, priorTarget: prior }), now, jobId)
+  ]);
+
+  if (!updated.meta.changes) throw fleetError(409, 'invoice_resolution_conflict');
+  return {
+    undone: true,
+    jobId,
+    status: 'review',
+    reason: restoredReason,
+    bikeId: prior.machineId || '',
+    entryId: prior.serviceId || '',
+    ...invoiceLinkState({ status: 'review', manualTargetSaved: false })
+  };
 }
 
 export async function dismissInvoiceJob(env, auth, input) {

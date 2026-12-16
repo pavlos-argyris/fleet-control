@@ -13,6 +13,31 @@ export const manuallyRetryableInvoiceReasons = [...retryableInvoiceReasons,
   'invoice_portal_layout_review','invoice_read_incomplete','invoice_pdf_needs_ocr_or_review','invoice_identity_unverified'];
 export const reconcileInvoiceReasons = ['possible_duplicate_invoice','invoice_attempts_exhausted',
   'invoice_lease_expired','invoice_reader_needs_review','invoice_reader_temporarily_unavailable','invoice_portal_layout_review'];
+export const linkStateLabels = {
+  waiting: 'Σε αναμονή',
+  saved_selection: 'Αποθηκευμένη επιλογή',
+  needs_review: 'Ανάγκη ελέγχου',
+  attached: 'Τελική επισύναψη',
+  unconfirmed_attachment: 'Μη επιβεβαιωμένο συνημμένο'
+};
+
+export function hasManualTarget(jobInput) {
+  return Boolean(jobInput?.manualTarget?.machineId && jobInput?.manualTarget?.serviceId);
+}
+
+export function invoiceLinkState({ status, confirmed = false, manualTargetSaved = false, unconfirmedAttachment = false } = {}) {
+  let linkState = 'waiting';
+  if (confirmed || status === 'completed' || status === 'already_confirmed') {
+    linkState = 'attached';
+  } else if (unconfirmedAttachment) {
+    linkState = 'unconfirmed_attachment';
+  } else if (status === 'review') {
+    linkState = 'needs_review';
+  } else if (manualTargetSaved) {
+    linkState = 'saved_selection';
+  }
+  return { linkState, linkStateLabel: linkStateLabels[linkState] || linkStateLabels.waiting };
+}
 const activeOrder = alias => `CASE ${alias}.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END`;
 export const activeDismissedJob = `NOT EXISTS(SELECT 1 FROM fleet_invoice_dismissed d WHERE d.job_id=j.operation_id AND d.reopened_at IS NULL)`;
 export const visibleInvoiceJob = `${activeDismissedJob} AND NOT EXISTS(SELECT 1 FROM fleet_invoice_jobs other
@@ -72,13 +97,16 @@ export function invoiceReason(reason) {
   return Object.hasOwn(reasons,reason)?reasons[reason]:'Το παραστατικό χρειάζεται χειροκίνητο έλεγχο.';
 }
 
-export function invoiceJobProgress(status, reason, availableAt) {
+export function invoiceJobProgress(status, reason, availableAt, options = {}) {
   const phase=status==='completed'||status==='already_confirmed'?'success':
     status==='review'?'failure':status==='running'?'processing':'pending';
   const queueStatus=status==='queued'&&reason==='invoice_browser_quota_deferred'?'deferred':status;
+  const manualTargetSaved=options.manualTargetSaved===true;
   const message=invoiceReason(reason)||(phase==='success'?'Το τιμολόγιο καταχωρίστηκε.':
-    phase==='processing'?'Ανάγνωση τιμολογίου':phase==='failure'?invoiceReason('unverified'):'Σε αναμονή ανάγνωσης');
-  return {phase,queueStatus,message,...(phase==='pending'&&reason?{retryAt:availableAt}:{})};
+    phase==='processing'?'Ανάγνωση τιμολογίου':phase==='failure'?invoiceReason('unverified'):
+    manualTargetSaved?'Αποθηκευμένη επιλογή service · αναμονή ανάγνωσης':'Σε αναμονή ανάγνωσης');
+  const linkInfo=invoiceLinkState({ status, manualTargetSaved });
+  return {phase,queueStatus,message,manualTargetSaved,...linkInfo,...(phase==='pending'&&reason?{retryAt:availableAt}:{})};
 }
 
 const terminal = new Set(['review','completed','already_confirmed']);

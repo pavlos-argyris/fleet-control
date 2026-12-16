@@ -9,6 +9,7 @@ import { readAllBikeOverrides, readCentralSettings, readCentralSettingsAudit } f
 import { inspectInvoiceJob, invoiceSummary, listDismissedInvoiceJobs, listJobTargets } from '../invoices/invoice-resolution.js';
 import { fleetInvoiceRetryStatus } from '../invoices/invoice-retry.js';
 import { fleetArchivedMachines, fleetHistoryTrash, fleetTrashPreview } from './classic-recycle.js';
+import { listServiceMerges } from '../maintenance/service-merge.js';
 
 const prefix = '/fleet-ui/api/';
 const filePrefix = 'service-documents/';
@@ -47,7 +48,7 @@ export async function routeFleetClassicRead(request, env, respond) {
   if (!['sync', 'sync/bike', 'snapshot', 'service-documents/target', 'admin/service-documents',
       'admin/service-documents/summary', 'admin/service-documents/job-inspect',
       'admin/service-documents/retry-batch', 'admin/service-appointments', 'admin/maintenance-settings',
-      'admin/parts-history', 'admin/vehicles/archived', 'admin/service-trash'].includes(path) &&
+      'admin/parts-history', 'admin/vehicles/archived', 'admin/service-trash', 'admin/service-merge'].includes(path) &&
       !path.startsWith(filePrefix + 'jobs/')) return null;
   await verifiedFleetWebRead(request, env);
   if (path === 'snapshot') return respond(await fleetClassicCards(db, null));
@@ -63,7 +64,11 @@ export async function routeFleetClassicRead(request, env, respond) {
     return respond(await fleetClassicPartsHistory(db, params));
   }
   if (path === 'admin/service-documents/summary') {
-    return respond(await invoiceSummary(db));
+    return respond(await invoiceSummary(db, {
+      bikeId: params.get('bikeId') || '',
+      from: params.get('from') || '',
+      to: params.get('to') || ''
+    }));
   }
   if (path === 'admin/service-documents/job-inspect') {
     if (params.get('dismissed') === '1') return respond({ dismissed: await listDismissedInvoiceJobs(db) });
@@ -77,13 +82,32 @@ export async function routeFleetClassicRead(request, env, respond) {
     if (params.get('id')) return respond(await fleetTrashPreview(db,env.FLEET_DOCUMENTS,params.get('id')));
     return respond(await fleetHistoryTrash(db,params));
   }
-  if (path === 'admin/service-documents') return respond(await fleetClassicInvoiceList(db, params.get('cursor')));
+  if (path === 'admin/service-merge') {
+    return respond({ merges: await listServiceMerges(db, params.get('bikeId') || '') });
+  }
+  if (path === 'admin/service-documents') {
+    return respond(await fleetClassicInvoiceList(db, params.get('cursor'), {
+      bikeId: params.get('bikeId') || '',
+      from: params.get('from') || '',
+      to: params.get('to') || '',
+      category: params.get('category') || '',
+      limit: params.get('limit') || ''
+    }));
+  }
   if (path === 'sync') {
     if (params.get('view') === 'qr-attention') {
-      const summary = await invoiceSummary(db);
+      const summary = await invoiceSummary(db, {
+        bikeId: params.get('bikeId') || '',
+        from: params.get('from') || '',
+        to: params.get('to') || ''
+      });
       return respond({
         count: summary.reviewCount,
+        qrReviewCount: summary.qrReviewCount,
+        unconfirmedAttachmentCount: summary.unconfirmedAttachmentCount,
         processingCount: summary.processingCount,
+        pendingCount: summary.pendingCount,
+        totalPendingCount: summary.totalPendingCount,
         dismissedCount: summary.dismissedCount,
         ...(params.get('details') === '1' ? { entryIds: summary.reviewEntryIds } : {})
       });

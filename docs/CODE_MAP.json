@@ -890,7 +890,8 @@
         "scripts/test-fleet-maintenance-engine.mjs",
         "scripts/test-fleet-service-lifecycle-180.mjs",
         "scripts/test-fleet-invoice-items-183.mjs",
-        "scripts/test-fleet-parts-history-183.mjs"
+        "scripts/test-fleet-parts-history-183.mjs",
+        "scripts/test-fleet-issue-190.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -918,7 +919,8 @@
         "scripts/test-hybrid-fleet-invoice-reader.mjs",
         "scripts/test-hybrid-fleet-reader-runtime.mjs",
         "scripts/test-fleet-invoice-resolution.mjs",
-        "scripts/test-fleet-supplier-normalization-183.mjs"
+        "scripts/test-fleet-supplier-normalization-183.mjs",
+        "scripts/test-fleet-issue-190.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -944,7 +946,8 @@
         "scripts/test-fleet-insurance.mjs",
         "scripts/test-fleet-kteo.mjs",
         "scripts/test-fleet-notifications.mjs",
-        "scripts/test-fleet-182-compliance-profile.mjs"
+        "scripts/test-fleet-182-compliance-profile.mjs",
+        "scripts/test-fleet-issue-190.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -996,7 +999,8 @@
         "scripts/test-fleet-insurance.mjs",
         "scripts/test-fleet-kteo.mjs",
         "scripts/test-fleet-notifications.mjs",
-        "scripts/test-fleet-182-compliance-profile.mjs"
+        "scripts/test-fleet-182-compliance-profile.mjs",
+        "scripts/test-fleet-issue-190.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -1015,14 +1019,16 @@
         "scripts/preview-fleet-cloud-ui.mjs",
         "scripts/fixtures/fleet-premium-preview.*",
         "scripts/test-fleet-premium-ui.mjs",
-        "scripts/test-fleet-182-ui.mjs"
+        "scripts/test-fleet-182-ui.mjs",
+        "scripts/test-fleet-issue-190.mjs"
       ],
       "tests": [
         "scripts/test-hybrid-fleet-classic.mjs",
         "scripts/test-service-followup.mjs",
         "scripts/test-ui-system-browser.mjs",
         "scripts/test-fleet-premium-ui.mjs",
-        "scripts/test-fleet-182-ui.mjs"
+        "scripts/test-fleet-182-ui.mjs",
+        "scripts/test-fleet-issue-190.mjs"
       ],
       "related": [
         "hybrid-fleet"
@@ -1101,7 +1107,8 @@
       ],
       "tests": [
         "scripts/test-fleet-182-financials.mjs",
-        "scripts/test-fleet-182-ui.mjs"
+        "scripts/test-fleet-182-ui.mjs",
+        "scripts/test-fleet-issue-190.mjs"
       ],
       "related": [
         "hybrid-fleet",

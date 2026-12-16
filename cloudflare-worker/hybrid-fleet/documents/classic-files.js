@@ -13,9 +13,25 @@ export function documentKey(machineId, serviceId, source, id) {
 export function invoiceFile(machineId, row, preview, options = {}) {
   const invoice = JSON.parse(row.data);
   const key = documentKey(machineId, row.service_id, 'invoice', row.record_id);
-  if (invoice.documentOnly) return {id:row.record_id,key,name:invoice.name,originalName:invoice.name,
-    size:invoice.size,contentType:invoice.contentType,uploadedAt:invoice.uploadedAt,uploadId:invoice.uploadId,
-    ...(invoice.contentType==='application/pdf'?{cloudPdfRetry:true}:{})};
+  if (invoice.documentOnly) {
+    const isImage = String(invoice.contentType || '').startsWith('image/');
+    return {
+      id: row.record_id,
+      key,
+      name: invoice.name,
+      originalName: invoice.name,
+      size: invoice.size,
+      contentType: invoice.contentType,
+      uploadedAt: invoice.uploadedAt,
+      uploadId: invoice.uploadId,
+      isImageAttachment: isImage,
+      canReprocessQr: isImage,
+      ...(invoice.qrScanStatus ? { qrScanStatus: invoice.qrScanStatus } : {}),
+      ...(invoice.qrValue ? { qrValue: invoice.qrValue } : {}),
+      ...(invoice.linkedJobId ? { linkedJobId: invoice.linkedJobId } : {}),
+      ...(invoice.contentType === 'application/pdf' ? { cloudPdfRetry: true } : {})
+    };
+  }
   const { portalTables, sourcePhotoKey, attachmentKey, sourceSha256, ...ocr } = invoice;
   if (!options.preserveRawSupplier) {
     const resolvedSup = resolveInvoiceSupplier({
@@ -51,7 +67,8 @@ export function invoiceFile(machineId, row, preview, options = {}) {
       sourcePhoto: {
         key: documentKey(machineId, row.service_id, 'photo', row.record_id),
         name: 'Πρωτότυπο',
-        contentType: invoice.matchAuthority==='original-service-pdf'?'application/pdf':'image/jpeg'
+        contentType: invoice.matchAuthority==='original-service-pdf'?'application/pdf':
+          sourcePhotoKey.endsWith('.png')?'image/png':sourcePhotoKey.endsWith('.webp')?'image/webp':'image/jpeg'
       }
     } : {})
   };

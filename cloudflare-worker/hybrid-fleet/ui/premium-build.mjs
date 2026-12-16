@@ -10,7 +10,7 @@ export function premiumApp(app) {
     '  let centralSettings = window.FleetMaintenanceEngine ? window.FleetMaintenanceEngine.DEFAULT_CENTRAL_CONFIG : null;',
     '  let centralSettingsRevision = 0;',
     '  let cloudConfigVersion = null;',
-    '  let invoiceSummaryState = { loaded: false, reviewCount: 0, processingCount: 0, dismissedCount: 0 };'
+    '  let invoiceSummaryState = { loaded: false, qrReviewCount: 0, unconfirmedAttachmentCount: 0, processingCount: 0, pendingCount: 0, totalPendingCount: 0, reviewCount: 0, dismissedCount: 0 };'
   ].join('\n'));
 
   app = replaceOnce(app, '            appointmentId:String(entry.appointmentId', [
@@ -310,8 +310,12 @@ export function premiumApp(app) {
 
   app = replaceOnce(app, '        if (response.ok && token === webToken && Number.isSafeInteger(result.count) && result.count >= 0) {\n          qrAttentionCount = result.count;\n          renderQrAttention();\n        }', [
     '        if (response.ok && token === webToken && Number.isSafeInteger(result.count) && result.count >= 0) {',
-    '          qrAttentionCount = result.count;',
-    '          invoiceSummaryState = { loaded: true, reviewCount: result.count, processingCount: Number(result.processingCount || 0), dismissedCount: Number(result.dismissedCount || 0) };',
+    '          const qrReview = Number(result.qrReviewCount ?? result.count ?? 0);',
+    '          const unconf = Number(result.unconfirmedAttachmentCount || 0);',
+    '          const proc = Number(result.processingCount || 0);',
+    '          const pending = Number(result.pendingCount ?? result.totalPendingCount ?? result.count ?? 0);',
+    '          qrAttentionCount = pending;',
+    '          invoiceSummaryState = { loaded: true, qrReviewCount: qrReview, unconfirmedAttachmentCount: unconf, processingCount: proc, pendingCount: pending, totalPendingCount: pending, reviewCount: qrReview, dismissedCount: Number(result.dismissedCount || 0) };',
     '          window.dispatchEvent(new CustomEvent("fleet:invoice-summary", { detail: invoiceSummaryState }));',
     '          renderQrAttention();',
     '        }'
@@ -406,8 +410,12 @@ export function premiumApp(app) {
     '      try {',
     '        const s = await window.FleetFollowupAdapter.api("/api/admin/service-documents/summary", { forceRead: true });',
     '        if (token === webToken && s?.loaded) {',
-    '          invoiceSummaryState = { loaded: true, reviewCount: Number(s.reviewCount || 0), processingCount: Number(s.processingCount || 0), dismissedCount: Number(s.dismissedCount || 0) };',
-    '          qrAttentionCount = invoiceSummaryState.reviewCount;',
+    '          const qrReview = Number(s.qrReviewCount ?? s.reviewCount ?? 0);',
+    '          const unconf = Number(s.unconfirmedAttachmentCount || 0);',
+    '          const proc = Number(s.processingCount || 0);',
+    '          const pending = Number(s.pendingCount ?? s.totalPendingCount ?? (qrReview + unconf));',
+    '          invoiceSummaryState = { loaded: true, qrReviewCount: qrReview, unconfirmedAttachmentCount: unconf, processingCount: proc, pendingCount: pending, totalPendingCount: pending, reviewCount: qrReview, dismissedCount: Number(s.dismissedCount || 0) };',
+    '          qrAttentionCount = invoiceSummaryState.pendingCount;',
     '          window.dispatchEvent(new CustomEvent("fleet:invoice-summary", { detail: invoiceSummaryState }));',
     '        }',
     '      } catch {}',
@@ -499,16 +507,118 @@ export function premiumApp(app) {
   app = replaceOnce(app, "'outbox',entryId,{bikeId,entryId,items,authorityGeneration:",
     "'outbox',cloudSession ? crypto.randomUUID() : entryId,{bikeId,entryId,items,authorityGeneration:");
 
-  // Ensure deleteServiceDocument uses DELETE /fleet-ui/api/service-documents and updates view + summary
+  // Ensure deleteServiceDocument and deleteHistoryEntry update views + summary cleanly
   app = replaceOnce(app, 'if (data.bike) replaceCorrectedBike(data.bike);', [
     'if (data.bike) replaceCorrectedBike(data.bike);',
-    '      if (cloudSession) { bikeViews.clear(); await loadBikeView(bike.id, "history").catch(() => {}); renderDetail(); refreshQrAttention(); }'
+    '      if (cloudSession) { bikeViews.clear(); await loadBikeView(bike.id, "history").catch(() => {}); renderDetail(); window.FleetSlateData?.refreshInvoiceSummary?.(); }'
   ].join('\n'));
+
+  app = replaceOnce(app, '      replaceCorrectedBike(result.bike);\n      if (elements.historyEntryDialog.open) elements.historyEntryDialog.close();', [
+    '      replaceCorrectedBike(result.bike);',
+    '      if (cloudSession) { bikeViews.clear(); await loadBikeView(bike.id, "history").catch(() => {}); renderDetail(); window.FleetSlateData?.refreshInvoiceSummary?.(); }',
+    '      if (elements.historyEntryDialog.open) elements.historyEntryDialog.close();'
+  ].join('\n'));
+
+  app = replaceOnce(app, '    applyBike:bike=>{mergeBackgroundBike(bike);saveBikes();renderHome();if(activeBikeId===bike.id)renderDetail();},', [
+    '    applyBike:bike=>{mergeBackgroundBike(bike);saveBikes();renderHome();if(cloudSession){bikeViews.clear();loadBikeView(bike.id,"history").then(()=>renderDetail()).catch(()=>{});window.FleetSlateData?.refreshInvoiceSummary?.();}else if(activeBikeId===bike.id)renderDetail();},'
+  ].join('\n'));
+
+  // Stable draftEntryId + submit lock in openServiceDialog / handleServiceSubmit so double-click or disconnect retries never create duplicate services
+  app = replaceOnce(app, '    elements.serviceForm.reset();\n    elements.serviceInvoiceFile.fleetDraftFiles = null;', [
+    '    elements.serviceForm.reset();',
+    '    elements.serviceForm.dataset.draftEntryId = uid();',
+    '    delete elements.serviceForm.dataset.submitting;',
+    '    elements.serviceInvoiceFile.fleetDraftFiles = null;'
+  ].join('\n'));
+
+  app = replaceOnce(app, '    elements.serviceForm.dataset.submitting = \'1\';\n    try {', [
+    '    elements.serviceForm.dataset.submitting = \'1\';',
+    '    const _svcButtons = Array.from(elements.serviceForm.querySelectorAll(\'button[type="submit"],[data-save-next]\'));',
+    '    _svcButtons.forEach(b => { b.disabled = true; });',
+    '    try {'
+  ].join('\n'));
+
+  app = replaceOnce(app, '    const entryId = uid();', [
+    '    const entryId = elements.serviceForm.dataset.draftEntryId || uid();',
+    '    elements.serviceForm.dataset.draftEntryId = entryId;'
+  ].join('\n'));
+
+  app = replaceOnce(app, '    elements.serviceDialog.close();\n    if (typeof clearServiceDraft === "function") clearServiceDraft(bike.id);', [
+    '    delete elements.serviceForm.dataset.draftEntryId;',
+    '    elements.serviceDialog.close();',
+    '    if (typeof clearServiceDraft === "function") clearServiceDraft(bike.id);'
+  ].join('\n'));
+
+  app = replaceOnce(app, '    } finally {\n      delete elements.serviceForm.dataset.submitting;', [
+    '    } finally {',
+    '      _svcButtons.forEach(b => { b.disabled = false; });',
+    '      delete elements.serviceForm.dataset.submitting;'
+  ].join('\n'));
+
+  // Multi-scale QR image decoding (BarcodeDetector + multi-scale jsQR) & avoid duplicate import-qr when cloud upload already queued QR job
+  app = replaceOnce(app, '      const maxSide = 2400;\n      const sourceWidth = Number(source.width || source.videoWidth || 0);\n      const sourceHeight = Number(source.height || source.videoHeight || 0);\n      if (!sourceWidth || !sourceHeight) return "";\n      const scale = Math.min(1, maxSide / Math.max(sourceWidth, sourceHeight));\n      const canvas = document.createElement("canvas");\n      canvas.width = Math.max(1, Math.round(sourceWidth * scale));\n      canvas.height = Math.max(1, Math.round(sourceHeight * scale));\n      const context = canvas.getContext("2d", { willReadFrequently: true });\n      context.drawImage(source, 0, 0, canvas.width, canvas.height);\n      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);\n      const result = window.jsQR(pixels.data, pixels.width, pixels.height, { inversionAttempts: "attemptBoth" });\n      return normalizeQrValue(result && result.data);', [
+    '      if (typeof window.BarcodeDetector === "function") {',
+    '        try {',
+    '          const bd = new window.BarcodeDetector({ formats: ["qr_code"] });',
+    '          const detected = await bd.detect(source);',
+    '          const hit = Array.isArray(detected) ? detected.find(item => normalizeQrValue(item?.rawValue)) : null;',
+    '          if (hit) return normalizeQrValue(hit.rawValue);',
+    '        } catch {}',
+    '      }',
+    '      const sourceWidth = Number(source.width || source.videoWidth || 0);',
+    '      const sourceHeight = Number(source.height || source.videoHeight || 0);',
+    '      if (!sourceWidth || !sourceHeight) return "";',
+    '      const canvas = document.createElement("canvas");',
+    '      const context = canvas.getContext("2d", { willReadFrequently: true });',
+    '      for (const maxSide of [2400, 1200]) {',
+    '        const scale = Math.min(1, maxSide / Math.max(sourceWidth, sourceHeight));',
+    '        canvas.width = Math.max(1, Math.round(sourceWidth * scale));',
+    '        canvas.height = Math.max(1, Math.round(sourceHeight * scale));',
+    '        context.drawImage(source, 0, 0, canvas.width, canvas.height);',
+    '        const pixels = context.getImageData(0, 0, canvas.width, canvas.height);',
+    '        const result = window.jsQR(pixels.data, pixels.width, pixels.height, { inversionAttempts: "attemptBoth" });',
+    '        const value = normalizeQrValue(result && result.data);',
+    '        if (value) return value;',
+    '      }',
+    '      return "";'
+  ].join('\n'));
+
+  app = replaceOnce(app, '    if(qrValue&&(photo||cloudSession)){', [
+    '    if(cloudSession && data?.qrJob?.queued && data?.qrJob?.jobId){',
+    '      attachment.pendingPdfJobId=data.qrJob.jobId;',
+    '      updateQrProcessingLocal(bikeId,entryId,{jobId:data.qrJob.jobId,status:"processing",progress:5,stage:"Το αρχείο και το QR αποθηκεύτηκαν · δημιουργείται το ηλεκτρονικό PDF",qrUrl:normalizeQrUrl(data.qrJob.qrUrl||qrValue)});',
+    '      return attachment;',
+    '    }',
+    '    if(qrValue&&(photo||cloudSession)){'
+  ].join('\n'));
+
   return app;
 }
 
 export function premiumServiceModel(model) {
-  const updated = replaceOnce(model, "    const rawStatus=String(data.qrProcessingStatus||'processing');", [
+  const updatedModel = replaceOnce(model,
+    "    options=options||{};const seen=new Set();let total=0,missing=0,pending=0,duplicates=0;",
+    [
+      "    options=options||{};const seen=new Set();let total=0,missing=0,pending=0,duplicates=0;",
+      "    const fiscalKeys=(file,data)=>{",
+      "      const keys=[];",
+      "      if(file?.sha256)keys.push('sha:'+String(file.sha256).toLowerCase());",
+      "      const q=String(file?.qrUrl||data?.qrUrl||'').trim();if(q)keys.push('qr:'+q);",
+      "      const m=String(data?.mark||'').replace(/\\D+/g,'');if(m)keys.push('mark:'+m);",
+      "      const sup=String(data?.supplier||'').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^a-z0-9\\u0370-\\u03ff]+/g,' ').trim();",
+      "      const num=String(data?.invoiceNumber||'').replace(/[^a-z0-9]/gi,'').toLowerCase();",
+      "      const dt=date(data?.invoiceDate);",
+      "      if(sup&&num&&dt)keys.push('inv:'+sup+'|'+num+'|'+dt);",
+      "      if(file?.key)keys.push('key:'+String(file.key));",
+      "      return keys;",
+      "    };"
+    ].join('\n')
+  );
+  const dedupedModel = replaceOnce(updatedModel,
+    "          if(f.key&&seen.has(f.key)){duplicates++;continue;}if(f.key)seen.add(f.key);",
+    "          const fKeys=fiscalKeys(f,data);if(fKeys.some(k=>seen.has(k))){duplicates++;continue;}for(const k of fKeys)seen.add(k);"
+  );
+  const updated = replaceOnce(dedupedModel, "    const rawStatus=String(data.qrProcessingStatus||'processing');", [
     '    const cloudJob = entry.invoiceJobs?.find(job => String(job.jobId) === String(data.qrJobId));',
     "    const proven = attachment?.ocr?.reviewStatus === 'confirmed' && Boolean(attachment.ocr.confirmedAt) &&",
     "      !cloudJob?.reason && (!data.qrProcessingError || cloudJob == null);",
@@ -528,19 +638,72 @@ export function premiumFollowup(followup) {
   followup = replaceOnce(followup,
     'if(A().cloudQueue&&r.jobId)actions+=button(\'attempts\',\'Ιστορικό προσπαθειών\',i);',
     [
+      "if(A().cloudQueue&&r.pendingCategory==='unconfirmed_attachment'){",
+      "  if(r.isImageAttachment){",
+      "    actions+=button('reprocess-photo','Επανεπεξεργασία QR',i);",
+      "    actions+=button('manual-qr','Χειροκίνητη σύνδεση QR',i);",
+      "  }",
+      "}",
       "if(A().cloudQueue&&r.jobId){",
       "  if(failed||r.status==='review'||r.canResolve){",
       "    actions+=button('check-existing','Έλεγχος υπάρχοντος τιμολογίου',i);",
       "    actions+=button('manual-link','Σύνδεση με υπάρχον service',i);",
       "    actions+=button('dismiss','Κατάργηση εκκρεμότητας',i);",
       "  }",
+      "  if(r.canUndoManualLink)actions+=button('undo-manual-link','Αναίρεση επιλογής',i);",
       "  actions+=button('attempts','Ιστορικό προσπαθειών',i);",
       "}"
     ].join('\n')
   );
   followup = replaceOnce(followup,
+    "let text=r.error||(r.warnings||[]).map(w=>w.message||w.label).join(' · ');",
+    [
+      "let text=r.error||(r.warnings||[]).map(w=>w.message||w.label).join(' · ');",
+      "if(!text&&r.pendingCategory==='unconfirmed_attachment'){",
+      "  text=r.qrScanStatus==='no_qr_found'?'Δεν εντοπίστηκε QR στη φωτογραφία. Μπορείς να επανεπεξεργαστείς τη φωτογραφία ή να συνδέσεις QR χειροκίνητα.'",
+      "    :r.qrScanStatus==='qr_provider_not_verified'?'Εντοπίστηκε QR αλλά ο πάροχος δεν έχει επιβεβαιωθεί ακόμη.'",
+      "    :'Μη επιβεβαιωμένο επισυναπτόμενο έγγραφο. Επίλεξε έλεγχο ή σύνδεση.';",
+      "}"
+    ].join('\n')
+  );
+  followup = replaceOnce(followup,
+    "r.historicalQr?'QR ιστορικού':busy?(r.queueStatus==='queued'?'Στην ουρά':'Σε επεξεργασία'):failed?'Σφάλμα':'Προς έλεγχο'",
+    "r.linkStateLabel||(r.pendingCategory==='unconfirmed_attachment'?(r.isImageAttachment?'Μη επιβεβαιωμένη φωτογραφία':'Μη επιβεβαιωμένο έγγραφο'):r.historicalQr?'QR ιστορικού':busy?(r.queueStatus==='queued'?'Στην ουρά':'Σε επεξεργασία'):failed?'Σφάλμα':'Προς έλεγχο')"
+  );
+  followup = replaceOnce(followup,
     "if(name==='attempts'){",
     [
+      "if(name==='undo-manual-link'){",
+      "  const r=data.invoices[index];",
+      "  await pathApi('/api/admin/service-documents/undo-manual-link',{method:'POST',body:{jobId:r.jobId,confirm:true}});",
+      "  A().toast('Η χειροκίνητη επιλογή service αναιρέθηκε.');",
+      "  await load();",
+      "  root.FleetSlateData?.refreshInvoiceSummary?.();",
+      "  return;",
+      "}",
+      "if(name==='reprocess-photo'){",
+      "  const r=data.invoices[index];",
+      "  const res=await pathApi('/api/admin/service-documents/reprocess-photo',{method:'POST',body:{bikeId:r.bikeId,entryId:r.entryId,key:r.key}});",
+      "  A().toast(res.message||'Ολοκληρώθηκε ο έλεγχος QR της φωτογραφίας.');",
+      "  await load();",
+      "  root.FleetSlateData?.refreshInvoiceSummary?.();",
+      "  return;",
+      "}",
+      "if(name==='manual-qr'){",
+      "  const r=data.invoices[index];",
+      "  const qrUrl=await new Promise(resolve=>{",
+      "    const dlg=U.dialog('Χειροκίνητη σύνδεση QR','<p class=\"service-section-help\">Επικόλλησε τον σύνδεσμο QR του τιμολογίου για αυτή τη φωτογραφία. Το πρωτότυπο αρχείο παραμένει στο ιστορικό.</p><form data-manual-qr-form><label class=\"field\"><span>Σύνδεσμος QR</span><input type=\"url\" data-manual-qr-input required maxlength=\"4096\" placeholder=\"https://...\"></label><div class=\"service-tools-toolbar\"><button type=\"button\" class=\"ghost-button\" data-manual-qr-cancel>Άκυρο</button><button type=\"submit\" class=\"primary-button\">Σύνδεση</button></div></form>');",
+      "    let out='';dlg.querySelector('[data-manual-qr-cancel]').onclick=()=>dlg.close();",
+      "    dlg.querySelector('[data-manual-qr-form]').onsubmit=ev=>{ev.preventDefault();out=(dlg.querySelector('[data-manual-qr-input]').value||'').trim();if(out)dlg.close();};",
+      "    dlg.addEventListener('close',()=>resolve(out),{once:true});",
+      "  });",
+      "  if(!qrUrl)return;",
+      "  const res=await pathApi('/api/admin/service-documents/reprocess-photo',{method:'POST',body:{bikeId:r.bikeId,entryId:r.entryId,key:r.key,qrValue:qrUrl}});",
+      "  A().toast(res.message||'Το QR συνδέθηκε με τη φωτογραφία και μπήκε στην ουρά.');",
+      "  await load();",
+      "  root.FleetSlateData?.refreshInvoiceSummary?.();",
+      "  return;",
+      "}",
       "if(name==='check-existing'){",
       "  const r=data.invoices[index];",
       "  const res=await pathApi('/api/admin/service-documents/check-existing',{method:'POST',body:{jobId:r.jobId}});",
@@ -590,6 +753,7 @@ export function premiumFollowup(followup) {
       '        <div data-link-preview role="status" class="service-section-help"></div>',
       '        <div class="service-tools-toolbar">',
       '          <button type="button" class="secondary-button" data-link-check>Προεπισκόπηση σύγκρουσης</button>',
+      '          ${info.job?.canUndoManualLink ? \'<button type="button" class="secondary-button" data-link-undo>Αναίρεση επιλογής</button>\' : ""}',
       '          <button type="submit" class="primary-button">Επιβεβαίωση σύνδεσης</button>',
       '          <button type="button" class="ghost-button" data-link-cancel>Άκυρο</button>',
       '        </div>',
@@ -598,7 +762,7 @@ export function premiumFollowup(followup) {
       '    function fillServices(){',
       '      const b=targets.find(t=>t.bikeId===bikeSel.value);',
       '      const list=b?.services||[];',
-      '      svcSel.innerHTML=list.length?list.map(s=>`<option value="${esc(s.entryId)}">${esc(date(s.date))} · ${s.km!=null?esc(km(s.km)):"Χωρίς χλμ."}${s.workshop?" · "+esc(s.workshop):""}</option>`).join(\'\'):\'<option value="">Δεν υπάρχουν service</option>\';',
+      '      svcSel.innerHTML=list.length?list.map(s=>`<option value="${esc(s.entryId)}">${esc(s.displayLabel || (date(s.date)+" · "+(s.km!=null?km(s.km):"Χωρίς χλμ.")+(s.workshop?" · "+s.workshop:"")))}</option>`).join(\'\'):\'<option value="">Δεν υπάρχουν service</option>\';',
       '      submitBtn.disabled=!list.length;',
       '    }',
       '    if(record.bikeId&&targets.some(t=>t.bikeId===record.bikeId))bikeSel.value=record.bikeId;',
@@ -607,6 +771,14 @@ export function premiumFollowup(followup) {
       '    bikeSel.onchange=()=>{fillServices();prevBox.textContent="";};',
       '    svcSel.onchange=()=>{prevBox.textContent="";};',
       '    d.querySelector(\'[data-link-cancel]\').onclick=()=>d.close();',
+      '    const undoBtn=d.querySelector(\'[data-link-undo]\');',
+      '    if(undoBtn)undoBtn.onclick=async()=>{',
+      '      undoBtn.disabled=true;',
+      '      try{',
+      '        await pathApi(\'/api/admin/service-documents/undo-manual-link\',{method:\'POST\',body:{jobId:record.jobId,confirm:true}});',
+      '        d.close();A().toast(\'Η χειροκίνητη επιλογή αναιρέθηκε.\');await load();root.FleetSlateData?.refreshInvoiceSummary?.();',
+      '      }catch(err){prevBox.textContent=err.message;undoBtn.disabled=false;}',
+      '    };',
       '    async function runPreview(){',
       '      if(!bikeSel.value||!svcSel.value)return null;',
       '      const res=await pathApi(\'/api/admin/service-documents/manual-link\',{method:\'POST\',body:{jobId:record.jobId,bikeId:bikeSel.value,entryId:svcSel.value,previewOnly:true}});',
@@ -640,8 +812,17 @@ export function premiumFollowup(followup) {
   followup = replaceOnce(followup,
     "    return {missing,mileage,invoices,local:localPending};",
     [
-      "    const scopedInvoices=viewMode==='review'?invoices.filter(r=>!['processing','delayed'].includes(r.status)):viewMode==='processing'?invoices.filter(r=>['processing','delayed'].includes(r.status)):invoices;",
-      "    return {missing,mileage,invoices:scopedInvoices,local:viewMode==='processing'?[]:localPending};"
+      "    const categoryOf=r=>{if(r.pendingCategory)return r.pendingCategory;return ['processing','delayed'].includes(r.status)?'processing':r.jobId?'qr_review':'unconfirmed_attachment';};",
+      "    const catCounts={all:invoices.length+localPending.length,qr_review:invoices.filter(r=>categoryOf(r)==='qr_review').length,unconfirmed_attachment:invoices.filter(r=>categoryOf(r)==='unconfirmed_attachment').length,processing:invoices.filter(r=>categoryOf(r)==='processing').length};",
+      "    const scopedInvoices=viewMode==='qr_review'?invoices.filter(r=>categoryOf(r)==='qr_review'):viewMode==='unconfirmed_attachment'?invoices.filter(r=>categoryOf(r)==='unconfirmed_attachment'):viewMode==='review'?invoices.filter(r=>categoryOf(r)!=='processing'):viewMode==='processing'?invoices.filter(r=>categoryOf(r)==='processing'):invoices;",
+      "    return {missing,mileage,invoices:scopedInvoices,local:(viewMode==='processing'||viewMode==='qr_review'||viewMode==='unconfirmed_attachment')?[]:localPending,catCounts};"
+    ].join('\n')
+  );
+  followup = replaceOnce(followup,
+    "    dialog.querySelector('[data-followup-tabs]').innerHTML=[['pending','Εκκρεμότητες'],['missing','Service χωρίς τιμολόγιο'],['mileage','Έλεγχος χιλιομέτρων']].map(([id,label])=>'<button type=\"button\" class=\"secondary-button '+(tab===id?'active':'')+'\" data-followup-tab=\"'+id+'\" aria-pressed=\"'+(tab===id)+'\">'+label+' <b>'+counts[id]+'</b></button>').join('');",
+    [
+      "    const subTabs=(tab==='pending'&&data.catCounts)?('<div class=\"service-tools-toolbar\" style=\"margin-top:6px\">'+[['all','Όλες',data.catCounts.all],['qr_review','Εργασίες QR',data.catCounts.qr_review],['unconfirmed_attachment','Μη επιβεβαιωμένα συνημμένα',data.catCounts.unconfirmed_attachment],['processing','Σε επεξεργασία',data.catCounts.processing]].map(([vm,lbl,cnt])=>'<button type=\"button\" class=\"secondary-button '+((viewMode===vm||(vm==='qr_review'&&viewMode==='review'))?'active':'')+'\" data-followup-view=\"'+vm+'\" aria-pressed=\"'+((viewMode===vm||(vm==='qr_review'&&viewMode==='review')))+'\">'+lbl+' <b>'+cnt+'</b></button>').join('')+'</div>'):'';",
+      "    dialog.querySelector('[data-followup-tabs]').innerHTML=[['pending','Εκκρεμότητες'],['missing','Service χωρίς τιμολόγιο'],['mileage','Έλεγχος χιλιομέτρων']].map(([id,label])=>'<button type=\"button\" class=\"secondary-button '+(tab===id?'active':'')+'\" data-followup-tab=\"'+id+'\" aria-pressed=\"'+(tab===id)+'\">'+label+' <b>'+counts[id]+'</b></button>').join('')+subTabs;"
     ].join('\n')
   );
   followup = replaceOnce(followup,
@@ -655,6 +836,10 @@ export function premiumFollowup(followup) {
   followup = replaceOnce(followup,
     "if(t){tab=t.dataset.followupTab;render();",
     "if(t){tab=t.dataset.followupTab;viewMode='all';render();"
+  );
+  followup = replaceOnce(followup,
+    "const t=e.target.closest('[data-followup-tab]');",
+    "const sv=e.target.closest('[data-followup-view]');if(sv){viewMode=sv.dataset.followupView;render();return;}const t=e.target.closest('[data-followup-tab]');"
   );
   followup = replaceOnce(followup,
     "    dialog.dataset.count=String(rows.length);dialog.followupData=data;",
