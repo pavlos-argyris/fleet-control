@@ -1,4 +1,5 @@
 import { sha256 } from '../shared/protocol.js';
+import { resolveInvoiceSupplier } from './supplier-normalization.js';
 
 export function confirmedAttachment(file) {
   return [file?.ocr,file?.invoiceData,file?.qrData].find(data=>data?.confirmedAt);
@@ -12,12 +13,61 @@ export function documentQr(value) {
   } catch { return ''; }
 }
 
+export function normalizeInvoiceDateIso(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (isoMatch) {
+    const iso = `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+    const d = new Date(iso + 'T12:00:00Z');
+    return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === iso ? iso : '';
+  }
+  const grMatch = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})/.exec(trimmed);
+  if (grMatch) {
+    const iso = `${grMatch[3]}-${grMatch[2].padStart(2, '0')}-${grMatch[1].padStart(2, '0')}`;
+    const d = new Date(iso + 'T12:00:00Z');
+    return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === iso ? iso : '';
+  }
+  return '';
+}
+
 export function invoiceNumberParts(data) {
+  const resolved = resolveInvoiceSupplier({
+    supplier: data?.supplier || '',
+    rawText: data?.rawText || '',
+    portalTables: data?.portalTables
+  });
+  const supplier = resolved.supplier || data?.supplier || '';
   return {
-    issuer:String(data.supplier||'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' '),
-    number:String(data.invoiceNumber||'').normalize('NFKC').trim().toUpperCase(),
-    mark:String(data.mark||'')
+    issuer:String(supplier).normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' '),
+    number:String(data?.invoiceNumber||'').normalize('NFKC').trim().toUpperCase(),
+    mark:String(data?.mark||'').trim(),
+    date:normalizeInvoiceDateIso(data?.invoiceDate||'')
   };
+}
+
+export function invoiceCanonicalKeys(invoice) {
+  if (!invoice || typeof invoice !== 'object') return [];
+  const keys = [];
+  const qr = documentQr(invoice.qrUrl || invoice.qrValue || '');
+  if (qr) keys.push('qr:' + qr);
+  const { issuer, number, mark, date } = invoiceNumberParts(invoice);
+  if (/^\d{6,24}$/.test(mark)) keys.push('mark:' + mark);
+  if (issuer && number) keys.push(`fiscal:${issuer}|${number}|${date}`);
+  if (/^[a-f0-9]{64}$/i.test(invoice.sha256 || '')) keys.push('sha:' + invoice.sha256.toLowerCase());
+  return keys;
+}
+
+export function canonicalInvoiceKey(invoice) {
+  return invoiceCanonicalKeys(invoice)[0] || '';
+}
+
+export function invoicesRepresentSameFiscalDocument(a, b) {
+  const keysA = invoiceCanonicalKeys(a);
+  if (!keysA.length) return false;
+  const setB = new Set(invoiceCanonicalKeys(b));
+  return keysA.some(k => setB.has(k));
 }
 
 export async function fiscalIdentities({issuer,number,mark},pdfHash,qrHash) {

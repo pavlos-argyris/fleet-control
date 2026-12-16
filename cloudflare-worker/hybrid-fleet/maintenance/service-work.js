@@ -1,6 +1,7 @@
 import { invoiceCents, parseInvoiceText } from '../../src/invoice-extraction.js';
 import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { parseImpactTables } from '../invoices/impact-layout.js';
+import { invoiceCanonicalKeys, invoiceNumberParts } from '../invoices/invoice-identity.js';
 
 const fold = value => value.normalize('NFD').replace(/\p{M}/gu, '')
   .toLowerCase().replace(/[\s\u00a0]+/gu, ' ').trim();
@@ -71,21 +72,45 @@ export function confirmedServiceWork(entry, invoices) {
 const evidenceFields=['supplier','invoiceNumber','invoiceDate','plate','odometerKm','netAmount','vatAmount',
   'totalAmount','lineItems','rawText','portalTables','comments'];
 const evidence=invoice=>stableReviewJson(evidenceFields.map(field=>invoice[field] ?? null));
+function sameFiscalCore(a, b) {
+  const pa = invoiceNumberParts(a), pb = invoiceNumberParts(b);
+  if (pa.number && pb.number && pa.number !== pb.number) return false;
+  if (pa.date && pb.date && pa.date !== pb.date) return false;
+  if (invoiceCents(a.totalAmount) !== invoiceCents(b.totalAmount)) return false;
+  if (invoiceCents(a.netAmount) !== null && invoiceCents(b.netAmount) !== null &&
+      invoiceCents(a.netAmount) !== invoiceCents(b.netAmount)) return false;
+  if (invoiceCents(a.vatAmount) !== null && invoiceCents(b.vatAmount) !== null &&
+      invoiceCents(a.vatAmount) !== invoiceCents(b.vatAmount)) return false;
+  return true;
+}
+
 export function distinctServiceInvoices(rows) {
-  const invoices = new Map();
-  const ordered=rows.slice().sort((a,b)=>a.record_id.localeCompare(b.record_id));
+  const groups = [];
+  const keyToGroup = new Map();
+  const ordered = rows.slice().sort((a, b) => a.record_id.localeCompare(b.record_id));
   for (const row of ordered) {
-    const invoice=JSON.parse(row.data);
+    const invoice = JSON.parse(row.data);
     if (!confirmedServiceInvoice(invoice)) continue;
-    const prior=invoices.get(invoice.sha256);
+    const keys = invoiceCanonicalKeys(invoice);
+    let prior = null;
+    for (const k of keys) {
+      if (keyToGroup.has(k)) { prior = keyToGroup.get(k); break; }
+    }
     if (prior) {
       prior.equivalents.push(row.record_id);
-      if (evidence(prior.invoice)!==evidence(invoice)) prior.conflict=true;
+      if (prior.invoice.sha256 === invoice.sha256) {
+        if (evidence(prior.invoice) !== evidence(invoice)) prior.conflict = true;
+      } else if (!sameFiscalCore(prior.invoice, invoice)) {
+        prior.conflict = true;
+      }
+      for (const k of keys) keyToGroup.set(k, prior);
     } else {
-      invoices.set(invoice.sha256,{id:row.record_id,invoice,equivalents:[],conflict:false});
+      const group = { id: row.record_id, invoice, equivalents: [], conflict: false };
+      groups.push(group);
+      for (const k of keys) keyToGroup.set(k, group);
     }
   }
-  return [...invoices.values()];
+  return groups;
 }
 
 export function serviceInvoiceFacts(invoices) {

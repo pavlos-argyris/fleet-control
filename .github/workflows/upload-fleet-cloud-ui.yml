@@ -56,4 +56,4 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/upload-fleet-cloud-ui.mjs
-# Combined release request: #189 Fleet Maintenance Calculation Fix (active 4fc1f8f0) (#158).
+# Combined release request: #190 Fleet QR Precedence, Service Merge, Trash/Restore, Cost Dedup & Photo QR (active 176e6019) (#158).

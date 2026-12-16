@@ -533,13 +533,19 @@
         </button>
         <button type="button" class="sb-menu-row" id="sbInvReviewBtn">
           ${iconBox('alert-circle')}
-          <span class="sb-menu-row-copy"><strong>Τιμολόγια προς έλεγχο</strong><small>Αναγνώσεις που χρειάζονται επιβεβαίωση ή επίλυση</small></span>
+          <span class="sb-menu-row-copy"><strong>Εργασίες QR προς έλεγχο</strong><small>QR τιμολόγια που χρειάζονται επιβεβαίωση ή στόχευση</small></span>
           <span class="sb-hub-count" id="sbHubInvReviewCount">0</span>
+          ${svgIcon('chevron-right')}
+        </button>
+        <button type="button" class="sb-menu-row" id="sbInvUnconfBtn">
+          ${iconBox('receipt-text')}
+          <span class="sb-menu-row-copy"><strong>Μη επιβεβαιωμένα συνημμένα</strong><small>Φωτογραφίες ή PDF που δεν έχουν ακόμη επιβεβαιωθεί</small></span>
+          <span class="sb-hub-count" id="sbHubInvUnconfCount">0</span>
           ${svgIcon('chevron-right')}
         </button>
         <button type="button" class="sb-menu-row" id="sbInvProcBtn">
           ${iconBox('clock')}
-          <span class="sb-menu-row-copy"><strong>Σε επεξεργασία</strong><small>Τιμολόγια στην ουρά ανάγνωσης του Server</small></span>
+          <span class="sb-menu-row-copy"><strong>Σε επεξεργασία</strong><small>Τιμολόγια που βρίσκονται ενεργά στην ουρά</small></span>
           <span class="sb-hub-count" id="sbHubInvProcCount">0</span>
           ${svgIcon('chevron-right')}
         </button>
@@ -616,6 +622,11 @@
         <button type="button" class="sb-menu-row" data-sb-manage="edit">
           ${iconBox('pencil')}
           <span class="sb-menu-row-copy"><strong>Επεξεργασία στοιχείων</strong><small>Πινακίδα, διάστημα και τελευταία αλλαγή λαδιών</small></span>
+          ${svgIcon('chevron-right')}
+        </button>
+        <button type="button" class="sb-menu-row" data-sb-manage="merge">
+          ${iconBox('clipboard-list')}
+          <span class="sb-menu-row-copy"><strong>Συγχώνευση service</strong><small>Ενοποίηση διπλών service με διατήρηση αρχείων και αναίρεση</small></span>
           ${svgIcon('chevron-right')}
         </button>
         <button type="button" class="sb-menu-row" id="sbDetailDeleteRow" data-sb-manage="delete">
@@ -1362,6 +1373,7 @@
       if (!act) return;
       detailManageDialog.close();
       if (act === 'edit') doc.getElementById('detailEditButton')?.click();
+      if (act === 'merge') openServiceMergeDialog(root.FleetSlateData?.getActiveBikeId?.());
       if (act === 'delete') doc.getElementById('detailArchiveButton')?.click();
     });
 
@@ -1887,21 +1899,25 @@
     // --- 9. Invoices Nav Badge & Clean Hub Actions (§3 & §8) ---
     function renderInvoiceSummary(summary) {
       const loaded = Boolean(summary?.loaded);
-      const rev = Math.max(0, Number(summary?.reviewCount || 0));
+      const qrRev = Math.max(0, Number(summary?.qrReviewCount ?? summary?.reviewCount ?? 0));
+      const unconf = Math.max(0, Number(summary?.unconfirmedAttachmentCount || 0));
       const proc = Math.max(0, Number(summary?.processingCount || 0));
+      const pending = Math.max(0, Number(summary?.pendingCount ?? summary?.totalPendingCount ?? (qrRev + unconf)));
       const dismissed = Math.max(0, Number(summary?.dismissedCount || 0));
-      const show = loaded && rev > 0;
-      const badgeLabel = rev > 99 ? '99+' : String(rev);
+      const show = loaded && pending > 0;
+      const badgeLabel = pending > 99 ? '99+' : String(pending);
       doc.querySelectorAll('[data-sb-invoice-badge]').forEach(el => {
         el.hidden = !show;
         el.textContent = show ? badgeLabel : '';
-        if (show) el.setAttribute('aria-label', `${rev} τιμολόγια προς έλεγχο`);
+        if (show) el.setAttribute('aria-label', `${pending} εκκρεμή τιμολόγια και συνημμένα`);
         else el.removeAttribute('aria-label');
       });
       const rEl = doc.getElementById('sbHubInvReviewCount');
+      const uEl = doc.getElementById('sbHubInvUnconfCount');
       const pEl = doc.getElementById('sbHubInvProcCount');
       const dEl = doc.getElementById('sbHubInvDismissedCount');
-      if (rEl) rEl.textContent = loaded ? String(rev) : '—';
+      if (rEl) rEl.textContent = loaded ? String(qrRev) : '—';
+      if (uEl) uEl.textContent = loaded ? String(unconf) : '—';
       if (pEl) pEl.textContent = loaded ? String(proc) : '—';
       if (dEl) dEl.textContent = loaded ? String(dismissed) : '—';
     }
@@ -2005,16 +2021,18 @@
         const dt = root.FleetMaintenanceEngine?.formatDateGr?.(r.invoiceDate || r.serviceDate) || r.serviceDate || '—';
         const sup = r.ocr?.supplier ? `${r.ocr.supplier} · ` : '';
         const amt = r.ocr?.totalAmount ? ` · ${r.ocr.totalAmount}€` : '';
-        const stLabel = r.status === 'confirmed' ? 'Επιβεβαιωμένο' : r.status === 'error' ? 'Σφάλμα' : r.status === 'processing' ? 'Σε επεξεργασία' : 'Προς έλεγχο';
+        const stLabel = r.linkStateLabel || (r.status === 'confirmed' ? 'Επιβεβαιωμένο' : r.status === 'error' ? 'Σφάλμα' : r.status === 'processing' ? 'Σε επεξεργασία' : (r.isImageAttachment ? 'Μη επιβεβαιωμένη φωτογραφία' : 'Προς έλεγχο'));
         return `<div class="sb-maint-card sb-invhist-card">
           <div class="sb-maint-body">
             <div class="sb-maint-top"><strong>${esc(r.bikeName || 'Μηχανάκι')}</strong><span class="sb-source-pill">${esc(stLabel)}</span></div>
             <small>${esc(`${sup}${dt}${amt}`)}</small>
           </div>
           <div class="sb-invhist-actions">
-            ${r.key ? `<button type="button" class="sb-vbar-btn" data-sb-invhist-view="${idx}" aria-label="Προβολή PDF">${svgIcon('eye')}</button>` : ''}
-            ${r.key ? `<button type="button" class="sb-vbar-btn" data-sb-invhist-dl="${idx}" aria-label="Λήψη PDF">${svgIcon('download')}</button>` : ''}
+            ${r.key ? `<button type="button" class="sb-vbar-btn" data-sb-invhist-view="${idx}" aria-label="Προβολή αρχείου">${svgIcon('eye')}</button>` : ''}
+            ${r.key ? `<button type="button" class="sb-vbar-btn" data-sb-invhist-dl="${idx}" aria-label="Λήψη αρχείου">${svgIcon('download')}</button>` : ''}
             ${r.qrUrl ? `<button type="button" class="sb-vbar-btn" data-sb-invhist-qr="${idx}" aria-label="Προβολή QR">${svgIcon('qr-code')}</button>` : ''}
+            ${r.isImageAttachment && r.status !== 'confirmed' ? `<button type="button" class="secondary-button" data-sb-invhist-reprocess="${idx}">QR από φωτο</button>` : ''}
+            ${r.jobId && r.canUndoManualLink ? `<button type="button" class="secondary-button" data-sb-invhist-undo="${idx}">Αναίρεση επιλογής</button>` : ''}
           </div>
         </div>`;
       }).join('');
@@ -2022,7 +2040,7 @@
     doc.getElementById('sbInvHistSearch')?.addEventListener('input', renderInvoiceHistoryList);
     doc.getElementById('sbInvHistMoreBtn')?.addEventListener('click', () => loadInvoiceHistory(true));
     doc.getElementById('sbInvHistCloseBtn')?.addEventListener('click', () => invoiceHistoryDialog.close());
-    doc.getElementById('sbInvHistList')?.addEventListener('click', e => {
+    doc.getElementById('sbInvHistList')?.addEventListener('click', async e => {
       const v = e.target.closest('[data-sb-invhist-view]');
       if (v) return void root.FleetSlateData?.openDocument?.(invHistRows[Number(v.dataset.sbInvhistView)]?.key);
       const d = e.target.closest('[data-sb-invhist-dl]');
@@ -2032,6 +2050,43 @@
       }
       const q = e.target.closest('[data-sb-invhist-qr]');
       if (q) return void root.FleetSlateData?.showQr?.(invHistRows[Number(q.dataset.sbInvhistQr)]?.qrUrl);
+      const rp = e.target.closest('[data-sb-invhist-reprocess]');
+      if (rp && !rp.disabled) {
+        const rec = invHistRows[Number(rp.dataset.sbInvhistReprocess)];
+        if (!rec) return;
+        rp.disabled = true;
+        try {
+          const res = await root.FleetFollowupAdapter.api('/api/admin/service-documents/reprocess-photo', {
+            method: 'POST',
+            body: { bikeId: rec.bikeId, entryId: rec.entryId, key: rec.key }
+          });
+          root.FleetFollowupAdapter?.toast?.(res.message || 'Ο έλεγχος QR ολοκληρώθηκε.');
+          root.FleetSlateData?.refreshInvoiceSummary?.();
+          await loadInvoiceHistory(false);
+        } catch (err) {
+          rp.disabled = false;
+          root.FleetFollowupAdapter?.toast?.(err?.message || 'Αποτυχία ελέγχου QR.');
+        }
+        return;
+      }
+      const un = e.target.closest('[data-sb-invhist-undo]');
+      if (un && !un.disabled) {
+        const rec = invHistRows[Number(un.dataset.sbInvhistUndo)];
+        if (!rec?.jobId) return;
+        un.disabled = true;
+        try {
+          await root.FleetFollowupAdapter.api('/api/admin/service-documents/undo-manual-link', {
+            method: 'POST',
+            body: { jobId: rec.jobId, confirm: true }
+          });
+          root.FleetFollowupAdapter?.toast?.('Η χειροκίνητη επιλογή αναιρέθηκε.');
+          root.FleetSlateData?.refreshInvoiceSummary?.();
+          await loadInvoiceHistory(false);
+        } catch (err) {
+          un.disabled = false;
+          root.FleetFollowupAdapter?.toast?.(err?.message || 'Αποτυχία αναίρεσης.');
+        }
+      }
     });
 
     const dismissedJobsDialog = createDialog('sbDismissedJobsDialog', 'Καταργημένες εκκρεμότητες', 'Μπορούν να επανέλθουν με ασφάλεια στη λίστα ελέγχου', `
@@ -2079,6 +2134,165 @@
       }
     });
 
+    const mergeServiceDialog = createDialog('sbMergeServiceDialog', 'Συγχώνευση service', 'Ενοποίηση διπλών service με διατήρηση αρχείων και δυνατότητα αναίρεσης', `
+      <form id="sbMergeForm" class="sb-modal-form">
+        <input id="sbMergeBikeId" type="hidden">
+        <label class="sb-field"><span>Κύριο service (παραμένει)</span><select id="sbMergePrimary" required></select></label>
+        <label class="sb-field"><span>Δευτερεύον service (ενσωματώνεται)</span><select id="sbMergeSecondary" required></select></label>
+        <label class="sb-field"><span>Αιτιολογία (προαιρετικά)</span><input id="sbMergeReason" type="text" maxlength="500" placeholder="π.χ. Διπλή καταχώρηση ίδιου service"></label>
+        <div id="sbMergePreviewBox" class="sb-form-status" role="status"></div>
+        <p id="sbMergeError" class="sb-form-status sb-error-text" role="alert"></p>
+        <div class="sb-modal-actions">
+          <button type="button" class="secondary-button" id="sbMergePreviewBtn">Προεπισκόπηση</button>
+          <button type="submit" class="primary-button" id="sbMergeConfirmBtn">Επιβεβαίωση συγχώνευσης</button>
+          <button type="button" class="ghost-button" id="sbMergeCloseBtn">Κλείσιμο</button>
+        </div>
+      </form>
+      <hr class="sb-divider">
+      <div class="sb-field"><span>Ιστορικό συγχωνεύσεων</span><div id="sbMergeHistoryList" class="sb-menu-list"></div></div>`);
+    doc.getElementById('sbMergeCloseBtn')?.addEventListener('click', () => mergeServiceDialog.close());
+
+    function formatMergeServiceOption(entry) {
+      const dt = root.FleetMaintenanceEngine?.formatDateGr?.(entry.date) || entry.date || '—';
+      const kmTxt = entry.km != null ? Number(entry.km).toLocaleString('el-GR') + ' χλμ.' : 'Χωρίς χλμ.';
+      const invCnt = Array.isArray(entry.attachments) ? entry.attachments.length : 0;
+      const tasksTxt = Array.isArray(entry.tasks) && entry.tasks.length ? ' · ' + entry.tasks.slice(0, 2).join(', ') : '';
+      const invTxt = invCnt ? ` · ${invCnt} αρχ.` : ' · Χωρίς τιμολόγιο';
+      return `${dt} · ${kmTxt}${entry.workshop ? ' · ' + entry.workshop : ''}${invTxt}${tasksTxt}`;
+    }
+
+    async function renderMergeHistoryList(bikeId) {
+      const box = doc.getElementById('sbMergeHistoryList');
+      if (!box) return;
+      try {
+        const res = await root.FleetFollowupAdapter.api('/api/admin/service-merge?bikeId=' + encodeURIComponent(bikeId), { forceRead: true });
+        const merges = Array.isArray(res?.merges) ? res.merges : [];
+        if (!merges.length) {
+          box.innerHTML = '<p style="color:var(--sb-muted);margin:4px 0;">Δεν υπάρχουν συγχωνεύσεις για αυτή τη μηχανή.</p>';
+          return;
+        }
+        box.innerHTML = merges.map(m => `<div class="sb-maint-card">
+          <div class="sb-maint-body">
+            <strong>${m.unmergedAt ? 'Αναιρέθηκε' : 'Ενεργή συγχώνευση'}</strong>
+            <small>${esc(String(m.mergedAt || '').slice(0, 10))}${m.reason ? ' · ' + esc(m.reason) : ''}</small>
+          </div>
+          ${m.unmergedAt ? '' : `<button type="button" class="secondary-button" data-sb-unmerge="${esc(m.mergeId || m.id)}">Αναίρεση</button>`}
+        </div>`).join('');
+      } catch (err) {
+        box.innerHTML = `<p style="color:var(--sb-danger);">${esc(err?.message || 'Σφάλμα φόρτωσης ιστορικού συγχωνεύσεων.')}</p>`;
+      }
+    }
+
+    async function openServiceMergeDialog(bikeId) {
+      if (!bikeId) return;
+      const bikeInp = doc.getElementById('sbMergeBikeId');
+      const primSel = doc.getElementById('sbMergePrimary');
+      const secSel = doc.getElementById('sbMergeSecondary');
+      const prevBox = doc.getElementById('sbMergePreviewBox');
+      const errEl = doc.getElementById('sbMergeError');
+      const reasonEl = doc.getElementById('sbMergeReason');
+      if (bikeInp) bikeInp.value = bikeId;
+      if (prevBox) prevBox.textContent = '';
+      if (errEl) errEl.textContent = '';
+      if (reasonEl) reasonEl.value = '';
+      mergeServiceDialog.showModal();
+      const bike = await root.FleetSlateData?.ensureBikeHistory?.(bikeId);
+      const services = (bike?.history || []).filter(e => e && e.type !== 'check');
+      const opts = services.length
+        ? services.map(s => `<option value="${esc(s.id)}">${esc(formatMergeServiceOption(s))}</option>`).join('')
+        : '<option value="">Δεν υπάρχουν service</option>';
+      if (primSel) primSel.innerHTML = opts;
+      if (secSel) secSel.innerHTML = opts;
+      if (secSel && services.length > 1) secSel.value = services[1].id;
+      const confirmBtn = doc.getElementById('sbMergeConfirmBtn');
+      const previewBtn = doc.getElementById('sbMergePreviewBtn');
+      if (confirmBtn) confirmBtn.disabled = services.length < 2;
+      if (previewBtn) previewBtn.disabled = services.length < 2;
+      await renderMergeHistoryList(bikeId);
+    }
+
+    async function runMergePreview() {
+      const bikeId = doc.getElementById('sbMergeBikeId')?.value || '';
+      const primaryEntryId = doc.getElementById('sbMergePrimary')?.value || '';
+      const secondaryEntryId = doc.getElementById('sbMergeSecondary')?.value || '';
+      const prevBox = doc.getElementById('sbMergePreviewBox');
+      const errEl = doc.getElementById('sbMergeError');
+      if (errEl) errEl.textContent = '';
+      if (!bikeId || !primaryEntryId || !secondaryEntryId || primaryEntryId === secondaryEntryId) {
+        if (errEl) errEl.textContent = 'Επίλεξε δύο διαφορετικά service της ίδιας μηχανής.';
+        return null;
+      }
+      const res = await root.FleetFollowupAdapter.api('/api/admin/service-merge/preview', {
+        method: 'POST',
+        body: { bikeId, primaryEntryId, secondaryEntryId }
+      });
+      if (prevBox && res?.preview && res?.merged) {
+        const m = res.merged;
+        const kmMismatch = res.primary?.km !== res.secondary?.km;
+        prevBox.textContent = `Μετά τη συγχώνευση: ${m.tasks?.length || 0} εργασίες · ${m.totalInvoices || 0} αρχεία · ${m.movedJobs || 0} εργασίες QR${kmMismatch ? ' (Διαφορά χιλιομέτρων ' + res.primary?.km + ' / ' + res.secondary?.km + ')' : ''}`;
+      }
+      return res;
+    }
+
+    doc.getElementById('sbMergePreviewBtn')?.addEventListener('click', () => {
+      runMergePreview().catch(err => {
+        const errEl = doc.getElementById('sbMergeError');
+        if (errEl) errEl.textContent = err?.message || 'Αποτυχία προεπισκόπησης.';
+      });
+    });
+
+    doc.getElementById('sbMergeForm')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const bikeId = doc.getElementById('sbMergeBikeId')?.value || '';
+      const primaryEntryId = doc.getElementById('sbMergePrimary')?.value || '';
+      const secondaryEntryId = doc.getElementById('sbMergeSecondary')?.value || '';
+      const reason = (doc.getElementById('sbMergeReason')?.value || '').trim();
+      const errEl = doc.getElementById('sbMergeError');
+      const btn = doc.getElementById('sbMergeConfirmBtn');
+      if (!bikeId || !primaryEntryId || !secondaryEntryId || primaryEntryId === secondaryEntryId) {
+        if (errEl) errEl.textContent = 'Επίλεξε δύο διαφορετικά service της ίδιας μηχανής.';
+        return;
+      }
+      btn.disabled = true;
+      if (errEl) errEl.textContent = '';
+      try {
+        await root.FleetFollowupAdapter.api('/api/admin/service-merge', {
+          method: 'POST',
+          body: { bikeId, primaryEntryId, secondaryEntryId, reason, confirm: true }
+        });
+        root.FleetFollowupAdapter?.toast?.('Τα service συγχωνεύτηκαν με ασφάλεια.');
+        mergeServiceDialog.close();
+        await root.FleetSlateData?.syncNow?.(true);
+        root.FleetSlateData?.refreshInvoiceSummary?.();
+      } catch (err) {
+        if (errEl) errEl.textContent = err?.message || 'Η συγχώνευση απέτυχε.';
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    doc.getElementById('sbMergeHistoryList')?.addEventListener('click', async e => {
+      const btn = e.target.closest('[data-sb-unmerge]');
+      if (!btn || btn.disabled) return;
+      const bikeId = doc.getElementById('sbMergeBikeId')?.value || '';
+      const errEl = doc.getElementById('sbMergeError');
+      btn.disabled = true;
+      if (errEl) errEl.textContent = '';
+      try {
+        await root.FleetFollowupAdapter.api('/api/admin/service-merge/unmerge', {
+          method: 'POST',
+          body: { mergeId: btn.dataset.sbUnmerge, reason: 'Αναίρεση συγχώνευσης από χρήστη', confirm: true }
+        });
+        root.FleetFollowupAdapter?.toast?.('Η συγχώνευση αναιρέθηκε και τα service επανήλθαν.');
+        await root.FleetSlateData?.syncNow?.(true);
+        root.FleetSlateData?.refreshInvoiceSummary?.();
+        await openServiceMergeDialog(bikeId);
+      } catch (err) {
+        btn.disabled = false;
+        if (errEl) errEl.textContent = err?.message || 'Η αναίρεση συγχώνευσης απέτυχε.';
+      }
+    });
+
     doc.getElementById('sbInvScanBtn')?.addEventListener('click', () => {
       invoicesDialog.close();
       pendingQrImport = null;
@@ -2090,7 +2304,11 @@
     });
     doc.getElementById('sbInvReviewBtn')?.addEventListener('click', () => {
       invoicesDialog.close();
-      root.FleetFollowup?.open?.('pending', { viewMode: 'review' });
+      root.FleetFollowup?.open?.('pending', { viewMode: 'qr_review' });
+    });
+    doc.getElementById('sbInvUnconfBtn')?.addEventListener('click', () => {
+      invoicesDialog.close();
+      root.FleetFollowup?.open?.('pending', { viewMode: 'unconfirmed_attachment' });
     });
     doc.getElementById('sbInvProcBtn')?.addEventListener('click', () => {
       invoicesDialog.close();
@@ -2306,7 +2524,7 @@
           bikeId: pendingReceiveCtx.bikeId,
           entryId: pendingReceiveCtx.entryId,
           revision: pendingReceiveCtx.revision,
-          operationId: root.crypto?.randomUUID?.() || String(Date.now()),
+          operationId: pendingReceiveCtx.receiveOperationId,
           action: 'receive',
           data: { date, ...(notes ? { notes } : {}) }
         });
@@ -2316,7 +2534,7 @@
             bikeId: pendingReceiveCtx.bikeId,
             entryId: pendingReceiveCtx.entryId,
             revision: nextRev,
-            operationId: root.crypto?.randomUUID?.() || String(Date.now()),
+            operationId: pendingReceiveCtx.completeOperationId,
             action: 'complete',
             data: notes ? { notes } : {}
           });
@@ -2368,7 +2586,7 @@
             bikeId: pendingCompleteCtx.bikeId,
             entryId: pendingCompleteCtx.entryId,
             revision: rev,
-            operationId: root.crypto?.randomUUID?.() || String(Date.now()),
+            operationId: pendingCompleteCtx.receiveOperationId,
             action: 'receive',
             data: { date }
           });
@@ -2378,7 +2596,7 @@
           bikeId: pendingCompleteCtx.bikeId,
           entryId: pendingCompleteCtx.entryId,
           revision: rev,
-          operationId: root.crypto?.randomUUID?.() || String(Date.now()),
+          operationId: pendingCompleteCtx.completeOperationId,
           action: 'complete',
           data: { tasks, oilChanged, majorService, ...(cost ? { cost } : {}), ...(notes ? { notes } : {}) }
         });
@@ -2413,7 +2631,7 @@
           bikeId: pendingCancelCtx.bikeId,
           entryId: pendingCancelCtx.entryId,
           revision: pendingCancelCtx.revision,
-          operationId: root.crypto?.randomUUID?.() || String(Date.now()),
+          operationId: pendingCancelCtx.operationId,
           action: 'cancel_send',
           data: reason ? { reason } : {}
         });
@@ -2459,7 +2677,8 @@
           return void root.FleetSlateData?.openHistoryEdit?.(entryId);
         }
         if (e.target.closest('[data-sb-lifecycle-receive]')) {
-          pendingReceiveCtx = { bikeId, entryId, revision: revNum };
+          const mkId = () => root.crypto?.randomUUID?.() || String(Date.now() + '-' + Math.random());
+          pendingReceiveCtx = { bikeId, entryId, revision: revNum, receiveOperationId: mkId(), completeOperationId: mkId() };
           const dEl = doc.getElementById('sbRecDate'); if (dEl) dEl.value = todayStr;
           const nEl = doc.getElementById('sbRecNote'); if (nEl) nEl.value = '';
           const cEl = doc.getElementById('sbRecCompleteNow'); if (cEl) cEl.checked = false;
@@ -2468,7 +2687,8 @@
         }
         if (e.target.closest('[data-sb-lifecycle-complete]')) {
           const entryObj = root.FleetSlateData?.getEntry?.(bikeId, entryId);
-          pendingCompleteCtx = { bikeId, entryId, revision: revNum, phase: entryObj?.workshopPhase || 'in_workshop' };
+          const mkId = () => root.crypto?.randomUUID?.() || String(Date.now() + '-' + Math.random());
+          pendingCompleteCtx = { bikeId, entryId, revision: revNum, phase: entryObj?.workshopPhase || 'in_workshop', receiveOperationId: mkId(), completeOperationId: mkId() };
           const dEl = doc.getElementById('sbCompDate'); if (dEl) dEl.value = todayStr;
           const tEl = doc.getElementById('sbCompTasks'); if (tEl) tEl.value = (entryObj?.requestedWork || []).join('\n');
           const cEl = doc.getElementById('sbCompCost'); if (cEl) cEl.value = '';
@@ -2485,7 +2705,8 @@
         pendingCancelCtx = {
           bikeId: cancelBtn.dataset.bikeId,
           entryId: cancelBtn.dataset.entryId,
-          revision: Number(cancelBtn.dataset.revision)
+          revision: Number(cancelBtn.dataset.revision),
+          operationId: root.crypto?.randomUUID?.() || String(Date.now() + '-' + Math.random())
         };
         const rEl = doc.getElementById('sbCancelReason'); if (rEl) rEl.value = '';
         const er = doc.getElementById('sbCancelError'); if (er) er.textContent = '';

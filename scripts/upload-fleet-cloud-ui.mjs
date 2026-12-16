@@ -7,8 +7,8 @@ import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = '4fc1f8f0-ea14-45be-ad7e-24c204b08aa5';
-const previousLatest = '4fc1f8f0-ea14-45be-ad7e-24c204b08aa5';
+const previous = '176e6019-5923-4a54-80e9-9f1265fc0676';
+const previousLatest = '176e6019-5923-4a54-80e9-9f1265fc0676';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -149,7 +149,7 @@ assert.ok(completion, 'Missing verified asset upload receipt');
 const main = 'worker.js';
 const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
   compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
-  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#182 Fleet Next: Digital Folder, Insurance, KTEO, Obligations & Financials (#158)'},
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#190 Fleet Manual QR Precedence, Service Merge, Trash/Restore, Cost Dedup & Photo QR (#158)'},
   assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
 const form = new FormData();
 form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
@@ -182,6 +182,7 @@ async function smokeTest() {
   const kteoUrl = `${origin}/api/fleet-web/v1/kteo/summary`;
   const obligationsUrl = `${origin}/api/fleet-web/v1/obligations`;
   const financialsUrl = `${origin}/api/fleet-web/v1/financials/fleet`;
+  const mergeUrl = `${origin}/fleet-ui/api/admin/service-merge`;
   const swUrl = `${origin}/fleet-ui/sw.js`;
   const stylesheet = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.css'));
   const scriptAsset = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.js'));
@@ -198,7 +199,7 @@ async function smokeTest() {
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const noStore = { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) };
-      const [uiRes, sessionRes, folderRes, insuranceRes, kteoRes, obligationsRes, financialsRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes] = await Promise.all([
+      const [uiRes, sessionRes, folderRes, insuranceRes, kteoRes, obligationsRes, financialsRes, mergeRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes] = await Promise.all([
         fetch(uiUrl, noStore),
         fetch(sessionUrl, noStore),
         fetch(folderUrl, noStore),
@@ -206,6 +207,7 @@ async function smokeTest() {
         fetch(kteoUrl, noStore),
         fetch(obligationsUrl, noStore),
         fetch(financialsUrl, noStore),
+        fetch(mergeUrl, noStore),
         fetch(swUrl, noStore),
         fetch(cssUrl, noStore),
         fetch(jsUrl, noStore),
@@ -213,7 +215,7 @@ async function smokeTest() {
         fetch(nextCssUrl, noStore),
         fetch(nextJsUrl, noStore)
       ]);
-      const [uiHtml, sessionPayload, folderPayload, insurancePayload, kteoPayload, obligationsPayload, financialsPayload, swJs, css, js, eng, nextCss, nextJs] = await Promise.all([
+      const [uiHtml, sessionPayload, folderPayload, insurancePayload, kteoPayload, obligationsPayload, financialsPayload, mergePayload, swJs, css, js, eng, nextCss, nextJs] = await Promise.all([
         uiRes.text(),
         sessionRes.json(),
         folderRes.json(),
@@ -221,6 +223,7 @@ async function smokeTest() {
         kteoRes.json(),
         obligationsRes.json(),
         financialsRes.json(),
+        mergeRes.json(),
         swRes.text(),
         cssRes.text(),
         jsRes.text(),
@@ -235,7 +238,7 @@ async function smokeTest() {
         uiHtml.includes(`?build=${tested}`) &&
         swRes.status === 200 && swJs.includes('notificationclick') && !swJs.includes("addEventListener('fetch'") &&
         cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') && css.includes('.sb-invoice-vbar') && css.includes('.sb-confirmed-icon') &&
-        jsRes.status === 200 && js.includes('sbHomeNumericSearch') && js.includes('sbWorkshopSendDialog') && js.includes('sbBikeHistoryMode') && js.includes('sbServiceTabs') &&
+        jsRes.status === 200 && js.includes('sbHomeNumericSearch') && js.includes('sbWorkshopSendDialog') && js.includes('sbBikeHistoryMode') && js.includes('sbServiceTabs') && js.includes('sbMergeServiceDialog') && js.includes('sbHubInvUnconfCount') &&
         engRes.status === 200 && eng.includes('FleetMaintenanceEngine') && eng.includes('resolveCategoryAnchor') && eng.includes('isInitialServiceEntry') &&
         nextCssRes.status === 200 && nextCss.includes('.sb-fin-hero') &&
         nextJsRes.status === 200 && nextJs.includes('sbFolderHubView') &&
@@ -244,11 +247,12 @@ async function smokeTest() {
         insuranceRes.status === 401 && insurancePayload.error === 'session_required' &&
         kteoRes.status === 401 && kteoPayload.error === 'session_required' &&
         obligationsRes.status === 401 && obligationsPayload.error === 'session_required' &&
-        financialsRes.status === 401 && financialsPayload.error === 'session_required'
+        financialsRes.status === 401 && financialsPayload.error === 'session_required' &&
+        mergeRes.status === 401 && mergePayload.error === 'session_required'
       ) {
         return;
       }
-      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} auth ${sessionRes.status}/${folderRes.status}/${insuranceRes.status}/${kteoRes.status}/${obligationsRes.status}/${financialsRes.status}(${financialsPayload?.error || ''})`;
+      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} auth ${sessionRes.status}/${folderRes.status}/${insuranceRes.status}/${kteoRes.status}/${obligationsRes.status}/${financialsRes.status}/${mergeRes.status}(${financialsPayload?.error || ''})`;
     } catch (error) {
       last = String(error);
     }
@@ -260,7 +264,7 @@ async function smokeTest() {
 await verifyRemoteVersion(uploaded.id);
 let activation;
 try {
-  activation = await deployWorker(uploaded.id, 'Activate #189 Fleet Maintenance Calculation Fix (#158)');
+  activation = await deployWorker(uploaded.id, 'Activate #190 Fleet QR Precedence, Service Merge, Trash/Restore, Cost Dedup & Photo QR (#158)');
   const after = await workerInfo('deployments');
   assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
   await smokeTest();

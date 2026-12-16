@@ -15,10 +15,12 @@ import { fleetError, readBody, requireClassicId, sha256 } from '../shared/protoc
 import { workspaceAuthoritySql } from '../sync/workspace-authority.js';
 import { classicInvoiceJobState } from './classic-invoice-status.js';
 import { saveBikeMaintenanceOverride, saveCentralSettings } from '../maintenance/maintenance-settings.js';
-import { backfillInvoiceSuppliers, checkExistingInvoiceForJob, dismissInvoiceJob, manualLinkInvoiceJob, reopenInvoiceJob } from '../invoices/invoice-resolution.js';
+import { backfillInvoiceSuppliers, checkExistingInvoiceForJob, dismissInvoiceJob, manualLinkInvoiceJob, reopenInvoiceJob, undoManualLinkInvoiceJob } from '../invoices/invoice-resolution.js';
 import { invoiceReason, queueUploadedInvoicePdf, submitFleetInvoiceRetry } from '../invoices/invoice-retry.js';
 import { restartFleetInvoiceJob } from '../invoices/invoice-jobs.js';
-import { classicSourcePhoto, uploadClassicDocument } from '../documents/classic-upload.js';
+import { classicSourcePhoto, reprocessClassicPhotoQr, uploadClassicDocument } from '../documents/classic-upload.js';
+import { deleteClassicHistoryEntry, previewClassicServiceImpact, restoreClassicTrashEntry } from './classic-recycle.js';
+import { executeServiceMerge, previewServiceMerge, unmergeServiceMerge } from '../maintenance/service-merge.js';
 
 const prefix = '/fleet-ui/api/';
 const invoicePaths = new Set(['service-documents/import-targeted-qr', 'service-documents/import-qr']);
@@ -28,9 +30,16 @@ const centralMaintenancePath = 'admin/maintenance-settings';
 const bikeMaintenancePath = 'admin/maintenance-settings/bike';
 const checkExistingInvoicePath = 'admin/service-documents/check-existing';
 const manualLinkInvoicePath = 'admin/service-documents/manual-link';
+const undoManualLinkInvoicePath = 'admin/service-documents/undo-manual-link';
+const reprocessPhotoPath = 'admin/service-documents/reprocess-photo';
 const dismissInvoicePath = 'admin/service-documents/dismiss';
 const reopenInvoicePath = 'admin/service-documents/reopen';
 const backfillSupplierPath = 'admin/suppliers/backfill';
+const serviceImpactPath = 'admin/service-impact';
+const serviceTrashPath = 'admin/service-trash';
+const serviceMergePreviewPath = 'admin/service-merge/preview';
+const serviceMergePath = 'admin/service-merge';
+const serviceUnmergePath = 'admin/service-merge/unmerge';
 const restartInvoicePath = 'admin/service-documents/restart';
 const batchInvoicePath = 'admin/service-documents/retry-batch';
 const same = (value, other) => stableReviewJson(value) === stableReviewJson(other);
@@ -161,7 +170,7 @@ async function editHistory(db, auth, match, input, lifecycleActive = false) {
   if (workshopChanged) {
     const command = { ...intent, operationId: key, expectedMachineRevision: input.cloudMachineRevision, manualWorkshop: true };
     await applyFleetWorkspacePlan(db, auth, command, async at => {
-      const [svcRow, bikeRows] = await db.batch([
+      const [svcRow, bikeRows, otherRows] = await db.batch([
         db.prepare("SELECT revision,data,deleted FROM fleet_records WHERE kind='service' AND machine_id=? AND record_id=?").bind(id, recordId),
         db.prepare("SELECT revision,data,deleted FROM fleet_records WHERE kind='machine' AND machine_id=? AND record_id=?").bind(id, id),
         db.prepare("SELECT data FROM fleet_records WHERE machine_id=? AND kind IN ('mileage','service') AND deleted=0 AND (kind<>'service' OR record_id<>?) LIMIT 1001").bind(id, recordId)
@@ -174,7 +183,7 @@ async function editHistory(db, auth, match, input, lifecycleActive = false) {
         ...beforeSvc, ...data, id: recordId, type: 'service', updatedAt: at,
         serviceLifecycle: { phase: 'completed', sentOn: data.date, completion: { source: 'manual', at }, manualFields: { workshop: true } }
       };
-      const metrics = serviceLifecycleMetrics(JSON.parse(mac.data), beforeSvc, saved, []);
+      const metrics = serviceLifecycleMetrics(JSON.parse(mac.data), beforeSvc, saved, otherRows.results);
       metrics.updatedAt = at;
       return [
         fleetWorkspaceEvent({ kind: 'service', machineId: id, recordId }, cur, saved),
@@ -238,13 +247,14 @@ async function deleteClassicInvoiceDocument(db, auth, input) {
   const fp = await sha256(stableReviewJson({ kind: 'invoice', bikeId, entryId, recordId, revision: existing.revision }));
   const now = new Date().toISOString();
   const nowMs = Date.now();
-  await db.prepare(
+  const deleted = await db.prepare(
     `INSERT INTO fleet_mutations(operation_id,fingerprint,kind,machine_id,record_id,service_id,revision,deleted,data,committed_at)
      SELECT ?,?,'invoice',?,?,?,?,1,NULL,?
      WHERE ${workspaceAuthoritySql} AND ${fleetWebWriteGrant}
        AND COALESCE((SELECT revision FROM fleet_records WHERE kind='invoice' AND machine_id=? AND record_id=? AND deleted=0),0)=?
      ON CONFLICT(operation_id) DO NOTHING`
   ).bind(opId, fp, bikeId, recordId, entryId, existing.revision + 1, now, auth.sessionHash, nowMs, bikeId, recordId, existing.revision).run();
+  if (!deleted.meta.changes) throw conflict();
   const { bike, version } = await fleetClassicBike(db, bikeId);
   return { ok: true, bike, version };
 }
@@ -261,6 +271,7 @@ export async function routeFleetClassicWrite(request,env,respond) {
   }
   if (request.method !== 'POST') return null;
   const edit = /^admin\/fleet\/([^/]+)\/history\/([^/]+)\/edit$/.exec(path);
+  const del = /^admin\/fleet\/([^/]+)\/history\/([^/]+)\/delete$/.exec(path);
   if (path === 'service-documents') {
     const auth = await requireFleetWorkspaceWrite(request,env);
     const saved=await uploadClassicDocument(request,env,auth);
@@ -275,19 +286,29 @@ export async function routeFleetClassicWrite(request,env,respond) {
   }
   const maintenanceWritePaths = new Set([
     centralMaintenancePath, bikeMaintenancePath, checkExistingInvoicePath,
-    manualLinkInvoicePath, dismissInvoicePath, reopenInvoicePath, backfillSupplierPath
+    manualLinkInvoicePath, undoManualLinkInvoicePath, reprocessPhotoPath,
+    dismissInvoicePath, reopenInvoicePath, backfillSupplierPath,
+    serviceImpactPath, serviceTrashPath, serviceMergePreviewPath, serviceMergePath, serviceUnmergePath
   ]);
   if (path !== 'sync/bike' && path !== appointmentPath && path !== lifecyclePath &&
       path !== restartInvoicePath && path !== batchInvoicePath &&
-      !maintenanceWritePaths.has(path) && !edit) return null;
+      !maintenanceWritePaths.has(path) && !edit && !del) return null;
   const auth = await requireFleetWorkspaceWrite(request,env), input = await readBody(request), db = env.FLEET_DB;
   if (path === centralMaintenancePath) return respond(await saveCentralSettings(db, auth, input));
   if (path === bikeMaintenancePath) return respond(await saveBikeMaintenanceOverride(db, auth, input));
   if (path === checkExistingInvoicePath) return respond(await checkExistingInvoiceForJob(env, auth, input));
   if (path === manualLinkInvoicePath) return respond(await manualLinkInvoiceJob(env, auth, input));
+  if (path === undoManualLinkInvoicePath) return respond(await undoManualLinkInvoiceJob(env, auth, input));
+  if (path === reprocessPhotoPath) return respond(await reprocessClassicPhotoQr(env, auth, input));
   if (path === dismissInvoicePath) return respond(await dismissInvoiceJob(env, auth, input));
   if (path === reopenInvoicePath) return respond(await reopenInvoiceJob(env, auth, input));
   if (path === backfillSupplierPath) return respond(await backfillInvoiceSuppliers(env, auth, input));
+  if (path === serviceImpactPath) return respond(await previewClassicServiceImpact(db, input));
+  if (path === serviceTrashPath) return respond(await restoreClassicTrashEntry(db, auth, input));
+  if (path === serviceMergePreviewPath) return respond(await previewServiceMerge(db, input));
+  if (path === serviceMergePath) return respond(await executeServiceMerge(db, auth, input));
+  if (path === serviceUnmergePath) return respond(await unmergeServiceMerge(db, auth, input));
+  if (del) return respond(await deleteClassicHistoryEntry(db, auth, decodeURIComponent(del[1]), decodeURIComponent(del[2]), input));
   if (path === restartInvoicePath || path === batchInvoicePath) {
     if (!invoiceProcessingEnabled(env) || !env.FLEET_INVOICE_READER || !env.FLEET_DOCUMENTS) {
       throw fleetError(503,'invoice_reader_unavailable');

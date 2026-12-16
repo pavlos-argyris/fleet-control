@@ -11,7 +11,8 @@ import { readIndexedBaselineRow, verifiedFleetArchiveReader } from '../sync/base
 import { classicVisibleInvoice, documentKey, invoiceFile } from '../documents/classic-files.js';
 import { activeMachineWhere, fleetVersionQuery } from '../machines/classic-cards.js';
 import { documentQr } from '../invoices/invoice-identity.js';
-import { invoiceJobProgress, invoiceReason, manuallyRetryableInvoiceReasons, visibleInvoiceJob } from '../invoices/invoice-retry.js';
+import { collectPendingInvoiceInventory } from '../invoices/invoice-resolution.js';
+import { hasManualTarget, invoiceJobProgress, invoiceLinkState, invoiceReason, manuallyRetryableInvoiceReasons, visibleInvoiceJob } from '../invoices/invoice-retry.js';
 import { fleetError, requireClassicId } from '../shared/protocol.js';
 
 const engine = globalThis.FleetMaintenanceEngine;
@@ -21,12 +22,17 @@ const byMachine = (db, sql, id) => db.prepare(sql).bind(id);
 function queueInvoiceData(job) {
   if (!job) return null;
   const incoming = JSON.parse(job.input);
+  const manualTargetSaved = hasManualTarget(incoming);
+  const linkInfo = invoiceLinkState({ status: job.status, manualTargetSaved });
   return {
     qrJobId: job.operation_id, source: 'qr', qrUrl: incoming.qrUrl || incoming.qrValue,
     qrProcessingStatus: job.status === 'review' ? 'error' : 'processing',
     qrProcessingError: job.status==='review'?invoiceReason(job.reason||'unverified'):'',
-    qrProcessingStage: invoiceReason(job.reason)||(job.status==='running'?'Ανάγνωση τιμολογίου':'Στην ουρά'),
-    qrProcessingProgress:'0'
+    qrProcessingStage: invoiceReason(job.reason)||(job.status==='running'?'Ανάγνωση τιμολογίου':manualTargetSaved?'Αποθηκευμένη επιλογή':'Στην ουρά'),
+    qrProcessingProgress:'0',
+    manualTargetSaved,
+    linkState: linkInfo.linkState,
+    linkStateLabel: linkInfo.linkStateLabel
   };
 }
 
@@ -90,8 +96,11 @@ export async function fleetClassicBike(db, id, preview = false) {
   }
   for (const job of jobs.results) {
     if (!pending.has(job.service_id)) pending.set(job.service_id,queueInvoiceData(job));
+    const parsedInput = JSON.parse(job.input || '{}');
+    const manualTargetSaved = hasManualTarget(parsedInput);
     append(invoiceJobs,job.service_id,{jobId:job.operation_id,reason:job.reason,
-      ...invoiceJobProgress(job.status,job.reason,job.available_at)});
+      canUndoManualLink: manualTargetSaved && ['queued','review'].includes(job.status),
+      ...invoiceJobProgress(job.status,job.reason,job.available_at,{manualTargetSaved})});
   }
   const entries = history.results.map(entry => {
     historyRevisions[entry.record_id] = entry.revision;
@@ -197,12 +206,18 @@ export async function fleetClassicQueue(db) {
     status: job.status, invoiceData: queueInvoiceData(job) }));
 }
 
-export async function fleetClassicInvoiceList(db, cursor) {
+export async function fleetClassicInvoiceList(db, cursor, filters = {}) {
   if (cursor && !/^\d{1,16}:\d{1,5}$/.test(cursor)) throw fleetError(400, 'invalid_fleet_target');
   await ensureSchema0024(db);
   const [basis, offset = 0] = (cursor || '').split(':').map(Number);
-  const [stamp, invoiceRows, jobs, files] = await db.batch([
-    db.prepare(fleetVersionQuery),
+  const bikeIdFilter = typeof filters.bikeId === 'string' ? filters.bikeId : '';
+  const fromFilter = typeof filters.from === 'string' ? filters.from : '';
+  const toFilter = typeof filters.to === 'string' ? filters.to : '';
+  const categoryFilter = typeof filters.category === 'string' ? filters.category : '';
+  const pageLimit = Math.max(1, Math.min(100, Math.round(Number(filters.limit) || 32)));
+
+  const [inventory, invoiceRows] = await Promise.all([
+    collectPendingInvoiceInventory(db, { bikeId: bikeIdFilter, from: fromFilter, to: toFilter }),
     db.prepare(`SELECT i.record_id,i.machine_id,i.service_id,
       json_remove(i.data,'$.rawText','$.portalTables') AS data,
       json_extract(b.data,'$.name') AS bike_name,
@@ -211,61 +226,65 @@ export async function fleetClassicInvoiceList(db, cursor) {
         AND b.record_id=b.machine_id AND b.deleted=0
       JOIN fleet_records s ON s.machine_id=i.machine_id AND s.kind='service' AND s.record_id=i.service_id AND s.deleted=0
       WHERE i.kind='invoice' AND i.deleted=0 AND ${classicVisibleInvoice}
-      ORDER BY i.machine_id,i.record_id LIMIT 33 OFFSET ?`).bind(offset),
-    db.prepare(`SELECT j.operation_id,j.machine_id,j.service_id,j.status,j.reason,j.input,raw.record_id AS original_pdf,
-      json_extract(b.data,'$.name') AS bike_name,json_extract(s.data,'$.date') AS service_date,
-      json_extract(s.data,'$.km') AS service_km FROM fleet_invoice_jobs j
-      LEFT JOIN fleet_records b ON b.machine_id=j.machine_id AND b.kind='machine' AND b.record_id=b.machine_id AND b.deleted=0
-      LEFT JOIN fleet_records s ON s.machine_id=j.machine_id AND s.kind='service' AND s.record_id=j.service_id AND s.deleted=0
-      LEFT JOIN fleet_records raw ON raw.kind='invoice' AND raw.machine_id=j.machine_id AND raw.service_id=j.service_id
-        AND raw.record_id=j.invoice_id AND raw.deleted=0 AND json_extract(raw.data,'$.documentOnly')=1
-      WHERE ?=0 AND j.status IN ('queued','running','review') AND ${visibleInvoiceJob}
-      ORDER BY j.available_at,j.operation_id LIMIT 501`).bind(offset),
-    db.prepare(`SELECT l.file_key,l.machine_id,l.service_id,d.details,
-      json_extract(b.data,'$.name') AS bike_name,json_extract(s.data,'$.date') AS service_date
-      FROM fleet_baseline_document_links l JOIN fleet_baseline_rows d ON d.kind='document' AND d.machine_id='' AND d.record_id=l.file_key
-      JOIN fleet_records b ON b.kind='machine' AND b.machine_id=l.machine_id AND b.record_id=b.machine_id AND b.deleted=0
-      JOIN fleet_records s ON s.kind='service' AND s.machine_id=l.machine_id AND s.record_id=l.service_id AND s.deleted=0
-      WHERE ?=0 AND (json_extract(d.details,'$.contentType')='application/pdf'
-        OR (json_extract(d.details,'$.contentType') IS NULL AND lower(l.file_key) LIKE '%.pdf'))
-      AND NOT EXISTS(SELECT 1 FROM fleet_records i WHERE i.kind='invoice' AND i.deleted=0
-        AND i.machine_id=l.machine_id AND (json_extract(i.data,'$.attachmentKey')=l.file_key
-          OR json_extract(i.data,'$.sourcePhotoKey')=l.file_key)) LIMIT 501`).bind(offset)
+        AND COALESCE(json_extract(i.data,'$.documentOnly'),0)=0
+        AND (?='' OR i.machine_id=?)
+        AND (?='' OR COALESCE(json_extract(s.data,'$.date'),'')>=?)
+        AND (?='' OR COALESCE(json_extract(s.data,'$.date'),'')<=?)
+      ORDER BY i.machine_id,i.record_id LIMIT ? OFFSET ?`)
+      .bind(bikeIdFilter, bikeIdFilter, fromFilter, fromFilter, toFilter, toFilter, pageLimit + 1, offset).all()
   ]);
-  const version = stamp.results[0].version;
+
+  const version = inventory.version;
   if (cursor && basis !== version) throw fleetError(409, 'invoice_list_changed');
-  if (jobs.results.length > 500) throw fleetError(409, 'fleet_history_edit_limit');
-  const documents = invoiceRows.results.slice(0,32).map(row => {
-    const file = invoiceFile(row.machine_id,row,true);
-    return { ...file, id:file.key, bikeId:row.machine_id, bikeName:row.bike_name, entryId:row.service_id,
-      serviceDate:row.service_date, serviceKm:row.service_km, status:file.ocr?'confirmed':'review', invoiceData:file.ocr,
-      invoiceDate:file.ocr?.invoiceDate };
+
+  const confirmedDocs = invoiceRows.results.slice(0, pageLimit).map(row => {
+    const file = invoiceFile(row.machine_id, row, true);
+    const linkInfo = invoiceLinkState({ confirmed: Boolean(file.ocr) });
+    return {
+      ...file,
+      id: file.key,
+      bikeId: row.machine_id,
+      bikeName: row.bike_name,
+      entryId: row.service_id,
+      serviceDate: row.service_date,
+      serviceKm: row.service_km,
+      pendingCategory: 'confirmed',
+      status: file.ocr ? 'confirmed' : 'review',
+      ...linkInfo,
+      invoiceData: file.ocr,
+      invoiceDate: file.ocr?.invoiceDate
+    };
   });
-  const retrySourceKeys=new Set();
-  for (const job of jobs.results) {
-    const source=JSON.parse(job.input);
-    const key=job.original_pdf?documentKey(job.machine_id,job.service_id,'invoice',job.original_pdf):
-      source.source==='stored-pdf'?documentKey(job.machine_id,job.service_id,source.sourceRevision?'invoice':'original',source.sourceId):'';
-    if (key) retrySourceKeys.add(key);
-    documents.push({ id:job.operation_id, jobId:job.operation_id, bikeId:job.machine_id, bikeName:job.bike_name,
-      entryId:job.service_id, serviceDate:job.service_date, serviceKm:job.service_km,
-      name:source.name||'Τιμολόγιο QR', key, queueStatus:job.status,
-      qrUrl:documentQr(source.qrValue || source.qrUrl || ''),
-      jobReason:job.reason,
-      canResolve:job.status==='review',
-      status:job.status==='review'?'error':'processing', invoiceData:queueInvoiceData(job),
-      canRestart:job.status==='review'&&manuallyRetryableInvoiceReasons.includes(job.reason),
-      ...(job.status==='review'?{error:invoiceReason(job.reason||'unverified')}:{}) });
+
+  let pendingItems = [];
+  if (offset === 0) {
+    if (categoryFilter === 'qr_review') pendingItems = inventory.qrReviewItems;
+    else if (categoryFilter === 'unconfirmed_attachment') pendingItems = inventory.unconfirmedItems;
+    else if (categoryFilter === 'processing') pendingItems = inventory.processingItems;
+    else if (categoryFilter !== 'confirmed') {
+      pendingItems = [
+        ...inventory.qrReviewItems,
+        ...inventory.processingItems,
+        ...inventory.unconfirmedItems
+      ];
+    }
   }
-  if (files.results.length>500) throw fleetError(409,'fleet_history_edit_limit');
-  for (const row of files.results) {
-    const data=JSON.parse(row.details);
-    const key=documentKey(row.machine_id,row.service_id,'original',row.file_key);
-    documents.push({id:key,key,name:data.name||row.file_key.split('/').at(-1),contentType:'application/pdf',size:data.size,
-      bikeId:row.machine_id,bikeName:row.bike_name,entryId:row.service_id,serviceDate:row.service_date,status:'review',cloudPdfRetry:true});
-  }
-  const hasMore=invoiceRows.results.length>32;
-  return { documents:documents.filter(item=>item.jobId||!retrySourceKeys.has(item.key)), serverVersion:version, hasMore, nextCursor:hasMore?version+':'+(offset+32):'' };
+
+  const confirmedSlice = ['qr_review', 'unconfirmed_attachment', 'processing'].includes(categoryFilter)
+    ? []
+    : confirmedDocs;
+
+  const documents = [...confirmedSlice, ...pendingItems].filter(
+    item => item.jobId || item.pendingCategory === 'unconfirmed_attachment' || !inventory.linkedDocKeys.has(item.key)
+  );
+  const hasMore = !['qr_review', 'unconfirmed_attachment', 'processing'].includes(categoryFilter) && invoiceRows.results.length > pageLimit;
+  return {
+    documents,
+    summary: inventory.summary,
+    serverVersion: version,
+    hasMore,
+    nextCursor: hasMore ? version + ':' + (offset + pageLimit) : ''
+  };
 }
 
 /**

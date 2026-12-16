@@ -1,5 +1,6 @@
 import { invoiceCents } from '../../src/invoice-extraction.js';
 import { isValidIsoDate } from '../documents/folder-validation.js';
+import { canonicalInvoiceKey, invoiceCanonicalKeys, invoiceNumberParts } from '../invoices/invoice-identity.js';
 import { distinctServiceInvoices } from '../maintenance/service-work.js';
 import { athensNowParts } from '../notifications/athens-time.js';
 
@@ -157,13 +158,10 @@ function safeInvoiceAmountCents(invoice, basis) {
 }
 
 function buildInvoiceFiscalKey(invoice) {
-  const sup = String(invoice.supplier || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-  const num = String(invoice.invoiceNumber || '').normalize('NFKC').trim().toUpperCase();
-  const date = normalizeExpenseDate(invoice.invoiceDate || '');
-  if (sup && num) return `fiscal:${sup}|${num}|${date}`;
-  if (invoice.qrUrl) return `qr:${String(invoice.qrUrl).trim()}`;
-  if (/^[a-f0-9]{64}$/i.test(invoice.sha256 || '')) return `sha:${invoice.sha256.toLowerCase()}`;
-  return '';
+  const { issuer, number, mark, date } = invoiceNumberParts(invoice || {});
+  if (issuer && number) return `fiscal:${issuer}|${number}|${date}`;
+  if (/^\d{6,24}$/.test(mark)) return `mark:${mark}`;
+  return canonicalInvoiceKey(invoice);
 }
 
 function inDateRange(dateStr, fromDate, toDate) {
@@ -325,6 +323,7 @@ function resolveMachineExpenses({
   let undatedCount = 0;
   let netUnavailableCount = 0;
   let hasUnallocatedSharedInvoice = false;
+  const seenMachineInvoiceKeys = new Set();
 
   for (const svc of services) {
     if (svc.lifecycle === 'cancelled') continue;
@@ -337,6 +336,7 @@ function resolveMachineExpenses({
     if (distinct.length > 0) {
       let allShared = true;
       let anyShared = false;
+      let allDuplicate = true;
       let anyConflict = false;
       let anyUnknownAmount = false;
       let sumCents = 0;
@@ -345,12 +345,18 @@ function resolveMachineExpenses({
 
       for (const item of distinct) {
         const fKey = buildInvoiceFiscalKey(item.invoice);
+        const allKeys = invoiceCanonicalKeys(item.invoice);
         if (fKey && sharedKeys.has(fKey)) {
           anyShared = true;
           hasUnallocatedSharedInvoice = true;
           continue;
         }
         allShared = false;
+        if (allKeys.some(k => seenMachineInvoiceKeys.has(k))) {
+          continue;
+        }
+        allDuplicate = false;
+        for (const k of allKeys) seenMachineInvoiceKeys.add(k);
         if (item.conflict) {
           anyConflict = true;
           continue;
@@ -371,7 +377,7 @@ function resolveMachineExpenses({
         }
       }
 
-      if (allShared && anyShared) {
+      if ((allShared && anyShared) || allDuplicate) {
         continue;
       }
 

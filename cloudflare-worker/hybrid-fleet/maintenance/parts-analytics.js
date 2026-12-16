@@ -1,4 +1,5 @@
 import { classicVisibleInvoice } from '../documents/classic-files.js';
+import { canonicalInvoiceKey } from '../invoices/invoice-identity.js';
 import { resolveInvoiceSupplier } from '../invoices/supplier-normalization.js';
 import { confirmedServiceItems, foldText, parseItemIdentity } from './service-items.js';
 import { distinctServiceInvoices } from './service-work.js';
@@ -127,6 +128,7 @@ export function buildPartsCatalog(bikes = [], query = {}) {
     if (makeFilter && foldText(meta.make) !== makeFilter) continue;
     if (modelFilter && foldText(meta.model) !== modelFilter) continue;
 
+    const seenBikeInvoicePartKeys = new Set();
     for (const entry of Array.isArray(bike.history) ? bike.history : []) {
       if (entry?.type !== 'service') continue;
       if (entry.lifecycle === 'cancelled' || entry.serviceLifecycle?.phase === 'cancelled') continue;
@@ -142,6 +144,7 @@ export function buildPartsCatalog(bikes = [], query = {}) {
         manualWorkshop: Boolean(entry.serviceLifecycle?.manualFields?.workshop && entry.workshop)
       });
       const supplier = supResolved.supplier || entry.workshop || '';
+      const entryInvoiceKey = canonicalInvoiceKey(entry.invoiceData);
 
       // Collapse identical comparableKey within SAME service so same-service duplicate never creates 0-km interval
       const perServiceBucket = new Map();
@@ -149,6 +152,11 @@ export function buildPartsCatalog(bikes = [], query = {}) {
         if (item.categoryKey === 'major_service') continue; // Summary bucket is not an individual replaceable spare part
         const parsed = item.comparableKey ? item : parseItemIdentity(item.label || '');
         const cKey = parsed.comparableKey || ('other|' + foldText(item.label));
+        if (entryInvoiceKey && item.kind !== 'work') {
+          const bikeInvPartKey = entryInvoiceKey + '::' + cKey;
+          if (seenBikeInvoicePartKeys.has(bikeInvPartKey)) continue;
+          seenBikeInvoicePartKeys.add(bikeInvPartKey);
+        }
         const existing = perServiceBucket.get(cKey);
         if (existing) {
           existing.quantity = Math.max(existing.quantity || 1, item.quantity || 1);
