@@ -8,7 +8,7 @@ import { extname, posix, sep } from 'node:path';
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
 const previous = '176e6019-5923-4a54-80e9-9f1265fc0676';
-const previousLatest = '176e6019-5923-4a54-80e9-9f1265fc0676';
+const previousLatest = 'e6b107a2-71bb-49b5-a340-a3ab84ca4759';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -175,7 +175,7 @@ async function deployWorker(versionId, message) {
 
 async function smokeTest() {
   const origin = 'https://fleet-control-fleet.pavlosargyris.workers.dev';
-  const uiUrl = `${origin}/fleet-ui/`;
+  const uiUrl = `${origin}/fleet-ui/?smoke=${tested}`;
   const sessionUrl = `${origin}/api/fleet-web/v1/session`;
   const folderUrl = `${origin}/api/fleet-web/v1/folder/completeness`;
   const insuranceUrl = `${origin}/api/fleet-web/v1/insurance/summary`;
@@ -196,7 +196,7 @@ async function smokeTest() {
   const nextCssUrl = new URL(`${nextCssAsset}?build=${tested}`, uiUrl);
   const nextJsUrl = new URL(`${nextJsAsset}?build=${tested}`, uiUrl);
   let last = 'no response';
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 20; attempt++) {
     try {
       const noStore = { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) };
       const [uiRes, sessionRes, folderRes, insuranceRes, kteoRes, obligationsRes, financialsRes, mergeRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes] = await Promise.all([
@@ -252,11 +252,11 @@ async function smokeTest() {
       ) {
         return;
       }
-      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} auth ${sessionRes.status}/${folderRes.status}/${insuranceRes.status}/${kteoRes.status}/${obligationsRes.status}/${financialsRes.status}/${mergeRes.status}(${financialsPayload?.error || ''})`;
+      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} seenBuild=${/build=([0-9a-f]{8})/.exec(uiHtml)?.[1] || 'none'} jsOk=${js.includes('sbMergeServiceDialog') && js.includes('sbHubInvUnconfCount')} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} auth ${sessionRes.status}/${folderRes.status}/${insuranceRes.status}/${kteoRes.status}/${obligationsRes.status}/${financialsRes.status}/${mergeRes.status}(${financialsPayload?.error || ''})`;
     } catch (error) {
       last = String(error);
     }
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    await new Promise(resolve => setTimeout(resolve, 3000));
   }
   throw new Error('Production smoke test failed: ' + last);
 }

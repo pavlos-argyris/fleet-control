@@ -8,6 +8,7 @@ export async function routeFleetClassicPage(request, env) {
   if (!asset.ok) return new Response('Η οθόνη του Fleet δεν φορτώθηκε.', { status: 503 });
   const headers = new Headers(asset.headers);
   headers.set('Cache-Control', 'no-store');
+  headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
   headers.set('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src blob:; worker-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
   headers.set('Referrer-Policy', 'no-referrer');
   headers.set('X-Content-Type-Options', 'nosniff');
