@@ -1,5 +1,5 @@
-# Service
+# Συντήρηση
 
-Οι κανόνες για σημειώσεις, επαλήθευση στόχου και ραντεβού βρίσκονται στο classic-maintenance.js. Ολοκλήρωση ραντεβού και αντίστοιχη εγγραφή service παραμένουν ατομικές και επαναλήψιμες.
-
-Από τη ρίζα του repo τρέξε `node scripts/test-hybrid-fleet-classic.mjs && node scripts/test-fleet-cloud-replay.mjs`. Συμβουλεύσου τον [χάρτη έργου](../../../PROJECT_MAP.md) και τα [κοινά συμβόλαια](../../../docs/FLEET_MODULE_CONTRACTS_GR.md).
+- `maintenance-engine.js` κατέχει κύκλους, anchor και due-state (#189). Καταναλωτές οι κάρτες μηχανών και η σύνοψη UI. Άνοιξε `../machines/classic-cards.js` όταν αλλάζει η προβολή.
+- `service-lifecycle.js`, `service-items.js`, `service-merge.js` κατέχουν μεταβάσεις, επιβεβαιωμένες εργασίες και αναστρέψιμη συγχώνευση. Η ενημέρωση service, μετρικών και journal παραμένει ατομική. Διατήρησε χειροκίνητες διορθώσεις και αντιστοιχίσεις τιμολογίων.
+- Κύκλοι: `node scripts/test-fleet-maintenance-engine.mjs`. Ροές #180/#183/#190: `node scripts/code-map.mjs --module fleet-maintenance`.
