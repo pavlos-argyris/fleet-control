@@ -56,4 +56,4 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/upload-fleet-cloud-ui.mjs
-# Combined release request: #182 Fleet Next (enable financials + active 41e57d3b, latest 1c2f925c) (#158).
+# Combined release request: #189 Fleet Maintenance Calculation Fix (active 4fc1f8f0) (#158).

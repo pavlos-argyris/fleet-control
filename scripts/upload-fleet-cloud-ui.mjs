@@ -7,8 +7,8 @@ import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = '41e57d3b-4c94-4ae3-ab5d-073ccbb31f3a';
-const previousLatest = '1c2f925c-f7f6-490b-8952-6f2da4641333';
+const previous = '4fc1f8f0-ea14-45be-ad7e-24c204b08aa5';
+const previousLatest = '4fc1f8f0-ea14-45be-ad7e-24c204b08aa5';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -236,7 +236,7 @@ async function smokeTest() {
         swRes.status === 200 && swJs.includes('notificationclick') && !swJs.includes("addEventListener('fetch'") &&
         cssRes.status === 200 && css.includes('--sb-major-bg: #DCE8F5') && css.includes('--sb-confirmed: #43856B') && css.includes('.sb-invoice-vbar') && css.includes('.sb-confirmed-icon') &&
         jsRes.status === 200 && js.includes('sbHomeNumericSearch') && js.includes('sbWorkshopSendDialog') && js.includes('sbBikeHistoryMode') && js.includes('sbServiceTabs') &&
-        engRes.status === 200 && eng.includes('FleetMaintenanceEngine') &&
+        engRes.status === 200 && eng.includes('FleetMaintenanceEngine') && eng.includes('resolveCategoryAnchor') && eng.includes('isInitialServiceEntry') &&
         nextCssRes.status === 200 && nextCss.includes('.sb-fin-hero') &&
         nextJsRes.status === 200 && nextJs.includes('sbFolderHubView') &&
         sessionRes.status === 401 && sessionPayload.error === 'session_required' &&
@@ -260,7 +260,7 @@ async function smokeTest() {
 await verifyRemoteVersion(uploaded.id);
 let activation;
 try {
-  activation = await deployWorker(uploaded.id, 'Activate #182 Fleet Next: Digital Folder, Insurance, KTEO, Obligations & Financials (#158)');
+  activation = await deployWorker(uploaded.id, 'Activate #189 Fleet Maintenance Calculation Fix (#158)');
   const after = await workerInfo('deployments');
   assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
   await smokeTest();

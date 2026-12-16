@@ -162,7 +162,7 @@ export function classicBikeView(result, view) {
   const { bike, version, centralSettings, centralSettingsRevision, maintenanceOverride, maintenanceItems, maintenanceSummary } = result;
   if (view === 'history' || view === 'history-preview') return result;
   if (view === 'summary') {
-    const last = bike.history.find(entry => entry.type === 'service' && (entry.lifecycle===null || entry.lifecycle==='completed') && !/^Αρχικ[ήη]/iu.test(entry.notes || ''));
+    const last = bike.history.find(entry => engine.isConfirmedServiceEntry(entry) && !engine.isInitialServiceEntry(entry));
     return {
       bike: {
         ...fleetCard(bike),
