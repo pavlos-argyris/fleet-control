@@ -198,6 +198,154 @@ try {
   assert.equal(viewCheck.maintenanceSummary.items.find(i => i.id === 'oil').source, 'override');
   assert.equal(viewCheck.maintenanceSummary.items.find(i => i.id === 'local-1').source, 'local');
 
+  // 6. Issue #189 Cards vs History vs Summary D1 Parity
+  await checked(await call('/fleet-ui/api/admin/maintenance-settings', {
+    expectedRevision: 1,
+    reason: 'Επαναφορά κεντρικών ρυθμίσεων για parity #189',
+    config: {
+      defaultHomeSort: 'alpha',
+      mileageCheckStaleDays: 7,
+      categories: [
+        { id: 'oil', name: 'Λάδια', builtIn: true, enabled: true, archived: false, tiers: [] },
+        { id: 'major', name: 'Μεγάλο service', builtIn: true, enabled: true, archived: false, tiers: [] }
+      ]
+    }
+  }, auth));
+
+  async function seedD1Bike(machine, historyEntries) {
+    await db.prepare(
+      "INSERT INTO fleet_records(kind,machine_id,record_id,service_id,revision,deleted,data) VALUES('machine',?,?, '', 1, 0, ?)"
+    ).bind(machine.id, machine.id, JSON.stringify(machine)).run();
+    for (const h of historyEntries) {
+      const kind = h.type === 'check' ? 'mileage' : 'service';
+      await db.prepare(
+        "INSERT INTO fleet_records(kind,machine_id,record_id,service_id,revision,deleted,data) VALUES(?,?,?,'',1,0,?)"
+      ).bind(kind, machine.id, h.id, JSON.stringify(h)).run();
+    }
+  }
+
+  const pickSummaryParity = s => ({
+    statusKey: s.statusKey,
+    statusLabel: s.statusLabel,
+    remainingKm: s.remainingKm,
+    remainingDays: s.remainingDays,
+    primaryCategoryId: s.primaryCategoryId,
+    primaryTriggerReason: s.primaryTriggerReason,
+    needsReview: s.needsReview,
+    primaryNeedsReview: s.primaryNeedsReview,
+    reviewCode: s.reviewCode
+  });
+
+  const faId = randomUUID();
+  await seedD1Bike({
+    id: faId, name: 'ΣΥΝ 1891', currentKm: 2924, intervalKm: 2500, lastServiceKm: 1066, nextServiceKm: 3566,
+    lastCheckedAt: '2026-12-10', createdAt: '2026-11-23T12:00:00Z', updatedAt: '2026-12-10T10:00:00Z'
+  }, [
+    {
+      id: randomUUID(), type: 'service', km: 0, date: '2026-11-25', oilChanged: true,
+      notes: 'Αρχική ένδειξη αλλαγής λαδιών', tasks: ['Αρχική ένδειξη αλλαγής λαδιών'],
+      createdAt: '2026-11-25T09:00:00Z', updatedAt: '2026-11-25T09:00:00Z'
+    },
+    {
+      id: randomUUID(), type: 'service', km: 1066, date: '2026-11-23', oilChanged: true,
+      tasks: ['Αλλαγή λαδιών'],
+      serviceLifecycle: { phase: 'completed', sentOn: '2026-11-23', receivedOn: '2026-11-23', completion: { source: 'manual', at: '2026-11-23T12:00:00Z' } },
+      createdAt: '2026-11-23T12:00:00Z', updatedAt: '2026-11-23T12:00:00Z'
+    }
+  ]);
+
+  const fbId = randomUUID();
+  await seedD1Bike({
+    id: fbId, name: 'ΣΥΝ 1892', currentKm: 91053, intervalKm: 2000, lastServiceKm: 91053, nextServiceKm: 93053,
+    lastCheckedAt: '2026-12-10', createdAt: '2026-10-08T10:00:00Z', updatedAt: '2026-12-10T10:00:00Z'
+  }, [
+    { id: randomUUID(), type: 'service', km: 91053, date: '2026-10-08', oilChanged: true, tasks: ['Αλλαγή λαδιών'] },
+    { id: randomUUID(), type: 'service', km: 87105, date: '2026-10-09', oilChanged: true, tasks: ['Αλλαγή λαδιών'] }
+  ]);
+
+  const initOnlyId = randomUUID();
+  await seedD1Bike({
+    id: initOnlyId, name: 'ΣΥΝ 1893', currentKm: 1400, intervalKm: 2000, lastServiceKm: 1000, nextServiceKm: 3000,
+    lastCheckedAt: '2026-12-10', createdAt: '2026-01-01T10:00:00Z', updatedAt: '2026-12-10T10:00:00Z'
+  }, [
+    { id: randomUUID(), type: 'service', km: 1000, date: '2026-01-01', oilChanged: true, notes: 'Αρχική ένδειξη αλλαγής λαδιών', tasks: ['Αρχική ένδειξη αλλαγής λαδιών'] }
+  ]);
+
+  const zeroRealId = randomUUID();
+  await seedD1Bike({
+    id: zeroRealId, name: 'ΣΥΝ 1894', currentKm: 400, intervalKm: 2000, lastServiceKm: 0, nextServiceKm: 2000,
+    lastCheckedAt: '2026-12-10', createdAt: '2026-11-20T10:00:00Z', updatedAt: '2026-12-10T10:00:00Z'
+  }, [
+    { id: randomUUID(), type: 'service', km: 0, date: '2026-11-20', oilChanged: true, notes: 'Πρώτη αλλαγή λαδιών', tasks: ['Αλλαγή λαδιών'] }
+  ]);
+
+  const resetId = randomUUID();
+  await seedD1Bike({
+    id: resetId, name: 'ΣΥΝ 1895', currentKm: 1100, intervalKm: 2000, lastServiceKm: 500, nextServiceKm: 2500,
+    lastCheckedAt: '2026-12-10', createdAt: '2026-06-01T10:00:00Z', updatedAt: '2026-12-10T10:00:00Z'
+  }, [
+    { id: randomUUID(), type: 'service', km: 95000, date: '2026-06-01', oilChanged: true, tasks: ['Αλλαγή λαδιών'] },
+    { id: randomUUID(), type: 'service', km: 500, date: '2026-10-01', oilChanged: true, notes: 'Αλλαγή κοντέρ', tasks: ['Αλλαγή λαδιών'] }
+  ]);
+
+  const majorLegacyId = randomUUID();
+  await seedD1Bike({
+    id: majorLegacyId, name: 'ΣΥΝ 1896', currentKm: 29700, intervalKm: 2000, lastServiceKm: 29000, nextServiceKm: 31000,
+    hasMajorService: true, lastMajorServiceKm: 20000, lastMajorServiceMilestoneKm: 20000, nextMajorServiceKm: 30000, majorServiceTargetKm: 30000,
+    lastCheckedAt: '2026-12-10', createdAt: '2026-05-01T10:00:00Z', updatedAt: '2026-12-10T10:00:00Z'
+  }, [
+    { id: randomUUID(), type: 'service', km: 29000, date: '2026-11-01', oilChanged: true, tasks: ['Αλλαγή λαδιών'] }
+  ]);
+
+  const dayKmId = randomUUID();
+  await seedD1Bike({
+    id: dayKmId, name: 'ΣΥΝ 1897', currentKm: 5100, intervalKm: 2000, lastServiceKm: 5000, nextServiceKm: 7000,
+    lastCheckedAt: '2026-12-10', createdAt: '2025-01-01T10:00:00Z', updatedAt: '2026-12-10T10:00:00Z'
+  }, [
+    { id: randomUUID(), type: 'service', km: 5000, date: '2025-01-01', oilChanged: true, tasks: ['Αλλαγή λαδιών'] }
+  ]);
+  await checked(await call('/fleet-ui/api/admin/maintenance-settings/bike', {
+    bikeId: dayKmId, expectedRevision: 0,
+    overrides: { oil: { mode: 'custom', tiers: [{ fromKm: 0, toKm: null, everyKm: 2000, everyDays: 90, warnKm: 300, warnDays: 10 }] } },
+    localCategories: []
+  }, auth));
+
+  const cardsSnap = await checked(await call('/fleet-ui/api/sync?paged=1&view=cards', null, auth));
+  const expectedParity = [
+    [faId, { statusKey: 'ok', remainingKm: 642, needsReview: false }],
+    [fbId, { statusKey: 'ok', remainingKm: 2000, needsReview: true, reviewCode: 'chronology_km_date_mismatch' }],
+    [initOnlyId, { statusKey: 'ok', remainingKm: 1600, needsReview: false }],
+    [zeroRealId, { statusKey: 'ok', remainingKm: 1600, needsReview: false }],
+    [resetId, { statusKey: 'ok', remainingKm: 1400, needsReview: false }],
+    [majorLegacyId, { statusKey: 'soon', remainingKm: 300, primaryCategoryId: 'major', needsReview: false }],
+    [dayKmId, { statusKey: 'overdue', primaryTriggerReason: 'days', remainingKm: 1900 }]
+  ];
+
+  for (const [id, exp] of expectedParity) {
+    const cardBike = cardsSnap.bikes.find(b => b.id === id);
+    const histSnap = await checked(await call('/fleet-ui/api/sync/bike?view=history&id=' + id, null, auth));
+    const sumSnap = await checked(await call('/fleet-ui/api/sync/bike?view=summary&id=' + id, null, auth));
+    const pCard = pickSummaryParity(cardBike.maintenanceSummary);
+    const pHist = pickSummaryParity(histSnap.maintenanceSummary);
+    const pSum = pickSummaryParity(sumSnap.bike.maintenanceSummary);
+    assert.deepEqual(pCard, pHist, `Cards vs History parity failed for ${id}`);
+    assert.deepEqual(pHist, pSum, `History vs Summary parity failed for ${id}`);
+    for (const [k, v] of Object.entries(exp)) {
+      assert.equal(pCard[k], v, `Expected ${k}=${v} for ${id}, got ${pCard[k]}`);
+    }
+    if (id === initOnlyId) {
+      assert.equal(histSnap.maintenanceSummary.items.find(i => i.id === 'oil').lastDate, '');
+    }
+    if (id === zeroRealId) {
+      const zeroOil = histSnap.maintenanceSummary.items.find(i => i.id === 'oil');
+      assert.equal(zeroOil.lastKm, 0);
+      assert.equal(zeroOil.lastDate, '2026-11-20');
+    }
+    if (id === dayKmId) {
+      assert(pCard.remainingDays < 0, 'Day+Km override must report negative remainingDays when calendar expired');
+    }
+  }
+
   console.log('PASS test-fleet-service-lifecycle-180.mjs');
 } finally {
   await runtime.dispose();

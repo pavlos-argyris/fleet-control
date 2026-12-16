@@ -990,9 +990,16 @@
           : item.status === 'unknown' ? 'Δεν έχει καταχωριστεί' : 'Χωρίς όριο');
         const parts = [];
         if (item.status === 'unknown') {
-          parts.push('Δεν υπάρχει επιβεβαιωμένη καταχώρηση στο ιστορικό');
+          parts.push(item.needsReview ? 'Απαιτείται έλεγχος ιστορικού' : 'Δεν υπάρχει επιβεβαιωμένη καταχώρηση στο ιστορικό');
         } else if (item.status === 'no_limit' || item.status === 'none') {
           parts.push('Χωρίς ενεργό όριο χλμ. ή ημερών');
+        } else if (item.triggerReason === 'days' && item.remainingKm != null && item.remainingKm > 0) {
+          parts.push(item.remainingDays < 0
+            ? `Ημερολογιακό όριο: εκπρόθεσμο ${Math.abs(item.remainingDays)} ημ.`
+            : (item.remainingDays === 0
+              ? 'Ημερολογιακό όριο: έληξε σήμερα'
+              : `Ημερολογιακό όριο: απομένουν ${item.remainingDays} ημ.`));
+          parts.push(`Υπόλοιπο ${item.remainingKm.toLocaleString('el-GR')} χλμ.`);
         } else {
           if (item.remainingKm != null) {
             parts.push(item.remainingKm < 0
@@ -1013,6 +1020,9 @@
         }
         const pct = Math.max(0, Math.min(100, Number(item.progressPct) || 0));
         const srcLabel = sourceLabels[item.source] || 'Κεντρική ρύθμιση';
+        const reviewNote = item.needsReview && item.reviewMessage
+          ? `<div class="sb-maint-review">${esc(item.reviewMessage)}</div>`
+          : '';
         return `<div class="sb-maint-card" data-maint-id="${esc(item.id)}" data-status="${esc(item.status)}">
           <div class="sb-maint-body">
             <div class="sb-maint-top">
@@ -1020,6 +1030,7 @@
               <span class="sb-source-pill">${esc(srcLabel)}</span>
             </div>
             <small>${esc(parts.join(' · '))}</small>
+            ${reviewNote}
             <div class="sb-maint-progress" aria-hidden="true"><span style="width:${pct}%"></span></div>
           </div>
           <span class="sb-status-pill ${esc(item.status || 'ok')}">${esc(badgeText)}</span>
@@ -1046,26 +1057,37 @@
       </svg>`;
       hero.append(ringWrap);
 
+      const reasonBanner = doc.createElement('p');
+      reasonBanner.id = 'sbDetailStatusReason';
+      reasonBanner.className = 'sb-detail-status-reason';
+      reasonBanner.hidden = true;
+      hero.after(reasonBanner);
+
       const syncSummaryWidgets = () => {
         const curKmText = doc.getElementById('detailCurrentKm')?.textContent || '—';
         const kmSub = doc.getElementById('sbDetailKm');
         if (kmSub && kmSub.textContent !== curKmText) kmSub.textContent = curKmText;
 
-        const bike = root.FleetSlateData?.getBike?.(root.FleetSlateData?.getActiveBikeId?.());
+        const activeId = root.FleetSlateData?.getActiveBikeId?.();
+        const bike = root.FleetSlateData?.getPreparedBike?.(activeId) || root.FleetSlateData?.getBike?.(activeId);
         const ringNum = doc.getElementById('sbSummaryRingNum');
         const ringUnit = doc.getElementById('sbSummaryRingUnit');
         const ringFill = doc.getElementById('sbSummaryRingFill');
+        const reasonEl = doc.getElementById('sbDetailStatusReason');
         if (!ringNum || !ringFill) return;
         if (bike) {
           const st = root.FleetSlateData.getStatus(bike);
           const pct = Number.isFinite(st.progressPct) ? Math.max(0, Math.min(100, st.progressPct)) : 0;
           let numText = '—';
           let unitText = 'χλμ.';
-          if (st.remainingKm != null) {
-            numText = Math.abs(Math.round(Number(st.remainingKm))).toLocaleString('el-GR');
-          } else if (st.remainingDays != null) {
+          if (st.key === 'unknown' && st.primaryNeedsReview) {
+            numText = '!';
+            unitText = 'έλεγχος';
+          } else if ((st.triggerReason === 'days' || st.remainingKm == null) && st.remainingDays != null) {
             numText = String(Math.abs(Math.round(Number(st.remainingDays))));
             unitText = 'ημ.';
+          } else if (st.remainingKm != null) {
+            numText = Math.abs(Math.round(Number(st.remainingKm))).toLocaleString('el-GR');
           } else if (st.key === 'unknown') {
             unitText = 'άγνωστο';
           }
@@ -1073,6 +1095,23 @@
           if (ringNum.textContent !== numText) ringNum.textContent = numText;
           if (ringUnit && ringUnit.textContent !== unitText) ringUnit.textContent = unitText;
           if (ringFill.getAttribute('stroke-dasharray') !== dash) ringFill.setAttribute('stroke-dasharray', dash);
+          if (reasonEl) {
+            const showCalendarReason = st.triggerReason === 'days' && st.remainingKm != null && st.remainingKm > 0;
+            const showReviewReason = Boolean(st.summary?.needsReview && st.reviewMessage);
+            if (showReviewReason) {
+              reasonEl.hidden = false;
+              reasonEl.dataset.kind = st.key === 'unknown' ? 'review' : 'warn';
+              reasonEl.textContent = showCalendarReason ? `${st.message} · ${st.reviewMessage}` : st.reviewMessage;
+            } else if (showCalendarReason) {
+              reasonEl.hidden = false;
+              reasonEl.dataset.kind = st.key === 'overdue' ? 'danger' : 'warn';
+              reasonEl.textContent = st.message;
+            } else {
+              reasonEl.hidden = true;
+              reasonEl.textContent = '';
+              delete reasonEl.dataset.kind;
+            }
+          }
         }
       };
 
@@ -1360,7 +1399,7 @@
       const bikes = root.FleetSlateData?.getBikes?.() || [];
       let need = 0;
       bikes.forEach(b => {
-        const key = b.maintenanceSummary?.statusKey || root.FleetSlateData?.getStatus?.(b)?.key;
+        const key = root.FleetSlateData?.getStatus?.(b)?.key || b.maintenanceSummary?.statusKey;
         if (key === 'soon' || key === 'urgent' || key === 'overdue') need++;
       });
       const workshop = getWorkshopBikes().length;

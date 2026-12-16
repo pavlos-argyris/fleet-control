@@ -94,8 +94,24 @@
     return Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 86400000);
   }
 
+  const INITIAL_ENTRY_RE = /^αρχικ(?:η|ο|ες)\s+(?:ενδειξ\S*|καταχωρ\S*|εγγραφ\S*|τιμ\S*)/u;
+  const ODOMETER_RESET_RE = /αλλαγ[ηή]\s+κοντ[εέ]ρ|αντικατ[αά]στασ[ηή]\s+κοντ[εέ]ρ|ν[εέ]ο\s+κοντ[εέ]ρ|μηδενισμ[οό]ς\s+(?:χλμ|κοντ[εέ]ρ|οδ[οό]μ)|odometer\s*(?:reset|replace\S*|swap|new)|cluster\s*replace\S*|speedometer\s*replace\S*/iu;
+
   function isNonNegInt(v) {
     return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= MAX_KM;
+  }
+
+  function parseKm(value) {
+    if (typeof value === 'number') {
+      return Number.isSafeInteger(value) && value >= 0 && value <= MAX_KM ? value : null;
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      const n = Number(trimmed);
+      return Number.isSafeInteger(n) && n >= 0 && n <= MAX_KM ? n : null;
+    }
+    return null;
   }
 
   function normalizeTierInput(raw) {
@@ -353,11 +369,30 @@
 
   function selectTier(tiers, currentKm) {
     if (!Array.isArray(tiers) || !tiers.length) return null;
-    if (!isNonNegInt(currentKm)) return null;
+    const km = parseKm(currentKm);
+    if (km === null) return null;
     for (const tier of tiers) {
-      if (currentKm >= tier.fromKm && (tier.toKm === null || currentKm <= tier.toKm)) return tier;
+      if (km >= tier.fromKm && (tier.toKm === null || km <= tier.toKm)) return tier;
     }
     return null;
+  }
+
+  function isInitialServiceEntry(entry) {
+    if (!entry || entry.type !== 'service') return false;
+    if (entry.serviceLifecycle?.completion || entry.completion) return false;
+    if (
+      Array.isArray(entry.confirmedWork) &&
+      entry.confirmedWork.some(w => Array.isArray(w?.provenance) && w.provenance.some(p => p?.source === 'invoice'))
+    ) {
+      return false;
+    }
+    const foldedNotes = foldText(entry.notes || '');
+    if (foldedNotes) return INITIAL_ENTRY_RE.test(foldedNotes);
+    const tasks = Array.isArray(entry.tasks)
+      ? entry.tasks.map(t => (typeof t === 'string' ? foldText(t) : '')).filter(Boolean)
+      : [];
+    if (tasks.length > 0 && tasks.every(t => INITIAL_ENTRY_RE.test(t))) return true;
+    return false;
   }
 
   function isConfirmedServiceEntry(entry) {
@@ -366,7 +401,7 @@
     const phase = entry.lifecycle || entry.serviceLifecycle?.phase || '';
     if (phase === 'cancelled') return false;
     if (phase === 'planned' || phase === 'in_workshop' || phase === 'received') {
-      if (!entry.serviceLifecycle?.completion) return false;
+      if (!entry.serviceLifecycle?.completion && !entry.completion) return false;
     }
     return true;
   }
@@ -388,7 +423,7 @@
 
   function entryMatchesCategory(entry, category) {
     if (!isConfirmedServiceEntry(entry)) return false;
-    const manualFields = entry.serviceLifecycle?.manualFields || {};
+    const manualFields = entry.manualFields || entry.serviceLifecycle?.manualFields || {};
     const labels = entryConfirmedLabels(entry);
     if (category.id === 'oil') {
       if (manualFields.oilChanged === true) return entry.oilChanged === true;
@@ -414,35 +449,399 @@
     });
   }
 
-  function findLastCategoryEntry(bike, category) {
-    const history = Array.isArray(bike?.history) ? bike.history : null;
-    if (!history) {
-      if (category.id === 'oil' && Number(bike?.lastServiceKm) > 0) {
-        return { km: Number(bike.lastServiceKm), date: '', inferredFromBikeCard: true };
-      }
-      if (category.id === 'major' && bike?.hasMajorService && Number(bike?.lastMajorServiceKm) > 0) {
-        return { km: Number(bike.lastMajorServiceKm), date: '', inferredFromBikeCard: true };
-      }
-      return null;
+  function entryMatchesCategorySignal(entry, category) {
+    if (!entry || entry.type !== 'service') return false;
+    const manualFields = entry.manualFields || entry.serviceLifecycle?.manualFields || {};
+    const labels = entryConfirmedLabels(entry);
+    if (category.id === 'oil') {
+      if (manualFields.oilChanged === true) return entry.oilChanged === true;
+      if (entry.oilChanged === true) return true;
+      return labels.some(isOilTask);
     }
-    const matching = history
-      .filter(entry => entryMatchesCategory(entry, category))
+    if (category.id === 'major') {
+      if (manualFields.majorService === true) return entry.majorService === true;
+      if (entry.majorService === true) return true;
+      const majorTerms = category.terms?.length ? category.terms : ['μεγάλο service', 'μεγαλο service', 'major service'];
+      return labels.some(label => {
+        const folded = foldText(label);
+        return majorTerms.some(term => folded.includes(foldText(term)));
+      });
+    }
+    const terms = Array.isArray(category.terms) && category.terms.length ? category.terms : [category.name];
+    return labels.some(label => {
+      const folded = foldText(label);
+      return terms.some(term => {
+        const fTerm = foldText(term);
+        return fTerm && folded.includes(fTerm);
+      });
+    });
+  }
+
+  function hasExplicitResetSignal(entry) {
+    if (!entry) return false;
+    if (ODOMETER_RESET_RE.test(foldText(entry.notes || ''))) return true;
+    if (Array.isArray(entry.tasks) && entry.tasks.some(t => typeof t === 'string' && ODOMETER_RESET_RE.test(foldText(t)))) {
+      return true;
+    }
+    if (Array.isArray(entry.kmAcknowledgments)) {
+      for (const ack of entry.kmAcknowledgments) {
+        if (ack && typeof ack.reason === 'string' && ODOMETER_RESET_RE.test(foldText(ack.reason))) return true;
+      }
+    }
+    return false;
+  }
+
+  function findAcknowledgmentForPair(olderEntry, newerEntry) {
+    const acks = Array.isArray(newerEntry?.kmAcknowledgments) ? newerEntry.kmAcknowledgments : [];
+    if (!acks.length) return null;
+    const olderId = String(olderEntry?.id || '');
+    const newerId = String(newerEntry?.id || '');
+    const olderDate = parseDate(olderEntry?.date);
+    const newerDate = parseDate(newerEntry?.date);
+    const olderKm = parseKm(olderEntry?.km);
+    const newerKm = parseKm(newerEntry?.km);
+    if (!olderId || !newerId || !olderDate || !newerDate || olderKm === null || newerKm === null) return null;
+    const expectedSig = JSON.stringify([olderId, olderDate, olderKm, newerId, newerDate, newerKm]);
+    for (const ack of acks) {
+      if (!ack || typeof ack.signature !== 'string') continue;
+      if (ack.signature === expectedSig) return ack;
+      try {
+        const parsed = JSON.parse(ack.signature);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === 6 &&
+          String(parsed[0]) === olderId &&
+          parseDate(parsed[1]) === olderDate &&
+          Number(parsed[2]) === olderKm &&
+          String(parsed[3]) === newerId &&
+          parseDate(parsed[4]) === newerDate &&
+          Number(parsed[5]) === newerKm
+        ) {
+          return ack;
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  function findLatestExplicitReset(bike) {
+    const history = Array.isArray(bike?.history) ? bike.history : [];
+    const chronological = history
+      .filter(e => {
+        if (!e) return false;
+        const phase = e.lifecycle || e.serviceLifecycle?.phase || '';
+        if (phase === 'cancelled') return false;
+        if (e.type === 'service' && isInitialServiceEntry(e)) return false;
+        return Boolean(parseDate(e.date)) && parseKm(e.km) !== null;
+      })
+      .slice()
       .sort((a, b) =>
-        parseDate(b.date).localeCompare(parseDate(a.date)) ||
-        (Number(b.km) || 0) - (Number(a.km) || 0) ||
-        String(b.createdAt || '').localeCompare(String(a.createdAt || '')) ||
-        String(b.id || '').localeCompare(String(a.id || ''))
+        parseDate(a.date).localeCompare(parseDate(b.date)) ||
+        (parseKm(a.km) ?? 0) - (parseKm(b.km) ?? 0) ||
+        String(a.createdAt || '').localeCompare(String(b.createdAt || '')) ||
+        String(a.id || '').localeCompare(String(b.id || ''))
       );
-    return matching[0] || null;
+
+    let runningMaxKm = null;
+    let latestReset = null;
+    for (const e of chronological) {
+      const km = parseKm(e.km);
+      const resetAck = Array.isArray(e.kmAcknowledgments) &&
+        e.kmAcknowledgments.some(ack => ack && typeof ack.reason === 'string' && ODOMETER_RESET_RE.test(foldText(ack.reason)));
+      if (hasExplicitResetSignal(e) && ((runningMaxKm !== null && km < runningMaxKm) || resetAck)) {
+        latestReset = {
+          entry: e,
+          date: parseDate(e.date),
+          km,
+          prevMaxKm: runningMaxKm
+        };
+        runningMaxKm = km;
+      } else {
+        runningMaxKm = runningMaxKm === null ? km : Math.max(runningMaxKm, km);
+      }
+    }
+    return latestReset;
+  }
+
+  function sortEntriesByDateDesc(entries) {
+    return entries.slice().sort((a, b) =>
+      parseDate(b.date).localeCompare(parseDate(a.date)) ||
+      (parseKm(b.km) ?? -1) - (parseKm(a.km) ?? -1) ||
+      String(b.createdAt || '').localeCompare(String(a.createdAt || '')) ||
+      String(b.id || '').localeCompare(String(a.id || ''))
+    );
+  }
+
+  function sortEntriesByKmDesc(entries) {
+    return entries.slice().sort((a, b) =>
+      (parseKm(b.km) ?? -1) - (parseKm(a.km) ?? -1) ||
+      parseDate(b.date).localeCompare(parseDate(a.date)) ||
+      String(b.createdAt || '').localeCompare(String(a.createdAt || '')) ||
+      String(b.id || '').localeCompare(String(a.id || ''))
+    );
+  }
+
+  function makeAnchor(fields) {
+    return {
+      entry: null,
+      km: null,
+      date: '',
+      isBaseline: false,
+      inferredFromBikeCard: false,
+      kmUnusable: false,
+      odometerReset: false,
+      needsReview: false,
+      reviewCode: '',
+      reviewMessage: '',
+      ...fields
+    };
+  }
+
+  function hasUnconfirmedOrCancelledAt(history, category, targetKm) {
+    if (targetKm === null) return false;
+    return history.some(e =>
+      e &&
+      e.type === 'service' &&
+      !isConfirmedServiceEntry(e) &&
+      parseKm(e.km) === targetKm &&
+      entryMatchesCategorySignal(e, category)
+    );
+  }
+
+  function resolveCategoryAnchor(bike, category) {
+    const history = Array.isArray(bike?.history) ? bike.history : null;
+    const currentKm = parseKm(bike?.currentKm);
+
+    if (!history) {
+      if (category.id === 'oil') {
+        const cardOilKm = parseKm(bike?.lastServiceKm);
+        if (cardOilKm !== null && cardOilKm > 0) {
+          return makeAnchor({ km: cardOilKm, date: '', inferredFromBikeCard: true });
+        }
+      }
+      if (category.id === 'major' && bike?.hasMajorService) {
+        const cardMajorKm = parseKm(bike?.lastMajorServiceKm);
+        if (cardMajorKm !== null) {
+          return makeAnchor({ km: cardMajorKm, date: '', inferredFromBikeCard: true });
+        }
+      }
+      return makeAnchor({});
+    }
+
+    const matching = history.filter(entry => entryMatchesCategory(entry, category));
+    const realEntries = matching.filter(entry => !isInitialServiceEntry(entry));
+    const initialEntries = matching.filter(entry => isInitialServiceEntry(entry));
+
+    if (realEntries.length === 0) {
+      if (initialEntries.length > 0) {
+        const sortedInit = initialEntries.slice().sort((a, b) =>
+          (parseKm(b.km) ?? -1) - (parseKm(a.km) ?? -1) ||
+          parseDate(b.date).localeCompare(parseDate(a.date)) ||
+          String(b.createdAt || '').localeCompare(String(a.createdAt || '')) ||
+          String(b.id || '').localeCompare(String(a.id || ''))
+        );
+        const init = sortedInit[0];
+        // Never fabricate a calendar service date from an initial baseline entry.
+        return makeAnchor({ entry: init, km: parseKm(init.km), date: '', isBaseline: true });
+      }
+      if (category.id === 'major' && bike?.hasMajorService) {
+        const cardMajorKm = parseKm(bike?.lastMajorServiceKm);
+        if (cardMajorKm !== null && !hasUnconfirmedOrCancelledAt(history, category, cardMajorKm)) {
+          return makeAnchor({ km: cardMajorKm, date: '', inferredFromBikeCard: true });
+        }
+      }
+      if (category.id === 'oil') {
+        const cardOilKm = parseKm(bike?.lastServiceKm);
+        if (cardOilKm !== null && cardOilKm > 0 && !hasUnconfirmedOrCancelledAt(history, category, cardOilKm)) {
+          return makeAnchor({ km: cardOilKm, date: '', inferredFromBikeCard: true });
+        }
+      }
+      return makeAnchor({});
+    }
+
+    let pool = realEntries;
+    let odometerReset = false;
+    const explicitReset = findLatestExplicitReset(bike);
+
+    if (explicitReset) {
+      const postReset = realEntries.filter(e => {
+        const d = parseDate(e.date);
+        const k = parseKm(e.km);
+        if (d > explicitReset.date) return true;
+        if (d === explicitReset.date) {
+          return e.id === explicitReset.entry.id ||
+            (k !== null && explicitReset.prevMaxKm !== null && k < explicitReset.prevMaxKm);
+        }
+        return false;
+      });
+      if (currentKm !== null && explicitReset.prevMaxKm !== null && currentKm >= explicitReset.prevMaxKm) {
+        const chosen = sortEntriesByDateDesc(postReset.length ? postReset : realEntries)[0];
+        return makeAnchor({
+          entry: chosen,
+          km: parseKm(chosen.km),
+          date: parseDate(chosen.date),
+          kmUnusable: true,
+          odometerReset: true,
+          needsReview: true,
+          reviewCode: 'odometer_reset_mismatch',
+          reviewMessage: 'Εντοπίστηκε αλλαγή/μηδενισμός κοντέρ, αλλά τα τρέχοντα χλμ. παραμένουν στην παλιά ένδειξη — απαιτείται έλεγχος.'
+        });
+      }
+      if (postReset.length === 0) {
+        const chosen = sortEntriesByDateDesc(realEntries)[0];
+        return makeAnchor({
+          entry: chosen,
+          km: parseKm(chosen.km),
+          date: parseDate(chosen.date),
+          kmUnusable: true,
+          odometerReset: true,
+          needsReview: true,
+          reviewCode: 'odometer_below_last_service',
+          reviewMessage: 'Τα τρέχοντα χλμ. είναι χαμηλότερα από την τελευταία καταχωρισμένη εργασία μετά από αλλαγή κοντέρ — απαιτείται έλεγχος.'
+        });
+      }
+      pool = postReset;
+      odometerReset = true;
+    } else if (currentKm !== null) {
+      const above = realEntries.filter(e => {
+        const k = parseKm(e.km);
+        return k !== null && k > currentKm;
+      });
+      const within = realEntries.filter(e => {
+        const k = parseKm(e.km);
+        return k === null || k <= currentKm;
+      });
+      if (above.length > 0 && within.length === 0) {
+        const chosen = sortEntriesByDateDesc(realEntries)[0];
+        return makeAnchor({
+          entry: chosen,
+          km: parseKm(chosen.km),
+          date: parseDate(chosen.date),
+          kmUnusable: true,
+          needsReview: true,
+          reviewCode: 'odometer_below_last_service',
+          reviewMessage: 'Τα τρέχοντα χλμ. είναι χαμηλότερα από τα χλμ. της τελευταίας εργασίας — απαιτείται έλεγχος οδομέτρου.'
+        });
+      }
+      if (above.length > 0 && within.length > 0) {
+        const latestAboveDate = parseDate(sortEntriesByDateDesc(above)[0]?.date);
+        const afterAbove = within.filter(e => parseDate(e.date) >= latestAboveDate);
+        if (afterAbove.length > 0) {
+          pool = afterAbove;
+          odometerReset = true;
+        } else {
+          const chosen = sortEntriesByDateDesc(realEntries)[0];
+          return makeAnchor({
+            entry: chosen,
+            km: parseKm(chosen.km),
+            date: parseDate(chosen.date),
+            kmUnusable: true,
+            needsReview: true,
+            reviewCode: 'odometer_below_last_service',
+            reviewMessage: 'Τα τρέχοντα χλμ. είναι χαμηλότερα από τη νεότερη καταχωρισμένη εργασία — απαιτείται έλεγχος.'
+          });
+        }
+      }
+    }
+
+    const byDate = sortEntriesByDateDesc(pool)[0];
+    const withKm = pool.filter(e => parseKm(e.km) !== null);
+    const byKm = withKm.length ? sortEntriesByKmDesc(withKm)[0] : null;
+    const byDateKm = parseKm(byDate?.km);
+    const byKmKm = parseKm(byKm?.km);
+
+    if (!byKm || byDate.id === byKm.id || byDateKm === null || byDateKm >= byKmKm) {
+      return makeAnchor({
+        entry: byDate,
+        km: byDateKm,
+        date: parseDate(byDate?.date),
+        odometerReset
+      });
+    }
+
+    // Date-vs-km inversion: parseDate(byDate.date) > parseDate(byKm.date) && byDateKm < byKmKm
+    const isAcknowledged = Boolean(findAcknowledgmentForPair(byKm, byDate));
+    let storedKm = null;
+    if (category.id === 'oil') {
+      const cardOil = parseKm(bike?.lastServiceKm);
+      if (cardOil !== null) {
+        if (cardOil > 0 || (byDateKm === 0 && Number(bike?.nextServiceKm) === Number(bike?.intervalKm))) {
+          storedKm = cardOil;
+        }
+      }
+    } else if (category.id === 'major' && bike?.hasMajorService) {
+      storedKm = parseKm(bike?.lastMajorServiceKm);
+    }
+
+    if (storedKm !== null && storedKm === byDateKm && storedKm !== byKmKm) {
+      return makeAnchor({
+        entry: byDate,
+        km: byDateKm,
+        date: parseDate(byDate.date),
+        odometerReset,
+        needsReview: !isAcknowledged,
+        reviewCode: isAcknowledged ? '' : 'chronology_km_date_mismatch',
+        reviewMessage: isAcknowledged
+          ? ''
+          : `Ασυμφωνία ημερομηνίας/χιλιομέτρων (${formatDateGr(byDate.date)} · ${byDateKm.toLocaleString('el-GR')} χλμ. vs ${formatDateGr(byKm.date)} · ${byKmKm.toLocaleString('el-GR')} χλμ.) — ελέγξτε το ιστορικό.`
+      });
+    }
+
+    if (storedKm !== null && storedKm === byKmKm) {
+      return makeAnchor({
+        entry: byKm,
+        km: byKmKm,
+        date: parseDate(byKm.date),
+        odometerReset,
+        needsReview: !isAcknowledged,
+        reviewCode: isAcknowledged ? '' : 'chronology_km_date_mismatch',
+        reviewMessage: isAcknowledged
+          ? ''
+          : `Νεότερη ημερομηνία (${formatDateGr(byDate.date)}) με χαμηλότερα χλμ. (${byDateKm.toLocaleString('el-GR')} χλμ.) από τον καταχωρισμένο κύκλο (${byKmKm.toLocaleString('el-GR')} χλμ.) — ελέγξτε την ημερομηνία στο ιστορικό.`
+      });
+    }
+
+    if (byKmKm - byDateKm > 10000 && byDateKm < byKmKm * 0.5 && !isAcknowledged) {
+      return makeAnchor({
+        entry: byDate,
+        km: byDateKm,
+        date: parseDate(byDate.date),
+        kmUnusable: true,
+        needsReview: true,
+        reviewCode: 'unresolved_km_date_conflict',
+        reviewMessage: `Μεγάλη απόκλιση χιλιομέτρων μεταξύ ${formatDateGr(byKm.date)} (${byKmKm.toLocaleString('el-GR')} χλμ.) και ${formatDateGr(byDate.date)} (${byDateKm.toLocaleString('el-GR')} χλμ.) — απαιτείται έλεγχος.`
+      });
+    }
+
+    return makeAnchor({
+      entry: byKm,
+      km: byKmKm,
+      date: parseDate(byKm.date),
+      odometerReset,
+      needsReview: !isAcknowledged,
+      reviewCode: isAcknowledged ? '' : 'chronology_km_date_mismatch',
+      reviewMessage: isAcknowledged
+        ? ''
+        : `Νεότερη ημερομηνία (${formatDateGr(byDate.date)}) με χαμηλότερα χλμ. (${byDateKm.toLocaleString('el-GR')} χλμ.) από τα ${byKmKm.toLocaleString('el-GR')} χλμ. — ελέγξτε το ιστορικό.`
+    });
+  }
+
+  function findLastCategoryEntry(bike, category) {
+    const anchor = resolveCategoryAnchor(bike, category);
+    if (anchor.entry) return anchor.entry;
+    if (anchor.inferredFromBikeCard && anchor.km !== null) {
+      return { km: anchor.km, date: '', inferredFromBikeCard: true };
+    }
+    return null;
   }
 
   function evaluateCategoryForBike(bike, category, effectiveConfig, todayAthens) {
-    const currentKm = isNonNegInt(Number(bike?.currentKm)) ? Number(bike.currentKm) : null;
+    const currentKm = parseKm(bike?.currentKm);
     const tiers = Array.isArray(effectiveConfig.tiers) ? effectiveConfig.tiers : [];
     const source = effectiveConfig.source || 'central';
-    const lastEntry = findLastCategoryEntry(bike, category);
-    const lastDate = parseDate(lastEntry?.date);
-    const lastKm = lastEntry && isNonNegInt(Number(lastEntry.km)) ? Number(lastEntry.km) : null;
+    const anchor = resolveCategoryAnchor(bike, category);
+    const lastDate = parseDate(anchor.date);
+    const lastKm = anchor.km;
 
     let activeTier = null;
     let uncovered = false;
@@ -471,6 +870,14 @@
         progressPct: 0,
         uncovered: false,
         unknown: false,
+        kmStatus: null,
+        daysStatus: null,
+        triggerReason: 'none',
+        isBaseline: Boolean(anchor.isBaseline),
+        odometerReset: Boolean(anchor.odometerReset),
+        needsReview: false,
+        reviewCode: '',
+        reviewMessage: '',
         status: 'no_limit',
         statusLabel: 'Απενεργοποιημένο'
       };
@@ -486,6 +893,22 @@
         fromKm: 0,
         toKm: null,
         everyKm: Math.round(Number(bike.intervalKm)),
+        everyDays: 0,
+        warnKm: DEFAULT_WARN_KM,
+        warnDays: 0
+      };
+    } else if (
+      category.id === 'major' &&
+      source === 'central' &&
+      (lastKm !== null || bike?.hasMajorService || (parseKm(bike?.nextMajorServiceKm) ?? 0) > 0 || (parseKm(bike?.majorServiceTargetKm) ?? 0) > 0)
+    ) {
+      const storedLast = parseKm(bike?.lastMajorServiceKm);
+      const storedTarget = parseKm(bike?.nextMajorServiceKm) ?? parseKm(bike?.majorServiceTargetKm) ?? 0;
+      const majorEveryKm = (storedLast !== null && storedTarget > storedLast) ? (storedTarget - storedLast) : 10000;
+      activeTier = {
+        fromKm: 0,
+        toKm: null,
+        everyKm: majorEveryKm,
         everyDays: 0,
         warnKm: DEFAULT_WARN_KM,
         warnDays: 0
@@ -521,6 +944,14 @@
         progressPct: 0,
         uncovered,
         unknown: false,
+        kmStatus: null,
+        daysStatus: null,
+        triggerReason: 'none',
+        isBaseline: Boolean(anchor.isBaseline),
+        odometerReset: Boolean(anchor.odometerReset),
+        needsReview: false,
+        reviewCode: '',
+        reviewMessage: '',
         status: 'no_limit',
         statusLabel: uncovered ? 'Εκτός κλίμακας' : 'Χωρίς όριο'
       };
@@ -530,9 +961,20 @@
     let remainingKm = null;
     let dueKm = null;
     let kmProgress = 0;
+    let needsReview = Boolean(anchor.needsReview);
+    let reviewCode = anchor.reviewCode || '';
+    let reviewMessage = anchor.reviewMessage || '';
+
     if (everyKm > 0) {
-      if (currentKm === null || lastKm === null) {
+      if (anchor.kmUnusable || currentKm === null || lastKm === null) {
         kmStatus = 'unknown';
+      } else if (currentKm < lastKm) {
+        kmStatus = 'unknown';
+        needsReview = true;
+        if (!reviewCode) reviewCode = 'odometer_below_last_service';
+        if (!reviewMessage) {
+          reviewMessage = 'Τα τρέχοντα χλμ. είναι χαμηλότερα από την τελευταία εργασία — απαιτείται έλεγχος.';
+        }
       } else {
         dueKm = lastKm + everyKm;
         remainingKm = dueKm - currentKm;
@@ -569,9 +1011,22 @@
     else if ((everyKm > 0 && kmStatus === 'unknown') || (everyDays > 0 && daysStatus === 'unknown')) status = 'unknown';
     else status = 'ok';
 
+    let triggerReason = 'none';
+    if (status === 'overdue') {
+      triggerReason = kmStatus === 'overdue' && daysStatus === 'overdue' ? 'both'
+        : (daysStatus === 'overdue' ? 'days' : 'km');
+    } else if (status === 'soon') {
+      triggerReason = kmStatus === 'soon' && daysStatus === 'soon' ? 'both'
+        : (daysStatus === 'soon' ? 'days' : 'km');
+    } else if (status === 'unknown') {
+      triggerReason = needsReview ? 'review' : 'unknown';
+    } else if (status === 'ok') {
+      triggerReason = everyKm > 0 ? 'km' : (everyDays > 0 ? 'days' : 'none');
+    }
+
     const statusLabel = status === 'overdue' ? 'Εκπρόθεσμο'
       : status === 'soon' ? 'Πλησιάζει'
-      : status === 'unknown' ? 'Άγνωστο'
+      : status === 'unknown' ? (needsReview ? 'Προς έλεγχο' : 'Άγνωστο')
       : 'Εντάξει';
 
     const progressPct = status === 'overdue' ? 100 : status === 'unknown' ? 0 : Math.max(kmProgress, daysProgress);
@@ -599,6 +1054,14 @@
       progressPct,
       uncovered: false,
       unknown: status === 'unknown',
+      kmStatus,
+      daysStatus,
+      triggerReason,
+      isBaseline: Boolean(anchor.isBaseline),
+      odometerReset: Boolean(anchor.odometerReset),
+      needsReview,
+      reviewCode,
+      reviewMessage,
       status,
       statusLabel
     };
@@ -709,6 +1172,11 @@
       const ra = severityRank(a.status);
       const rb = severityRank(b.status);
       if (ra !== rb) return ra - rb;
+      if (a.triggerReason === 'days' && b.triggerReason === 'days') {
+        const da = a.remainingDays ?? Infinity;
+        const db = b.remainingDays ?? Infinity;
+        if (da !== db) return da - db;
+      }
       const ka = a.remainingKm ?? Infinity;
       const kb = b.remainingKm ?? Infinity;
       if (ka !== kb) return ka - kb;
@@ -723,15 +1191,24 @@
     const primary = ranked[0] || items.find(i => i.id === 'oil') || items[0] || null;
     let statusKey = primary ? primary.status : 'unknown';
     if (statusKey === 'no_limit') statusKey = 'unknown';
-    if (statusKey === 'soon' && primary?.remainingKm != null && primary.remainingKm > 0 && primary.remainingKm <= DEFAULT_URGENT_KM) {
+    if (
+      statusKey === 'soon' &&
+      primary?.kmStatus === 'soon' &&
+      primary?.remainingKm != null &&
+      primary.remainingKm > 0 &&
+      primary.remainingKm <= DEFAULT_URGENT_KM
+    ) {
       statusKey = 'urgent';
     }
 
+    const primaryNeedsReview = Boolean(primary?.needsReview);
+    const reviewItem = primary?.needsReview ? primary : (active.find(it => it.needsReview) || null);
+    const needsReview = Boolean(reviewItem);
     const statusLabel = statusKey === 'overdue' ? 'Εκπρόθεσμο'
       : statusKey === 'urgent' ? 'Άμεσα'
       : statusKey === 'soon' ? 'Πλησιάζει'
       : statusKey === 'ok' ? 'Εντάξει'
-      : 'Δεν έχει καταχωριστεί';
+      : primaryNeedsReview ? 'Προς έλεγχο' : 'Δεν έχει καταχωριστεί';
 
     const history = Array.isArray(bike?.history) ? bike.history : [];
     const workshopPhase = history.some(e => e.type === 'service' && (e.workshopPhase === 'in_workshop' || e.serviceLifecycle?.phase === 'in_workshop'))
@@ -748,6 +1225,13 @@
       progressPct: primary?.progressPct ?? 0,
       primaryCategoryId: primary?.id || '',
       primaryCategoryName: primary?.name || '',
+      primaryTriggerReason: primary?.triggerReason || 'none',
+      primaryKmStatus: primary?.kmStatus || null,
+      primaryDaysStatus: primary?.daysStatus || null,
+      needsReview,
+      primaryNeedsReview,
+      reviewCode: reviewItem?.reviewCode || '',
+      reviewMessage: reviewItem?.reviewMessage || '',
       items,
       mileageCheck,
       workshopPhase,
@@ -755,20 +1239,28 @@
     };
   }
 
+  function summaryForBike(bike, centralConfig, overrides, todayAthens, now) {
+    const ov = (overrides && overrides[bike.id]) || bike.maintenanceOverride;
+    return Array.isArray(bike.history)
+      ? evaluateBikeSummary(bike, centralConfig, ov, todayAthens, now)
+      : (bike.maintenanceSummary || evaluateBikeSummary(bike, centralConfig, ov, todayAthens, now));
+  }
+
   function summarizeFleet(bikes, centralConfig, overridesByBikeId, todayAthens, now = new Date()) {
     const list = Array.isArray(bikes) ? bikes : [];
     const overrides = overridesByBikeId || {};
-    let total = 0, okCount = 0, attentionCount = 0, overdueCount = 0, unknownCount = 0, staleMileageCount = 0;
+    let total = 0, okCount = 0, attentionCount = 0, overdueCount = 0, unknownCount = 0, reviewCount = 0, staleMileageCount = 0;
     for (const bike of list) {
       total++;
-      const summary = bike.maintenanceSummary || evaluateBikeSummary(bike, centralConfig, overrides[bike.id], todayAthens, now);
+      const summary = summaryForBike(bike, centralConfig, overrides, todayAthens, now);
       if (summary.statusKey === 'overdue') overdueCount++;
       else if (summary.statusKey === 'soon' || summary.statusKey === 'urgent') attentionCount++;
       else if (summary.statusKey === 'ok') okCount++;
       else unknownCount++;
+      if (summary.needsReview) reviewCount++;
       if (summary.mileageCheck?.stale) staleMileageCount++;
     }
-    return { total, okCount, attentionCount, overdueCount, unknownCount, staleMileageCount };
+    return { total, okCount, attentionCount, overdueCount, unknownCount, reviewCount, staleMileageCount };
   }
 
   function sortBikes(bikes, sortMode, centralConfig, overridesByBikeId, todayAthens) {
@@ -776,11 +1268,16 @@
     const overrides = overridesByBikeId || {};
     return list.sort((a, b) => {
       if (sortMode === 'priority') {
-        const sa = a.maintenanceSummary || evaluateBikeSummary(a, centralConfig, overrides[a.id], todayAthens);
-        const sb = b.maintenanceSummary || evaluateBikeSummary(b, centralConfig, overrides[b.id], todayAthens);
+        const sa = summaryForBike(a, centralConfig, overrides, todayAthens);
+        const sb = summaryForBike(b, centralConfig, overrides, todayAthens);
         const ra = severityRank(sa.statusKey);
         const rb = severityRank(sb.statusKey);
         if (ra !== rb) return ra - rb;
+        if (sa.primaryTriggerReason === 'days' && sb.primaryTriggerReason === 'days') {
+          const da = sa.remainingDays ?? Infinity;
+          const db = sb.remainingDays ?? Infinity;
+          if (da !== db) return da - db;
+        }
         const ka = sa.remainingKm ?? Infinity;
         const kb = sb.remainingKm ?? Infinity;
         if (ka !== kb) return ka - kb;
@@ -803,6 +1300,7 @@
     foldText,
     isOilTask,
     parseDate,
+    parseKm,
     formatDateGr,
     athensToday,
     diffDays,
@@ -811,8 +1309,10 @@
     validateCentralConfig,
     validateBikeOverride,
     selectTier,
+    isInitialServiceEntry,
     isConfirmedServiceEntry,
     entryMatchesCategory,
+    resolveCategoryAnchor,
     evaluateCategoryForBike,
     evaluateBikeMaintenance,
     evaluateMileageCheck,

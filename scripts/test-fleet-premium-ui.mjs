@@ -429,6 +429,68 @@ try {
   await assertNoOverflow('mobile bike parts 390');
   await screenshot('F5-mobile-390-bike-parts');
 
+  // 10. #189 Calendar expiry overriding positive km + purple stale mileage independence
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator('#detailBackButton').click();
+  await delay(100);
+  if (await page.locator('#detailView').isVisible()) {
+    await page.locator('#detailBackButton').click();
+  }
+  await card.waitFor();
+  const mpyBeforeOverride = await mpyCard.getAttribute('data-status');
+  assert.equal(mpyBeforeOverride, 'ok', 'ΜΡΥ 015 must start healthy before day-limit override');
+  await page.evaluate(async () => {
+    const bike = window.FleetSlateData.getBikes().find(b => b.name === 'ΜΡΥ 015');
+    if (!bike) throw new Error('ΜΡΥ 015 missing');
+    const rev = Number(bike.maintenanceOverride?.revision || 0);
+    await window.FleetFollowupAdapter.api('/api/admin/maintenance-settings/bike', {
+      method: 'POST',
+      body: {
+        bikeId: bike.id,
+        expectedRevision: rev,
+        overrides: {
+          oil: { mode: 'custom', tiers: [{ fromKm: 0, toKm: null, everyKm: 5000, everyDays: 1, warnKm: 300, warnDays: 1 }] }
+        },
+        localCategories: []
+      }
+    });
+    await window.FleetSlateData.syncNow(true);
+  });
+  await page.waitForFunction(() => {
+    const el = Array.from(document.querySelectorAll('#bikeList .bike-card')).find(c => c.textContent.includes('ΜΡΥ 015'));
+    return el && el.getAttribute('data-status') === 'overdue';
+  });
+  assert.match(await mpyCard.locator('.sb-tile-remaining').textContent(), /Εκπρόθεσμο\s+\d+\s+ημ\./);
+  assert.equal(await mpyCard.locator('.sb-mileage-stale-badge').count(), 1, 'Purple stale badge must stay independent when overdue by days');
+
+  await mpyCard.click();
+  await visible('#detailView');
+  assert.match(await page.locator('#detailRemaining').textContent(), /Πέρασε\s+\d+\s+ημ\./);
+  assert.equal((await page.locator('#sbSummaryRingUnit').textContent()).trim(), 'ημ.');
+  await visible('#sbDetailStatusReason');
+  const reasonText = await page.locator('#sbDetailStatusReason').textContent();
+  assert.match(reasonText, /ημερολογιακό όριο/);
+  assert.match(reasonText, /υπόλοιπο\s+[\d.]+\s+χλμ\./);
+
+  await page.locator('.ui-bike-tabs [data-ui-bike-tab="maintenance"]').click();
+  await page.locator('#sbMaintList [data-maint-id="oil"]').waitFor({ state: 'visible' });
+  assert.match(await page.locator('#sbMaintList [data-maint-id="oil"]').textContent(), /Ημερολογιακό όριο:/);
+
+  await page.evaluate(async () => {
+    const bike = window.FleetSlateData.getBikes().find(b => b.name === 'ΜΡΥ 015');
+    await window.FleetFollowupAdapter.api('/api/admin/maintenance-settings/bike', {
+      method: 'POST',
+      body: { bikeId: bike.id, expectedRevision: Number(bike.maintenanceOverride?.revision || 1), resetToCentral: true }
+    });
+    await window.FleetSlateData.syncNow(true);
+  });
+  await page.locator('#detailBackButton').click();
+  await card.waitFor();
+  await page.waitForFunction(() => {
+    const el = Array.from(document.querySelectorAll('#bikeList .bike-card')).find(c => c.textContent.includes('ΜΡΥ 015'));
+    return el && el.getAttribute('data-status') === 'ok';
+  });
+
   // Ensure zero runtime errors
   assert.deepEqual(runtimeErrors, []);
   console.log('PASS test-fleet-premium-ui.mjs: All Issue #180 & #183 UI, invoice items, supplier normalization, parts history, lifecycle, maintenance, invoice resolution, responsive (320-1920), and offline-check checks passed.');
