@@ -4,7 +4,6 @@ import { fleetError, readBody } from '../shared/protocol.js';
 import { requireFleetWorkspaceWrite, verifiedFleetWebRead } from '../auth/web-access.js';
 import { parseMultipartPdfUpload } from '../documents/folder-validation.js';
 import { r2KeyForSha256, requireActiveMachine } from '../documents/folder-storage.js';
-import { reconcileAndDispatchNotifications } from '../notifications/obligations-engine.js';
 import { extractKteoFromPdfBytes } from './kteo-extract.js';
 import {
   archiveKteoRecord,
@@ -26,7 +25,7 @@ function decodeSegment(value) {
   }
 }
 
-export async function routeFleetKteo(request, env, respond) {
+export async function routeFleetKteo(request, env, respond, notifyComplianceWrite) {
   const url = new URL(request.url);
   if (url.pathname !== prefix && !url.pathname.startsWith(prefix + '/')) return null;
   if (!kteoEnabled(env)) return respond({ error: 'unavailable' }, 404);
@@ -56,9 +55,7 @@ export async function routeFleetKteo(request, env, respond) {
   if (['POST', 'PATCH', 'PUT'].includes(request.method)) {
     if (!kteoWritesEnabled(env)) return respond({ error: 'unavailable' }, 404);
     const auth = await requireFleetWorkspaceWrite(request, env);
-    const notifyHook = notificationsEnabled(env)
-      ? (e, mId) => reconcileAndDispatchNotifications(e, { triggerSource: 'write_hook', machineId: mId })
-      : null;
+    const notifyHook = notificationsEnabled(env) ? notifyComplianceWrite : null;
 
     if (request.method === 'PUT' && parts.length === 1 && parts[0] === 'requirement') {
       const body = await readBody(request);

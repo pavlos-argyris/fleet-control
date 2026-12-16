@@ -6,7 +6,7 @@ import { stableReviewJson } from '../../src/invoice-review-store.js';
 import { evaluateInvoiceConfirmation, invoiceCents, invoicePlate, MAX_INVOICE_TEXT, parseInvoiceText } from '../../src/invoice-extraction.js';
 import { checkTargetedInvoiceRead, validTargetedOperationId } from '../../src/targeted-service-qr.js';
 import { workspaceDocumentKey } from '../../src/fleet-workspace-document.js';
-import { keepTargetedInvoicePdf } from '../documents/classic-upload.js';
+import { keepTargetedInvoicePdf } from '../documents/service-document-storage.js';
 import { currentEpoch } from '../sync/ledger.js';
 import { fleetError, sha256, validFleetRecordId, validOperationId } from '../shared/protocol.js';
 import { baselineReadyForQueue } from '../sync/baseline.js';

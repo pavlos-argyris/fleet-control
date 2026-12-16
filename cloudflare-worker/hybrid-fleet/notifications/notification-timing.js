@@ -1,7 +1,3 @@
-import { addCalendarDays, athensNowParts, calendarDaysDiff } from '../insurance/insurance-status.js';
-
-export { addCalendarDays, athensNowParts, calendarDaysDiff };
-
 export const BEFORE_THRESHOLDS = [
   { days: 30, kind: 'before_30d', label: 'σε 30 ημέρες' },
   { days: 15, kind: 'before_15d', label: 'σε 15 ημέρες' },

@@ -70,7 +70,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-fleet-playwright-${{ hashFiles('cloudflare-worker/package-lock.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-fleet-playwright-${{ hashFiles('cloudflare-worker/package-lock.json') }}
       - name: Install browser for navigation verification
         run: npx playwright install chromium
         working-directory: cloudflare-worker
@@ -209,35 +209,6 @@ jobs:
       - run: node scripts/test-backup-archive.mjs
       - run: node scripts/test-invoice-sources-native.mjs
       - run: node scripts/test-invoice-zip-native.mjs
-      - name: Compile both APKs with a disposable test signing key
-        env:
-          FLEET_STORE_PASSWORD: ci-test-only
-          FLEET_KEY_PASSWORD: ci-test-only
-          FLEET_KEY_ALIAS: test
-          FLEET_SERVER_KEY: ci-test-configuration-not-for-production
-        run: |
-          mkdir -p private/signing
-          keytool -genkeypair -keystore private/signing/fleet-control-release.p12 -storetype PKCS12 -alias test -keyalg RSA -keysize 2048 -validity 1 -dname 'CN=Fleet CI' -storepass:env FLEET_STORE_PASSWORD -keypass:env FLEET_KEY_PASSWORD
-          bash scripts/build-android.sh all
-      - run: python3 scripts/check-unified-apks.py
-      - run: node scripts/test-business-runtime-resources.mjs --apk
-      - run: node scripts/audit-apk-history.mjs
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - name: Save actual APK security comparison
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: apk-security-comparison
-          path: .build/verification/apk-security/
-          if-no-files-found: error
-      - run: node scripts/test-client-landscape-apk.mjs
-      - name: Save packaged Client orientation verification
-        uses: actions/upload-artifact@v4
-        with:
-          name: client-landscape-apk-verification
-          path: verification/client-landscape/compiled-manifest.txt
-          if-no-files-found: error
       - run: npx wrangler deploy --dry-run --config wrangler.example.jsonc --outdir ../.build/worker
         working-directory: cloudflare-worker
       - name: Prepare complete source handoff and checksums
@@ -270,6 +241,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: npm
+          cache-dependency-path: cloudflare-worker/package-lock.json
       - name: Cache hash-verified business interpreter
         uses: actions/cache@v4
         with:
@@ -294,8 +267,29 @@ jobs:
           mkdir -p private/signing
           keytool -genkeypair -keystore private/signing/fleet-control-release.p12 -storetype PKCS12 -alias test -keyalg RSA -keysize 2048 -validity 1 -dname 'CN=Fleet CI' -storepass:env FLEET_STORE_PASSWORD -keypass:env FLEET_KEY_PASSWORD
           bash scripts/build-android.sh all
-      - run: python3 scripts/check-unified-apks.py
+      - name: Verify packaged APK identities and isolation
+        id: apk-validation
+        run: python3 scripts/check-unified-apks.py
+      - run: node scripts/test-business-runtime-resources.mjs --apk
+      - run: node scripts/audit-apk-history.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Save actual APK security comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-security-comparison
+          path: .build/verification/apk-security/
+          if-no-files-found: error
+      - run: node scripts/test-client-landscape-apk.mjs
+      - name: Save packaged Client orientation verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-landscape-apk-verification
+          path: verification/client-landscape/compiled-manifest.txt
+          if-no-files-found: error
       - name: Run isolated normal-APK Direct storage instrumentation
+        if: ${{ !cancelled() && steps.apk-validation.outcome == 'success' }}
         env:
           FLEET_UNIFIED_TEST: '1'
           FLEET_KEYSTORE: ${{ github.workspace }}/private/signing/fleet-control-release.p12

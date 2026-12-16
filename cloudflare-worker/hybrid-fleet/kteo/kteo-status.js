@@ -1,4 +1,4 @@
-import { athensNowParts, calendarDaysDiff } from '../insurance/insurance-status.js';
+import { athensNowParts, calendarDaysDiff } from '../shared/athens-calendar.js';
 
 export const KTEO_REQUIREMENT_STATUSES = new Set(['required', 'not_required', 'unknown']);
 export const KTEO_RESULT_STATUSES = new Set(['passed', 'conditional', 'failed', 'unknown']);

@@ -2,7 +2,8 @@ import { ensureFleetNextSchema } from '../database/schema-fleet-next.js';
 import { exportInsuranceObligations } from '../insurance/insurance-status.js';
 import { exportKteoObligations } from '../kteo/kteo-status.js';
 import { insuranceEnabled, kteoEnabled, webPushEnabled } from '../shared/features.js';
-import { athensNowParts, calendarDaysDiff, classifyBeforeThreshold, isPolicyOverdueNow } from './athens-time.js';
+import { athensNowParts, calendarDaysDiff } from '../shared/athens-calendar.js';
+import { classifyBeforeThreshold, isPolicyOverdueNow } from './notification-timing.js';
 import { resolveVapidConfig } from './vapid-config.js';
 import { sendWebPushToSubscription } from './web-push.js';
 

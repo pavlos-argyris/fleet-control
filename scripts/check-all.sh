@@ -5,6 +5,7 @@ python3 scripts/prepare-pdf-viewer.py
 python3 scripts/check-source-safety.py
 python3 scripts/test-cloud-return-preflight.py
 node scripts/code-map.mjs --check
+node --test scripts/test-fleet-code-map.mjs
 node scripts/test-backend-mode.mjs
 node scripts/test-direct-web-speed.mjs
 node scripts/test-independent-work-queue.mjs

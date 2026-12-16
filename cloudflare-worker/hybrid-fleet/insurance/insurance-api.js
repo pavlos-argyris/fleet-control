@@ -4,7 +4,6 @@ import { fleetError, readBody } from '../shared/protocol.js';
 import { requireFleetWorkspaceWrite, verifiedFleetWebRead } from '../auth/web-access.js';
 import { parseMultipartPdfUpload } from '../documents/folder-validation.js';
 import { r2KeyForSha256, requireActiveMachine } from '../documents/folder-storage.js';
-import { reconcileAndDispatchNotifications } from '../notifications/obligations-engine.js';
 import { extractInsuranceFromPdfBytes } from './insurance-extract.js';
 import {
   archiveInsurancePolicy,
@@ -25,7 +24,7 @@ function decodeSegment(value) {
   }
 }
 
-export async function routeFleetInsurance(request, env, respond) {
+export async function routeFleetInsurance(request, env, respond, notifyComplianceWrite) {
   const url = new URL(request.url);
   if (url.pathname !== prefix && !url.pathname.startsWith(prefix + '/')) return null;
   if (!insuranceEnabled(env)) return respond({ error: 'unavailable' }, 404);
@@ -55,9 +54,7 @@ export async function routeFleetInsurance(request, env, respond) {
   if (request.method === 'POST' || request.method === 'PATCH') {
     if (!insuranceWritesEnabled(env)) return respond({ error: 'unavailable' }, 404);
     const auth = await requireFleetWorkspaceWrite(request, env);
-    const notifyHook = notificationsEnabled(env)
-      ? (e, mId) => reconcileAndDispatchNotifications(e, { triggerSource: 'write_hook', machineId: mId })
-      : null;
+    const notifyHook = notificationsEnabled(env) ? notifyComplianceWrite : null;
 
     if (request.method === 'POST' && parts.length === 1 && parts[0] === 'extract') {
       const contentType = (request.headers.get('Content-Type') || '').toLowerCase();

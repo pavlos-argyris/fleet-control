@@ -1,6 +1,12 @@
 {
   "schemaVersion": 1,
   "description": "Human-reviewed feature ownership and advisory targeted tests; full check.yml remains mandatory before merge/publish.",
+  "fleetBrowserTests": [
+    "scripts/test-fleet-182-ui.mjs",
+    "scripts/test-fleet-premium-ui.mjs",
+    "scripts/test-hybrid-fleet-classic.mjs",
+    "scripts/test-ui-system-browser.mjs"
+  ],
   "modules": [
     {
       "id": "server-foundation",
@@ -788,6 +794,7 @@
     {
       "id": "hybrid-fleet",
       "title": "Σύνθεση Worker και κοινά συμβόλαια Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/worker.js", "cloudflare-worker/hybrid-fleet/shared/protocol.js", "cloudflare-worker/hybrid-fleet/shared/features.js", "cloudflare-worker/hybrid-fleet/shared/athens-calendar.js"],
       "paths": [
         "cloudflare-worker/hybrid-fleet/worker.js",
         "cloudflare-worker/hybrid-fleet/shared/",
@@ -825,6 +832,7 @@
     {
       "id": "fleet-auth",
       "title": "Πρόσβαση Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/auth/pin.js", "cloudflare-worker/hybrid-fleet/auth/web-access.js", "cloudflare-worker/hybrid-fleet/auth/device.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/auth/"
@@ -843,6 +851,7 @@
     {
       "id": "fleet-machines",
       "title": "Μηχανές Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/machines/classic-cards.js", "cloudflare-worker/hybrid-fleet/machines/projection.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/machines/"
@@ -861,6 +870,7 @@
     {
       "id": "fleet-mileage",
       "title": "Χιλιόμετρα Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/mileage/history-metrics.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/mileage/"
@@ -879,6 +889,7 @@
     {
       "id": "fleet-maintenance",
       "title": "Service Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/maintenance/maintenance-engine.js", "cloudflare-worker/hybrid-fleet/maintenance/service-lifecycle.js", "cloudflare-worker/hybrid-fleet/maintenance/service-merge.js", "cloudflare-worker/hybrid-fleet/maintenance/service-items.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/maintenance/"
@@ -903,6 +914,7 @@
     {
       "id": "fleet-invoices",
       "title": "Τιμολόγια Fleet και ιδιωτικός Reader",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/invoices/invoice-jobs.js", "cloudflare-worker/hybrid-fleet/invoices/invoice-resolution.js", "cloudflare-worker/hybrid-fleet/invoices/invoice-retry.js", "cloudflare-worker/hybrid-fleet/reader-runtime.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/invoices/",
@@ -932,6 +944,7 @@
     {
       "id": "fleet-documents",
       "title": "Ιδιωτικά έγγραφα Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/documents/folder-api.js", "cloudflare-worker/hybrid-fleet/documents/folder-storage.js", "cloudflare-worker/hybrid-fleet/documents/classic-upload.js", "cloudflare-worker/hybrid-fleet/documents/service-document-storage.js", "cloudflare-worker/hybrid-fleet/documents/invoice-files.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/documents/",
@@ -959,6 +972,7 @@
     {
       "id": "fleet-database",
       "title": "Εγγραφές Fleet Workspace",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/database/workspace-edit.js", "cloudflare-worker/hybrid-fleet/database/workspace-write.js", "cloudflare-worker/hybrid-fleet/database/schema-fleet-next.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/database/"
@@ -978,6 +992,7 @@
     {
       "id": "fleet-sync",
       "title": "Συγχρονισμός Fleet και Android backup",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/sync/ledger.js", "cloudflare-worker/hybrid-fleet/sync/baseline.js", "cloudflare-worker/hybrid-fleet/sync/workspace-authority.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/sync/",
@@ -1012,6 +1027,7 @@
     {
       "id": "fleet-ui",
       "title": "Διεπαφή και συσκευασία Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/ui/classic-data.js", "cloudflare-worker/hybrid-fleet/ui/premium-build.mjs", "cloudflare-worker/hybrid-fleet/ui/premium-teal.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/ui/",
@@ -1040,6 +1056,7 @@
     {
       "id": "fleet-insurance",
       "title": "Ασφάλειες μηχανών Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/insurance/insurance-api.js", "cloudflare-worker/hybrid-fleet/insurance/insurance-status.js", "cloudflare-worker/hybrid-fleet/insurance/insurance-store.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/insurance/"
@@ -1060,6 +1077,7 @@
     {
       "id": "fleet-kteo",
       "title": "ΚΤΕΟ μηχανών Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/kteo/kteo-api.js", "cloudflare-worker/hybrid-fleet/kteo/kteo-status.js", "cloudflare-worker/hybrid-fleet/kteo/kteo-store.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/kteo/"
@@ -1080,6 +1098,7 @@
     {
       "id": "fleet-notifications",
       "title": "Ειδοποιήσεις και υποχρεώσεις στόλου Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/notifications/obligations-api.js", "cloudflare-worker/hybrid-fleet/notifications/obligations-engine.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/notifications/"
@@ -1101,6 +1120,7 @@
     {
       "id": "fleet-financials",
       "title": "Οικονομικά και σύγκριση στόλου Fleet",
+      "entryPoints": ["cloudflare-worker/hybrid-fleet/financials/financial-api.js", "cloudflare-worker/hybrid-fleet/financials/financial-engine.js", "cloudflare-worker/hybrid-fleet/financials/financial-store.js"],
       "fleetScoped": true,
       "paths": [
         "cloudflare-worker/hybrid-fleet/financials/"

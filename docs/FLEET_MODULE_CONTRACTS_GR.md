@@ -15,6 +15,12 @@
 
 Το `worker.js` συνθέτει τα modules χωρίς νέα ενδιάμεση υπηρεσία. Το `migrations/` κρατά τη σειρά του υφιστάμενου D1. Ο #158 συντονίζει κοινά API, αλλαγές σχήματος και τις δοκιμές συμβατότητας. [Κοινά συμβόλαια ενσωμάτωσης](https://github.com/pavlos-argyris/fleet-control/issues/147#issuecomment-7601197007)
 
+### Όρια εγγράφων και συμμόρφωσης
+
+- Η ουρά τιμολογίων καλεί `keepTargetedInvoicePdf` στο `documents/service-document-storage.js`. Το ίδιο αρχείο κρατά την εγγραφή συνημμένου για Classic, με ανεξάρτητες πύλες browser session και ενεργού job lease. Το `classic-upload.js` χειρίζεται multipart, δρομολόγηση QR και την παρουσίαση αποτελέσματος.
+- Ασφάλειες, ΚΤΕΟ, ειδοποιήσεις και οικονομικά χρησιμοποιούν το `shared/athens-calendar.js`. Ο Worker περνά την ίδια συνάρτηση `write_hook` στους adapters ασφάλειας και ΚΤΕΟ. Οι adapters ελέγχουν τη δυνατότητα ειδοποιήσεων και οι καταχωρίσεις τους καλούν το hook μετά την επιβεβαίωση εγγραφής. Οι ειδοποιήσεις διαβάζουν τα exports υποχρεώσεων των δύο modules.
+- Τα `documents/folder-completeness.js` και `financials/financial-store.js` συνθέτουν δεδομένα γειτονικών modules. Οι αλλαγές προβολής ή αποδεδειγμένης ταυτότητας που επηρεάζουν πολλούς καταναλωτές χρειάζονται συντονισμό #158.
+
 ## Ροή service #150
 
 Η Classic διαδρομή `POST /fleet-ui/api/admin/service-lifecycle` δέχεται `operationId`, `bikeId`, `entryId`, `revision`, `action` και `data`. Χρησιμοποιεί την υπάρχουσα συνεδρία PIN, CSRF, ownership και workspace journal. Τα `plan` / `send` δέχονται νέο UUID με revision 0. Η αποστολή απαιτεί πραγματική ημερομηνία και χιλιόμετρα και δέχεται προαιρετικό ελεύθερο `requestedWork`. Για προϋπάρχον ραντεβού το `send` χρησιμοποιεί το API ραντεβού και συνδέει την καταχώριση με αυτό. Η `receive` αποθηκεύει την πραγματική ημερομηνία παραλαβής. Το `complete` επιτρέπει ρητή χειροκίνητη ολοκλήρωση μετά την παραλαβή. Το `edit` ελέγχει revision και υποστηρίζει χειροκίνητες διορθώσεις πεδίων και γραμμών τιμολογίου μέσω `workCorrections`.
@@ -41,7 +47,7 @@ node scripts/test-hybrid-fleet-ledger.mjs
 node scripts/test-fleet-cloud-replay.mjs
 ```
 
-Για γρήγορη εκτέλεση δοκιμών του αποθηκευμένου HEAD χρησιμοποίησε `node scripts/code-map.mjs --fleet-check "$(git rev-parse origin/main)"` σε προετοιμασμένο περιβάλλον ή το πεδίο `fleet_base` στη χειροκίνητη εκτέλεση του [Fast source checks](../.github/workflows/fast-check.yml). Ο επιλογέας χρησιμοποιεί τον [κεντρικό κατάλογο διαδρομών και tests](CODE_MAP.json). Άγνωστα ή κοινά paths, αλλαγές migration, διαγραφές ή ελλιπής βάση επιλέγουν όλο το `check-all.sh`. Τα PR εξακολουθούν να απαιτούν επιτυχές [Check saved source](../.github/workflows/check.yml) στο ακριβές Git tree πριν από merge και στο ακριβές main πριν από δημοσίευση. Η πλήρης δοκιμή Classic με Chromium περιλαμβάνει τις διαδρομές Workerd, επομένως η ξεχωριστή worker-only εκτέλεση διατίθεται για γρήγορο τοπικό κύκλο.
+Εκτέλεσε `node scripts/code-map.mjs --module fleet-maintenance --run` για τα στοχευμένα tests μιας ενότητας, και `node scripts/code-map.mjs --fleet-check "$(git rev-parse origin/main)"` για επιλογή βάσει του αποθηκευμένου diff. Ο [οδηγός ανάθεσης και ενσωμάτωσης](FLEET_AGENT_WORKFLOW_GR.md) περιγράφει τις επιλογές CI και τη χρήση worktrees. Η πλήρης Classic δοκιμή με Chromium περιλαμβάνει τις διαδρομές Workerd. Η επιλογή `--worker-only` διατίθεται για γρήγορο τοπικό κύκλο.
 
 ## Flags και επαναφορά
 

@@ -1,5 +1,5 @@
 # Κοινά συμβόλαια
 
-Τα primitives IDs, HTTP/JSON, SHA-256 και flag predicates είναι κοινά σε όλα τα modules. Κράτησε τα defaults, τους τύπους, τα όρια και τους κωδικούς σφάλματος συμβατά.
-
-Από τη ρίζα του repo τρέξε `bash scripts/check-fast.sh && node scripts/test-hybrid-fleet-ledger.mjs`. Συμβουλεύσου τον [χάρτη έργου](../../../PROJECT_MAP.md) και τα [κοινά συμβόλαια](../../../docs/FLEET_MODULE_CONTRACTS_GR.md).
+- `protocol.js` και `features.js` κατέχουν IDs, HTTP/JSON, SHA-256 και flags. Το `athens-calendar.js` κατέχει μετατροπές `Europe/Athens` για ασφάλειες, ΚΤΕΟ, ειδοποιήσεις και οικονομικά. Διατήρησε defaults, τύπους, όρια και σφάλματα συμβατά.
+- Συμβόλαια, rollback και προσωρινά D1/R2 fixtures στον [οδηγό Fleet](../../../docs/FLEET_MODULE_CONTRACTS_GR.md). Η αλλαγή shared, composition ή migration συντονίζεται στο #158 και επιλέγει πλήρη σουίτα.
+- `bash scripts/check-fast.sh` και `node scripts/test-hybrid-fleet-ledger.mjs`.

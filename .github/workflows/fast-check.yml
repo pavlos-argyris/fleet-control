@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       fleet_base:
-        description: 'Optional base commit SHA for scoped Fleet tests'
+        description: 'Optional ancestor commit SHA for scoped Fleet tests'
         type: string
   pull_request:
 
@@ -46,6 +46,9 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -56,11 +59,9 @@ jobs:
         env:
           FLEET_BASE: ${{ inputs.fleet_base }}
         run: |
-          if [[ "$FLEET_BASE" =~ ^[0-9a-f]{40}$ ]] && ! git cat-file -e "$FLEET_BASE^{commit}"; then
-            git fetch --no-tags --depth=1 origin "$FLEET_BASE" || true
-          fi
           plan=$(node scripts/code-map.mjs --fleet-plan "$FLEET_BASE")
           echo "mode=$(jq -r .mode <<< "$plan")" >> "$GITHUB_OUTPUT"
+          echo "browser=$(jq -r .browser <<< "$plan")" >> "$GITHUB_OUTPUT"
           jq . <<< "$plan"
       - uses: actions/setup-java@v4
         if: steps.fleet-plan.outputs.mode != 'docs'
@@ -68,16 +69,19 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: actions/cache@v4
-        if: steps.fleet-plan.outputs.mode != 'docs'
+        if: steps.fleet-plan.outputs.browser == 'true'
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-fleet-playwright-${{ hashFiles('cloudflare-worker/package-lock.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-fleet-playwright-${{ hashFiles('cloudflare-worker/package-lock.json') }}
       - name: Run selected tests with local fixtures
         if: steps.fleet-plan.outputs.mode != 'docs'
         env:
           FLEET_BASE: ${{ inputs.fleet_base }}
+          FLEET_BROWSER: ${{ steps.fleet-plan.outputs.browser }}
         run: |
           bash scripts/ci-ubuntu-packages.sh ripgrep poppler-utils
           npm ci --prefix cloudflare-worker
-          npm exec --prefix cloudflare-worker -- playwright install chromium
+          if [[ "$FLEET_BROWSER" == true ]]; then
+            npm exec --prefix cloudflare-worker -- playwright install chromium
+          fi
           node scripts/code-map.mjs --fleet-check "$FLEET_BASE"

@@ -13,11 +13,23 @@ const inventory = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding:
 const inventorySet = new Set(inventory);
 const doc = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
 const escapeRx = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const patternRx = pattern => new RegExp('^' + pattern.split('*').map(escapeRx).join('.*') + '$');
+const matchers = new Map();
+const expansions = new Map();
+
 function matches(file, rule) {
-  return rule.endsWith('/') ? file.startsWith(rule) : patternRx(rule).test(file);
+  if (rule.endsWith('/')) return file.startsWith(rule);
+  if (!rule.includes('*')) return file === rule;
+  if (!matchers.has(rule)) {
+    matchers.set(rule, new RegExp('^' + rule.split('*').map(escapeRx).join('.*') + '$'));
+  }
+  return matchers.get(rule).test(file);
 }
-function expand(rule) { return inventory.filter(file => matches(file, rule)); }
+
+function expand(rule) {
+  if (!rule.endsWith('/') && !rule.includes('*')) return inventorySet.has(rule) ? [rule] : [];
+  if (!expansions.has(rule)) expansions.set(rule, inventory.filter(file => matches(file, rule)));
+  return expansions.get(rule);
+}
 function addTests(tests, module) {
   for (const rule of module.tests) {
     for (const file of expand(rule)) tests.add(file);
@@ -43,7 +55,16 @@ function validate(quiet = false) {
       if (mod.fleetScoped && expand(rule).some(file => !file.endsWith('.mjs')))
         errors.push(mod.id + ': scoped Fleet tests must be Node scripts: ' + rule);
     }
+    for (const file of mod.entryPoints || []) {
+      if (!inventorySet.has(file) || !mod.paths.some(rule => matches(file, rule))) {
+        errors.push(mod.id + ': missing or unmapped entry point ' + file);
+      }
+    }
     for (const file of mod.docs || []) if (!inventorySet.has(file)) errors.push(mod.id + ': missing guide ' + file);
+  }
+  for (const file of doc.fleetBrowserTests || []) {
+    if (!doc.modules.some(mod => mod.fleetScoped && mod.tests.some(rule => matches(file, rule))) ||
+        !inventorySet.has(file)) errors.push('Unknown Fleet browser test ' + file);
   }
   for (const mod of doc.modules) {
     for (const rel of mod.related || []) if (rel === mod.id || !ids.has(rel))
@@ -57,8 +78,14 @@ const args = process.argv.slice(2);
 validate(args[0] === '--fleet-plan');
 
 function fleetPlan(base) {
-  const full = reason => ({mode:'full', reason, tests:[]});
+  const full = reason => ({mode:'full', reason, tests:[], browser:true});
   if (!/^[0-9a-f]{40}$/.test(base || '')) return full('missing or invalid base SHA');
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', base, 'HEAD'],
+      {cwd:root, stdio:['ignore','pipe','pipe']});
+  } catch {
+    return full('base is not an available ancestor of HEAD');
+  }
   let diff;
   try {
     diff = execFileSync('git', ['diff', '--name-status', '--no-renames', '-z', base, 'HEAD', '--'],
@@ -79,7 +106,11 @@ function fleetPlan(base) {
       return full('shared or unmapped source: ' + file);
     for (const mod of affected) addTests(tests, mod);
   }
-  return {mode:tests.size ? 'scoped' : 'docs', tests:[...tests].sort()};
+  const selected = [...tests].sort();
+  const browser = doc.fleetBrowserTests
+    ? selected.some(file => doc.fleetBrowserTests.includes(file))
+    : selected.length > 0;
+  return {mode:tests.size ? 'scoped' : 'docs', tests:selected, browser};
 }
 
 if (args.length === 2 && ['--fleet-check','--fleet-plan'].includes(args[0])) {
@@ -90,12 +121,22 @@ if (args.length === 2 && ['--fleet-check','--fleet-plan'].includes(args[0])) {
     execFileSync('bash', ['scripts/check-all.sh'], {cwd:root, stdio:'inherit'});
   } else {
     console.log('Fleet test selection: ' + (plan.tests.join(', ') || 'documentation only'));
-    for (const file of plan.tests) execFileSync(process.execPath, [file], {cwd:root, stdio:'inherit'});
+    runTests(plan.tests);
   }
   process.exit(0);
 }
 
 if (!args.length || (args.length === 1 && args[0] === '--check')) process.exit(0);
+if (args[0] === '--module' && (args.length === 2 || (args.length === 3 && args[2] === '--run'))) {
+  const module = doc.modules.find(mod => mod.id === args[1]);
+  if (!module) throw Error('Unknown module: ' + args[1]);
+  if (args[2] === '--run' && !module.fleetScoped) throw Error('Choose a scoped Fleet module for --run.');
+  const tests = new Set();
+  printModule(module, tests);
+  if (args[2] === '--run') runTests([...tests].sort());
+  else printTests(tests);
+  process.exit(0);
+}
 let changed;
 if (args.length === 2 && args[0] === '--base') {
   const base = args[1];
@@ -105,21 +146,40 @@ if (args.length === 2 && args[0] === '--base') {
 } else if (args[0] === '--paths' && args.length > 1) {
   changed = args.slice(1);
 } else {
-  throw Error('Usage: node scripts/code-map.mjs [--check | --base origin/main | --paths PATH ... | --fleet-plan SHA | --fleet-check SHA]');
+  throw Error('Usage: node scripts/code-map.mjs [--check | --module ID [--run] | --base origin/main | --paths PATH ... | --fleet-plan SHA | --fleet-check SHA]');
 }
 if (!changed.length) { console.log('No changed paths.'); process.exit(0); }
 const affected = doc.modules.filter(mod => changed.some(file => mod.paths.some(rule => matches(file, rule))));
 const unknown = changed.filter(file => !affected.some(mod => mod.paths.some(rule => matches(file, rule))));
 console.log('Changed paths: ' + changed.length + ' | relevant map sections: ' + affected.length);
 const tests = new Set();
-for (const mod of affected) {
-  console.log('\n[' + mod.id + '] ' + mod.title);
-  addTests(tests, mod);
-  if (mod.related?.length) console.log('Also inspect interfaces: ' + mod.related.join(', '));
-  for (const guide of mod.docs || []) console.log('Guide: ' + guide);
-}
-if (tests.size) console.log('\nSuggested targeted tests (run in a suitable prepared environment):\n' +
-  [...tests].sort().map(s => '  node ' + s).join('\n'));
+for (const mod of affected) printModule(mod, tests);
+printTests(tests);
 if (unknown.length) console.log('\nUNMAPPED paths (inspect and update docs/CODE_MAP.json if business logic changed):\n' +
   unknown.map(s => '  ' + s).join('\n'));
 console.log('\nRequired before merge/release: full check.yml and exact-source publish verification, regardless of suggestions.');
+
+function printModule(mod, tests) {
+  console.log('\n[' + mod.id + '] ' + mod.title);
+  addTests(tests, mod);
+  const paths = mod.entryPoints || mod.paths;
+  console.log((mod.entryPoints ? 'Entry points:' : 'Source paths:') + '\n' + paths.map(file => '  ' + file).join('\n'));
+  if (mod.related?.length) console.log('Also inspect interfaces: ' + mod.related.join(', '));
+  for (const guide of mod.docs || []) console.log('Guide: ' + guide);
+}
+function printTests(tests) {
+  if (tests.size) console.log('\nSuggested targeted tests (run in a suitable prepared environment):\n' +
+    [...tests].sort().map(file => '  node ' + file).join('\n'));
+}
+
+function runTests(tests) {
+  for (const file of tests) {
+    const started = performance.now();
+    console.log('Running ' + file);
+    try {
+      execFileSync(process.execPath, [file], {cwd:root, stdio:'inherit'});
+    } finally {
+      console.log(file + ': ' + ((performance.now() - started) / 1000).toFixed(2) + ' s');
+    }
+  }
+}
