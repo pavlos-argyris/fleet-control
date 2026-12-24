@@ -116,7 +116,9 @@ final class IndependentReadModels implements AutoCloseable {
   JSONObject body=new JSONObject(e.body);Object source=body.has("sourceSyncedAt")?body.opt("sourceSyncedAt"):body.optJSONObject("projection")!=null?body.getJSONObject("projection").opt("sourceSyncedAt"):body.optJSONObject("sync")!=null?body.getJSONObject("sync").opt("lastCompleteAt"):JSONObject.NULL;
   JSONObject snapshot=new JSONObject().put("revision",body.optString("revision",e.revision)).put("computedAt",new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX",Locale.US).format(new Date(e.at))).put("sourceSyncedAt",source==null?JSONObject.NULL:source).put("coverageVerified",body.optBoolean("coverageVerified")).put("stale",stale).put("refreshing",stale);body.put("snapshot",snapshot);
   if(stale){body.put("coverageVerified",false);JSONObject projection=body.optJSONObject("projection");if(projection!=null)projection.put("stale",true).put("pending",true).put("fresh",false).put("sourceFresh",false).put("readOnly",true).put("waiting",true);JSONObject sync=body.optJSONObject("sync");if(sync!=null)sync.put("state","stale").put("coverageVerified",false).put("completedSnapshotAvailable",false);if(body.has("automaticOrderMappingVerified"))body.put("automaticOrderMappingVerified",false);JSONObject totals=body.optJSONObject("totals");if(totals!=null&&totals.has("complete"))totals.put("complete",false);}
-  return new JSONObject().put("status",200).put("headers",new JSONObject(e.headers.toString()).put("Cache-Control","private, no-store")).put("body",body.toString());
+  JSONObject headers=new JSONObject(e.headers.toString()).put("Cache-Control","private, no-store");
+  if(stale)headers.put("X-Fleet-Direct-Stale","1");
+  return new JSONObject().put("status",200).put("headers",headers).put("body",body.toString());
  }
  private void refresh(final Entry e){
   synchronized(this){if(closed||!pending.add(e.key))return;refreshes++;}

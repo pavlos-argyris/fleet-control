@@ -8,7 +8,7 @@ public final class IndependentRuntime implements FleetHttp.LocalTransport,AutoCl
     private final Context context;private FleetDataStore store;private SQLiteDatabase db,readDatabase;private IndependentReadModels readModels;private NativeBusinessEngine engine;private final JSONObject config;
     private final IndependentWorkQueue executor=new IndependentWorkQueue();
     private final RandomAccessFile lockFile;private java.nio.channels.FileLock processLock;
-    private long housekeepingAt,storeWeekCheckAt;private volatile Thread writer;private volatile boolean closed;private long revision=0;private final Object changes=new Object();
+    private long housekeepingAt,storeWeekCheckAt;private volatile boolean closed;private long revision=0;private final Object changes=new Object();
     static String asset(Context c,String name)throws Exception{try(InputStream input=c.getAssets().open(name);ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] bytes=new byte[65536];int n;while((n=input.read(bytes))!=-1){if(out.size()+n>8*1024*1024)throw new IOException("Oversized bundled asset");out.write(bytes,0,n);}return new String(out.toByteArray(),"UTF-8");}}
     private IndependentRuntime(final Context c)throws Exception{
         context=c;config=IndependentConfig.read(c);if(!config.has("backupSha256")||!config.getJSONObject("restoreProof").optBoolean("restoreVerified"))throw new IOException("Εισήγαγε πρώτα πλήρες επαληθευμένο backup.");
@@ -26,22 +26,91 @@ public final class IndependentRuntime implements FleetHttp.LocalTransport,AutoCl
         // Initialize the same schema/business handlers against the imported local database.
         internal("/api/status","GET",null);new StoreBillingStore(store);IndependentReadModels.install(db);readDatabase=SQLiteDatabase.openDatabase(db.getPath(),null,SQLiteDatabase.OPEN_READONLY);
         readModels=new IndependentReadModels(readDatabase,IndependentConfig.realm(config),config.getString("authPepper"),new IndependentReadModels.Loader(){
-            public void schedule(final Runnable task){executor.submit(new Callable<Void>(){public Void call(){writer=Thread.currentThread();try{task.run();return null;}finally{Thread.interrupted();}}},2);}
+            public void schedule(final Runnable task){executor.submit(()->{task.run();return null;},2,IndependentWorkQueue.Lane.PROJECTION,null,null);}
             public JSONObject compute(JSONObject request)throws Exception{checkAuthority();return projectionJson(request,dispatch(request,false));}
             public void updated(String scope){synchronized(changes){revision++;changes.notifyAll();}}
         });context.getSharedPreferences("independent_ui",Context.MODE_PRIVATE).edit().putString("mode",query("SELECT mode FROM independent_instance WHERE id=1").getJSONObject(0).getString("mode")).apply();FleetHttp.installLocalTransport(this);
         CashSync.installAuthority(new CashSync.Authority(){public boolean ready(){return !closed;}public JSONObject apply()throws Exception{return internal("/api/server/cash/apply","POST",new JSONObject());}});
-        NativeDatabaseSnapshot.setCoordinator(new NativeDatabaseSnapshot.Coordinator(){public NativeDatabaseSnapshot.Capture capture(final NativeDatabaseSnapshot.CaptureTask task)throws Exception{return serialized(new Callable<NativeDatabaseSnapshot.Capture>(){public NativeDatabaseSnapshot.Capture call()throws Exception{return task.capture();}});}});
+        NativeDatabaseSnapshot.setCoordinator(task -> serialized(task::capture, 0,
+                IndependentWorkQueue.Lane.BACKUP_CAPTURE, 60000, null, null));
         c.getSharedPreferences(BackupManager.PREFS,Context.MODE_PRIVATE).edit().putString("worker_url",IndependentConfig.realm(config)).putString("independent_source_realm",config.optString("sourceScopeRealm",IndependentConfig.realm(config))).commit();
         }catch(Exception failure){closed=true;executor.shutdownNow();try{if(engine!=null)engine.close();}finally{try{if(readModels!=null)readModels.close();if(readDatabase!=null)readDatabase.close();if(store!=null)store.close();}finally{try{if(processLock!=null&&processLock.isValid())processLock.release();}finally{lockFile.close();}}}throw failure;}
     }
     private void checkAuthority()throws Exception{JSONObject saved=IndependentConfig.read(context),state=NativePrimaryState.read(db);if(closed||!saved.optString("instanceId").equals(config.getString("instanceId"))||!saved.optString("hostname").equals(config.optString("hostname"))||!state.optString("generation").equals(config.getString("generation"))||!state.optString("realm").equals(IndependentConfig.realm(config))||!Arrays.asList("test","primary").contains(saved.optString("mode")))throw new IOException("Η ανεξάρτητη βάση ή η διεύθυνση άλλαξε. Η αποθήκευση δεν επιβεβαιώθηκε.");}
     <T>T serialized(final Callable<T> call)throws Exception{return serialized(call,0);}
     <T>T serialized(final Callable<T> call,int priority)throws Exception{
-        if(Thread.currentThread()==writer)return call.call();final long queued=System.nanoTime();Future<T> future;
-        try{future=executor.submit(new Callable<T>(){public T call()throws Exception{writer=Thread.currentThread();BusinessSqlite.recordTiming("queue.wait",System.nanoTime()-queued);try{return call.call();}finally{Thread.interrupted();}}},priority);}catch(RejectedExecutionException busy){throw new IOException("Ο Server εξυπηρετεί άλλες εργασίες. Δοκίμασε ξανά.");}
-        try{return future.get(60,TimeUnit.SECONDS);}catch(ExecutionException error){Throwable cause=error.getCause();if(cause instanceof Exception)throw(Exception)cause;throw new IOException("Η τοπική εργασία απέτυχε.");}catch(TimeoutException error){future.cancel(true);throw new IOException("Δεν επιβεβαιώθηκε η εργασία. Έλεγξε πριν επαναλάβεις.");}
+        return serialized(call, priority, IndependentWorkQueue.Lane.LOCAL, 60000, null, null);
     }
+    private <T> T serialized(Callable<T> call, int priority, IndependentWorkQueue.Lane lane,
+                             long timeoutMs, Runnable cleanup, java.util.function.Consumer<T> discard) throws Exception {
+        if (executor.onWriter()) {
+            try { return call.call(); } finally { if (cleanup != null) cleanup.run(); }
+        }
+        long queued = System.nanoTime();
+        IndependentWorkQueue.Task<T> task;
+        try {
+            task = executor.submit(() -> {
+                BusinessSqlite.recordTiming("queue.wait", System.nanoTime() - queued);
+                return call.call();
+            }, priority, lane, cleanup, discard);
+        } catch (RejectedExecutionException busy) {
+            if (cleanup != null) cleanup.run();
+            throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.BUSY, false);
+        }
+        try {
+            try {
+                return task.get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException expired) {
+                if (lane == IndependentWorkQueue.Lane.BACKUP_CAPTURE) {
+                    if (!task.cancelPending()) return task.awaitOwnedResult(false);
+                    throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.TIMEOUT, false);
+                }
+                throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.TIMEOUT, !task.abandon());
+            } catch (InterruptedException stopped) {
+                if (lane == IndependentWorkQueue.Lane.BACKUP_CAPTURE) {
+                    if (!task.cancelPending()) return task.awaitOwnedResult(true);
+                } else task.abandon();
+                Thread.currentThread().interrupt();
+                throw stopped;
+            }
+        } catch (CancellationException cancelled) {
+            throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.BUSY, false);
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IOException("Η τοπική εργασία απέτυχε.");
+        }
+    }
+
+    IndependentWorkQueue workQueue() { return executor; }
+
+    /** Exercise the packaged bootstrap route and its SQLite read without a session or any mutation. */
+    String probeApi() {
+        long started = System.nanoTime();
+        try {
+            JSONObject request = new JSONObject().put("url", realm() + "/api/auth/bootstrap-status")
+                    .put("method", "GET").put("headers", new JSONObject());
+            JSONObject response = probeRequest(request);
+            if (response.optInt("status") != 200
+                    || !(new JSONObject(response.optString("body")).opt("configured") instanceof Boolean)) return "api_failed";
+            return "ok";
+        } catch (java.util.concurrent.TimeoutException busy) {
+            return "mode_fence_busy";
+        } catch (android.database.sqlite.SQLiteDatabaseLockedException busy) {
+            return "sqlite_busy";
+        } catch (android.database.sqlite.SQLiteException failed) {
+            return "sqlite_error";
+        } catch (Exception failed) {
+            return "runtime_error";
+        } finally {
+            BusinessSqlite.recordTiming("api.probe", System.nanoTime() - started);
+        }
+    }
+
+    private JSONObject probeRequest(JSONObject request) throws Exception {
+        return engine.request(request, false, 1500);
+    }
+
     private JSONObject port(String command,JSONObject value,BusinessObjects objects)throws Exception{
         if(command.equals("store.context")){
             JSONObject source=OrdexaSync.storesContext(context);new StoreBillingStore(store);
@@ -89,13 +158,22 @@ public final class IndependentRuntime implements FleetHttp.LocalTransport,AutoCl
         return 1;
     }
     JSONObject external(final JSONObject request)throws Exception{
-        checkAuthority();try{JSONObject snapshot=readSnapshot(request);if(snapshot!=null)return afterExternal(request,snapshot);}catch(Exception optionalCache){}
+        try{JSONObject snapshot=readSnapshot(request);if(snapshot!=null)return afterExternal(request,snapshot);}
+        catch(java.util.concurrent.TimeoutException busy){throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.TIMEOUT,false);}
+        catch(Exception optionalCache){}
+        if(executor.stalled())throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.BUSY,false);
+        String path = new URI(request.getString("url")).getPath();
+        String method = request.getString("method");
+        boolean read = method.equals("GET") || method.equals("HEAD");
+        long timeoutMs = path.startsWith("/api/auth/") ? 10000 : 60000;
         JSONObject response=serialized(new Callable<JSONObject>(){public JSONObject call()throws Exception{
             try{JSONObject ready=readSnapshot(request);if(ready!=null)return ready;}catch(Exception optionalCache){}IndependentReadModels.Ticket before=null;if(readModels!=null)try{before=readModels.ticket(request);}catch(Exception optionalCache){}JSONObject result=dispatch(request,false);if(before!=null)result=projectionJson(request,result);if(readModels!=null)try{result=readModels.remember(request,result,before);}catch(Exception optionalCache){}
             if(result.optInt("status")==200&&new URI(request.getString("url")).getPath().equals("/api/auth/user-login"))warmViews(result);
             if(readModels!=null&&result.optInt("status")==200&&Arrays.asList("/api/auth/user-logout","/api/auth/force-logout").contains(new URI(request.getString("url")).getPath()))readModels.clear();
             return materialize(request,result);
-        }},requestPriority(request));return afterExternal(request,response);
+        }}, requestPriority(request), read ? IndependentWorkQueue.Lane.API_READ : IndependentWorkQueue.Lane.API_WRITE,
+                timeoutMs, null, IndependentRuntime::deleteResponseFile);
+        return afterExternal(request,response);
     }
     private JSONObject afterExternal(JSONObject request,JSONObject response)throws Exception{
         JSONObject headers=response.optJSONObject("headers");
@@ -112,6 +190,11 @@ public final class IndependentRuntime implements FleetHttp.LocalTransport,AutoCl
 
     JSONObject localLogin(String username,String password)throws Exception{return external(new JSONObject().put("url",IndependentConfig.realm(config)+"/api/auth/user-login").put("method","POST").put("headers",new JSONObject().put("Content-Type","application/json")).put("body",new JSONObject().put("username",username).put("password",password).put("deviceName","Independent owner console").toString()));}
     JSONObject localProbe(String token)throws Exception{return external(new JSONObject().put("url",IndependentConfig.realm(config)+"/api/independent/probe").put("method","POST").put("headers",new JSONObject().put("Authorization","Bearer "+token).put("X-Fleet-Operation",UUID.randomUUID().toString())).put("body","{}"));}
+    private static void deleteResponseFile(JSONObject response) {
+        String localFile = response.optString("localFile");
+        if (!localFile.isEmpty()) new File(localFile).delete();
+    }
+
     private JSONObject projectionJson(JSONObject request,JSONObject response)throws Exception{
         JSONObject ref=response.optJSONObject("bodyFile");if(ref==null||ref.optLong("size")>1024*1024)return response;
         JSONObject ready=materialize(request,response);File file=new File(ready.getString("localFile"));
@@ -129,14 +212,14 @@ public final class IndependentRuntime implements FleetHttp.LocalTransport,AutoCl
             if(!BusinessPrimitives.hex(hash.digest()).equals(file.getString("sha256")))throw new IOException("Private response digest mismatch");output.getFD().sync();response.put("localFile",target.getPath());ok=true;return response;
         }finally{BusinessSqlite.recordTiming("files.materialize",System.nanoTime()-started);if(!ok)target.delete();}
     }
-    JSONObject internal(final String path,final String method,final JSONObject body)throws Exception{return serialized(new Callable<JSONObject>(){public JSONObject call()throws Exception{JSONObject request=new JSONObject().put("url",IndependentConfig.realm(config)+path).put("method",method).put("headers",new JSONObject().put("X-Fleet-Server-Key",config.getString("serverKey")));if(body!=null)request.put("body",body.toString());return checked(dispatch(request,true));}},2);}
+    JSONObject internal(final String path,final String method,final JSONObject body)throws Exception{return serialized(new Callable<JSONObject>(){public JSONObject call()throws Exception{JSONObject request=new JSONObject().put("url",IndependentConfig.realm(config)+path).put("method",method).put("headers",new JSONObject().put("X-Fleet-Server-Key",config.getString("serverKey")));if(body!=null)request.put("body",body.toString());return checked(dispatch(request,true));}},2,IndependentWorkQueue.Lane.BACKGROUND,60000,null,null);}
     private static JSONObject checked(JSONObject response)throws Exception{int status=response.getInt("status");JSONObject value;try{value=new JSONObject(response.optString("body","{}"));}catch(Exception e){throw new IOException("Η τοπική απάντηση δεν είναι έγκυρη.");}if(status<200||status>=300)throw new FleetHttp.HttpStatusException(status,value.optString("error","Η τοπική ενέργεια απέτυχε."));return value;}
     @Override public JSONObject request(final String address,final String method,final JSONObject body,final Map<String,String> headers,InputStream input,long length,String type,JSONObject form,String field)throws Exception{
         URI uri=new URI(address);if(!address.startsWith(IndependentConfig.realm(config)+"/api/")||!uri.getScheme().equals("https"))throw new IOException("Αποκλείστηκε εξωτερική/Cloudflare κλήση από τον ανεξάρτητο Server.");
         final File uploaded;
         if(input!=null){uploaded=File.createTempFile("independent-internal-upload-",".bin",context.getCacheDir());try(InputStream source=input;FileOutputStream output=new FileOutputStream(uploaded)){byte[] buffer=new byte[65536];long count=0;int n;while((n=source.read(buffer))!=-1){count+=n;if(count>BusinessObjects.MAX_FILE||length>=0&&count>length)throw new IOException("Oversized local file");output.write(buffer,0,n);}if(length>=0&&count!=length)throw new IOException("Incomplete local file");output.getFD().sync();}catch(Exception error){uploaded.delete();throw error;}}else uploaded=null;
         final JSONObject formValue=form;final String fileField=field,contentType=type;
-        try{return serialized(new Callable<JSONObject>(){public JSONObject call()throws Exception{JSONObject request=new JSONObject().put("url",address).put("method",method).put("headers",headers==null?new JSONObject():new JSONObject(headers));request.getJSONObject("headers").put("X-Fleet-Server-Key",config.getString("serverKey"));if(body!=null)request.put("body",body.toString());if(formValue!=null)request.put("form",formValue);return checked(uploaded==null?dispatch(request,true):engine.requestWithFile(request,uploaded,fileField,"invoice.pdf",contentType));}});}finally{if(uploaded!=null)uploaded.delete();}
+        return serialized(new Callable<JSONObject>(){public JSONObject call()throws Exception{JSONObject request=new JSONObject().put("url",address).put("method",method).put("headers",headers==null?new JSONObject():new JSONObject(headers));request.getJSONObject("headers").put("X-Fleet-Server-Key",config.getString("serverKey"));if(body!=null)request.put("body",body.toString());if(formValue!=null)request.put("form",formValue);return checked(uploaded==null?dispatch(request,true):engine.requestWithFile(request,uploaded,fileField,"invoice.pdf",contentType));}},0,IndependentWorkQueue.Lane.LOCAL,60000,uploaded==null?null:uploaded::delete,null);
     }
     @Override public boolean download(final String address,final File target,final Map<String,String> headers)throws Exception{
         if(!address.startsWith(IndependentConfig.realm(config)+"/api/"))throw new IOException("Αποκλείστηκε cloud download στην ανεξάρτητη εγκατάσταση.");
@@ -195,5 +278,7 @@ public final class IndependentRuntime implements FleetHttp.LocalTransport,AutoCl
         OrdexaSync.tick(context);StoreBillingSync.tick(context,store);OrdexaPayrollSync.tick(context,store);CashSync.tick(context,store);
     }
     static String iso(){return iso(System.currentTimeMillis());}static String iso(long time){java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX",Locale.US);return f.format(new Date(time));}
-    @Override public synchronized void close()throws Exception{closed=true;executor.shutdownNow();if(readModels!=null)readModels.close();if(readDatabase!=null)readDatabase.close();engine.close();store.close();processLock.release();lockFile.close();synchronized(IndependentRuntime.class){if(instance==this)instance=null;}}
+    @Override public synchronized void close()throws Exception{executor.shutdown();
+        if (!executor.awaitTermination(65,TimeUnit.SECONDS)) throw new IOException("Η ενεργή εργασία διατηρεί τη βάση. Χρειάζεται έλεγχος.");
+        closed=true;if(readModels!=null)readModels.close();if(readDatabase!=null)readDatabase.close();engine.close();store.close();processLock.release();lockFile.close();synchronized(IndependentRuntime.class){if(instance==this)instance=null;}}
 }

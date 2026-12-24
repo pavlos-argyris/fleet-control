@@ -7,6 +7,8 @@ import java.io.*;
 import java.nio.channels.*;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Local control plane. The file lock fences both processes, including commits in flight. */
 public final class BackendMode {
@@ -14,6 +16,7 @@ public final class BackendMode {
     public static final String CONTROL_AUTHORITY="gr.argyrismitsos.fleetserver.direct-control";
     public static final String DIRECT_PREFERENCES_PREFIX="fleet_direct_";
     private static final ReentrantReadWriteLock gate=new ReentrantReadWriteLock(true);
+    private static final ReentrantLock readerGate = new ReentrantLock();
     private static int readers;private static RandomAccessFile readerFile;private static FileLock readerLock;
     private static volatile Context application;
     private BackendMode(){}
@@ -36,13 +39,89 @@ public final class BackendMode {
     public static boolean direct(Context c){try{return "direct".equals(read(c).getString("activeMode"));}catch(Exception invalid){return true;/* Never resume cloud work on corrupt state. */}}
     public static final class Guard implements AutoCloseable {
         private boolean closed;private final boolean write;private RandomAccessFile file;private FileLock lock;
-        private Guard(Context c,boolean write)throws Exception{this.write=write;
-            if(write){long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);if(!gate.writeLock().tryLock(45,TimeUnit.SECONDS))throw new IOException("Οι εργασίες δεν ολοκληρώθηκαν. Η προηγούμενη επιλογή διατηρήθηκε.");try{file=new RandomAccessFile(BackendMode.file(c,".lock"),"rw");while(lock==null){lock=file.getChannel().tryLock();if(lock!=null)break;if(System.nanoTime()>deadline)throw new IOException("Οι εργασίες του Server συνεχίζονται. Επανάλαβε την επιλογή σε λίγο.");Thread.sleep(25);}}catch(Exception e){if(file!=null)file.close();gate.writeLock().unlock();throw e;}}
-            else{gate.readLock().lock();try{synchronized(BackendMode.class){if(readers==0){readerFile=new RandomAccessFile(BackendMode.file(c,".lock"),"rw");try{readerLock=readerFile.getChannel().lock(0,Long.MAX_VALUE,true);}catch(Exception e){readerFile.close();throw e;}}readers++;}}catch(Exception e){gate.readLock().unlock();throw e;}}
+        private Guard(Context c,boolean write)throws Exception{this(c,write,0);}
+
+        private Guard(Context c, boolean write, long timeoutMs) throws Exception {
+            this.write = write;
+            if (write) {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+                if (!gate.writeLock().tryLock(45, TimeUnit.SECONDS)) throw new IOException("Οι εργασίες δεν ολοκληρώθηκαν. Η προηγούμενη επιλογή διατηρήθηκε.");
+                try {
+                    file = new RandomAccessFile(BackendMode.file(c, ".lock"), "rw");
+                    while (lock == null) {
+                        lock = file.getChannel().tryLock();
+                        if (lock != null) break;
+                        if (System.nanoTime() > deadline) throw new IOException("Οι εργασίες του Server συνεχίζονται. Επανάλαβε την επιλογή σε λίγο.");
+                        Thread.sleep(25);
+                    }
+                } catch (Exception failure) {
+                    try { if (file != null) file.close(); } finally { gate.writeLock().unlock(); }
+                    throw failure;
+                }
+                return;
+            }
+
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+            if (timeoutMs == 0) gate.readLock().lock();
+            else if (!gate.readLock().tryLock(timeoutMs, TimeUnit.MILLISECONDS)) throw new TimeoutException();
+            try {
+                if (timeoutMs == 0) readerGate.lock();
+                else if (!readerGate.tryLock(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) throw new TimeoutException();
+                try {
+                    if (readers == 0) {
+                        RandomAccessFile source = new RandomAccessFile(BackendMode.file(c, ".lock"), "rw");
+                        try {
+                            if (timeoutMs == 0) readerLock = source.getChannel().lock(0, Long.MAX_VALUE, true);
+                            else {
+                                while (readerLock == null) {
+                                    long remaining = deadline - System.nanoTime();
+                                    if (remaining <= 0) throw new TimeoutException();
+                                    readerLock = source.getChannel().tryLock(0, Long.MAX_VALUE, true);
+                                    if (readerLock == null) TimeUnit.NANOSECONDS.sleep(Math.min(remaining, 25000000L));
+                                }
+                            }
+                            readerFile = source;
+                        } catch (Exception failure) {
+                            source.close();
+                            throw failure;
+                        }
+                    }
+                    readers++;
+                } finally {
+                    readerGate.unlock();
+                }
+            } catch (Exception failure) {
+                gate.readLock().unlock();
+                throw failure;
+            }
         }
-        public void close()throws IOException{if(closed)return;closed=true;if(write){try{lock.release();}finally{try{file.close();}finally{gate.writeLock().unlock();}}}else{try{synchronized(BackendMode.class){if(--readers==0){try{readerLock.release();}finally{readerFile.close();readerLock=null;readerFile=null;}}}}finally{gate.readLock().unlock();}}}
+
+        public void close() throws IOException {
+            if (closed) return;
+            closed = true;
+            if (write) {
+                try { lock.release(); } finally { try { file.close(); } finally { gate.writeLock().unlock(); } }
+                return;
+            }
+            readerGate.lock();
+            try {
+                if (--readers == 0) {
+                    try { readerLock.release(); }
+                    finally {
+                        try { readerFile.close(); } finally { readerLock = null; readerFile = null; }
+                    }
+                }
+            } finally {
+                readerGate.unlock();
+                gate.readLock().unlock();
+            }
+        }
     }
     public static Guard guard(Context c)throws Exception{return new Guard(c,false);}
+    public static Guard guard(Context c,long timeoutMs)throws Exception{
+        if (timeoutMs <= 0) throw new IllegalArgumentException("Positive fence timeout required");
+        return new Guard(c,false,timeoutMs);
+    }
     public static Guard cloudRequest()throws Exception{Context c=application;if(c==null)return null;Guard result=guard(c);try{if(direct(c))throw new IOException("Επιλεγμένος Direct Server. Η παλιά cloud ενέργεια δεν στάλθηκε.");return result;}catch(Exception e){result.close();throw e;}}
     public static JSONObject select(Context c,String mode,long expected,boolean ready,String reason)throws Exception{
         if(!valid(mode))throw new IOException("Μη έγκυρη λειτουργία.");

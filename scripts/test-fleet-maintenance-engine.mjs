@@ -192,7 +192,8 @@ const fixtureA = {
     }
   ]
 };
-const evalA = E.evaluateBikeSummary(fixtureA, E.DEFAULT_CENTRAL_CONFIG, null, '2026-12-14');
+const summaryFixtureNow = new Date('2026-12-14T10:00:00Z');
+const evalA = E.evaluateBikeSummary(fixtureA, E.DEFAULT_CENTRAL_CONFIG, null, '2026-12-14', summaryFixtureNow);
 assert.equal(evalA.statusKey, 'ok');
 assert.equal(evalA.remainingKm, 642);
 assert.equal(evalA.needsReview, false);
@@ -529,14 +530,14 @@ const cardSummaryFleet = E.summarizeFleet(
   E.DEFAULT_CENTRAL_CONFIG,
   null,
   '2026-12-14',
-  new Date('2026-12-14T10:00:00Z')
+  summaryFixtureNow
 );
 const fullSummaryFleet = E.summarizeFleet(
   [fixtureA, fixtureB, correctedBike, legacyMajorCardOnly, resetStaleCurrentBike],
   E.DEFAULT_CENTRAL_CONFIG,
   null,
   '2026-12-14',
-  new Date('2026-12-14T10:00:00Z')
+  summaryFixtureNow
 );
 assert.deepEqual(cardSummaryFleet, fullSummaryFleet, 'Card summary and full history fleet counts must match');
 assert.equal(fullSummaryFleet.total, 5);

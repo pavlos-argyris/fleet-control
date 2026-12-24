@@ -61,6 +61,24 @@
       d1Quota:{state:'unknown',rowsWritten:null,limit:null}
     };
   }
+  function directApi(origin){
+    if(!origin?.api)return null;
+    const project=api=>{
+      const sample={readiness:['ready','degraded','unavailable','unknown'].includes(api.readiness)?api.readiness:'unknown'};
+      const reasons=['ok','starting','runtime_starting','host_paused','queue_wait','queue_full','probe_timeout','writer_stalled','sqlite_busy','sqlite_error','mode_fence_busy','api_failed','runtime_error'];
+      sample.reason=reasons.includes(api.reason)?api.reason:null;
+      const lanes=['LOCAL','API_READ','API_WRITE','PROJECTION','BACKGROUND','BACKUP_CAPTURE','PROBE','idle'];
+      sample.activeLane=lanes.includes(api.activeLane)?api.activeLane:null;
+      for(const field of ['observedAt','lastReadyAt','lastCompletedAt','lastSucceededAt','failures','probeMs','queueDepth','queueOldestMs','activeMs'])sample[field]=count(api[field]);
+      sample.escalation=api.escalation==='operator_review'?'operator_review':null;
+      sample.connections={};
+      for(const field of ['sockets','readers','readerQueue','apiActive','sseActive','rejectedSockets','expiredSockets','apiErrors'])sample.connections[field]=count(api.connections?.[field]);
+      if(Array.isArray(api.writerStack))sample.writerStack=api.writerStack.filter(frame=>typeof frame==='string'&&/^[a-zA-Z0-9_$.<>]+:-?[0-9]{1,6}$/.test(frame)&&frame.length<=180).slice(0,12);
+      return sample;
+    };
+    return {listenerActive:origin.listenerActive===true,sample:project(origin.api),
+      events:Array.isArray(origin.apiEvents)?origin.apiEvents.slice(-24).filter(row=>row&&typeof row==='object').map(project):[]};
+  }
   // Stable allowlist for export; no native object or error string is serialized.
   function safe(data,remote,ordexa={},stores={},at=new Date().toISOString()){
     return {report:'Fleet Control Server diagnostics',schema:1,checkedAt:at,
@@ -74,7 +92,8 @@
       hasMirrorError:!!data.syncDiagnostics?.mirrorError,hasInvoiceError:!!data.invoiceQueueError,
       invoiceParallelism:Number(data.invoiceParallelism||0),
       ocrParallelism:Number(data.ocrParallelism||0),
-      health:health(data,ordexa,stores,at)
+      health:health(data,ordexa,stores,at),
+      ...(data.originHealth?.api?{directApi:directApi(data.originHealth)}:{})
     };
   }
   const labels={
@@ -89,9 +108,15 @@
   const age=minutes=>minutes===null?'':(' · πριν από '+minutes+' λεπτά');
   function render(){
     if(!dialog?.open)return;
-    const data=read('getDashboard'),ordexa=read('getOrdexaStatus'),stores=read('getStoreBillingStatus');
+    const origin=read('getBackendMode').origin;
+    const readiness=origin?.api?.readiness;
+    const apiUnavailable=['degraded','unavailable'].includes(readiness);
+    const data=apiUnavailable?{serverVersion:origin.serverVersion,serviceRunning:origin.serviceRunning,serverOnline:origin.listenerActive}:read('getDashboard');
+    if(origin)data.originHealth=origin;
+    const ordexa=apiUnavailable?{}:read('getOrdexaStatus'),stores=apiUnavailable?{}:read('getStoreBillingStatus');
     const r=safe(data,connection,ordexa,stores),h=r.health;
     dialog.querySelector('[data-diagnostics-status]').textContent=
+      r.directApi?('HTTPS: '+(r.directApi.listenerActive?'ενεργό':'ανενεργό')+' · API: '+status({ready:'healthy',degraded:'stale',unavailable:'failed'}[r.directApi.sample.readiness])) :
       !r.cloudCheckCompleted?'Ο έλεγχος cloud δεν ολοκληρώθηκε ακόμη.':
       r.cloudRequestOk?'Η επικοινωνία με το cloud ολοκληρώθηκε.':
       'Δεν ολοκληρώθηκε η επικοινωνία. Έλεγξε τη σύνδεση και πάτησε ξανά Έλεγχος.';
