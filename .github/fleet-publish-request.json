@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "mode": "candidate",
-  "requestId": "fleet-5362548b-d7cd-42c6-9f92-5e8fe6f8107b",
-  "sourceCommit": "2a271797630d64946699fe3f9a347ac70bb60a05",
+  "mode": "publish",
+  "requestId": "fleet-269dd2cd-4a81-4c54-8390-fb26faf3a9cc",
+  "sourceCommit": "1e7ed0f246fa9ef6713c7a33b183be076e84f60b",
   "releaseVersion": "5.67.12",
-  "requestedAt": "2026-12-24T22:18:55.605Z",
-  "reason": "Έγκριση ιδιοκτήτη μέσω #158 για ιδιωτική δοκιμή του Android Direct Server 2.16.11 (97), με την αρχική υπογραφή, μετά το επιτυχές CI του ακριβούς main. P0 #157, PR #197. Αποκλειστικά υπογεγραμμένο δοκιμαστικό APK."
+  "requestedAt": "2026-12-24T22:40:36.697Z",
+  "reason": "Ρητή έγκριση ιδιοκτήτη μέσω #158 για κανονική δημοσίευση Fleet 5.67.12 / Android Direct Server 2.16.11 (97) με την αρχική υπογραφή. Η πραγματική δοκιμή 48 ωρών εκκρεμεί και καταγράφηκε στο #158. Η επαλήθευση σε Android emulator και το ακριβές CI πηγής έχουν περάσει. P0 #157, PR #197."
 }
