@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "mode": "publish",
-  "requestId": "fleet-426066c7-e565-4406-b9de-cac17b4e7a38",
-  "sourceCommit": "4655064c99ad48d4a55cebcd25f9ceef1dc904e9",
-  "releaseVersion": "5.67.11",
-  "requestedAt": "2026-12-12T03:31:05.832Z",
-  "reason": "Fleet Next Server 2.16.10 (96) με αρχική υπογραφή μετά το πλήρες exact-main CI. Η ενεργοποίηση εγγραφών lifecycle παραμένει σε χωριστή πύλη φυσικής συσκευής και απομονωμένης ανάκτησης."
+  "mode": "candidate",
+  "requestId": "fleet-5362548b-d7cd-42c6-9f92-5e8fe6f8107b",
+  "sourceCommit": "2a271797630d64946699fe3f9a347ac70bb60a05",
+  "releaseVersion": "5.67.12",
+  "requestedAt": "2026-12-24T22:18:55.605Z",
+  "reason": "Έγκριση ιδιοκτήτη μέσω #158 για ιδιωτική δοκιμή του Android Direct Server 2.16.11 (97), με την αρχική υπογραφή, μετά το επιτυχές CI του ακριβούς main. P0 #157, PR #197. Αποκλειστικά υπογεγραμμένο δοκιμαστικό APK."
 }
