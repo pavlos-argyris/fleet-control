@@ -17,6 +17,12 @@ try{
     IndependentWorkQueue.Task<?> activeTask=q.active();q.markStalled(activeTask);check(q.stalled(),"stalled writer admission is tied to the active task");
     Future<Integer> resumed=q.submit(()->69,0);
     done.countDown();longWrite.get();check(resumed.get()==69&&!q.stalled(),"same writer automatically resumes once active transaction completes");
+    CountDownLatch snapshotStarted=new CountDownLatch(1),snapshotFinished=new CountDownLatch(1);
+    IndependentWorkQueue.Task<Integer> snapshot=q.submit(()->{snapshotStarted.countDown();snapshotFinished.await();return 3;},0,IndependentWorkQueue.Lane.BACKUP_CAPTURE,null,null);
+    check(snapshotStarted.await(5,TimeUnit.SECONDS)&&!snapshot.cancelPending(),"a started backup keeps ownership of its input and result");
+    FutureTask<Boolean> owner=new FutureTask<>(()->snapshot.awaitOwnedResult(true)==3&&Thread.currentThread().isInterrupted());
+    new Thread(owner).start();snapshotFinished.countDown();
+    check(owner.get(5,TimeUnit.SECONDS),"backup caller receives the original result and its interrupt state after capture");
     System.out.println("PASS actual writer queue: bounded priorities, reserved interactive capacity, FIFO within priority, no transaction preemption and one writer");
    }finally{release.countDown();q.shutdownNow();}
   }

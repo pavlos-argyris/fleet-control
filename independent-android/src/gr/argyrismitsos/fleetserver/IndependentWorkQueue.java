@@ -6,7 +6,7 @@ import java.util.function.Consumer;
 
 /** One SQLite/Rhino writer, bounded priorities and reserved interactive capacity. */
 final class IndependentWorkQueue extends ThreadPoolExecutor {
-    enum Lane { LOCAL, API_READ, API_WRITE, PROJECTION, BACKGROUND, PROBE }
+    enum Lane { LOCAL, API_READ, API_WRITE, PROJECTION, BACKGROUND, BACKUP_CAPTURE, PROBE }
 
     final class Task<T> extends FutureTask<T> implements Comparable<Task<?>> {
         final int priority;
@@ -58,6 +58,18 @@ final class IndependentWorkQueue extends ThreadPoolExecutor {
             boolean cancelled = cancelPending();
             discardIfAbandoned();
             return cancelled;
+        }
+
+        /** The snapshot caller retains its database and backup directory until capture returns. */
+        T awaitOwnedResult(boolean interrupted) throws ExecutionException {
+            try {
+                for (;;) {
+                    try { return get(); }
+                    catch (InterruptedException stopped) { interrupted = true; }
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
         }
 
         @Override protected synchronized void done() {

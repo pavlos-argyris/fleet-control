@@ -67,7 +67,7 @@
       const sample={readiness:['ready','degraded','unavailable','unknown'].includes(api.readiness)?api.readiness:'unknown'};
       const reasons=['ok','starting','runtime_starting','host_paused','queue_wait','queue_full','probe_timeout','writer_stalled','sqlite_busy','sqlite_error','mode_fence_busy','api_failed','runtime_error'];
       sample.reason=reasons.includes(api.reason)?api.reason:null;
-      const lanes=['LOCAL','API_READ','API_WRITE','PROJECTION','BACKGROUND','PROBE','idle'];
+      const lanes=['LOCAL','API_READ','API_WRITE','PROJECTION','BACKGROUND','BACKUP_CAPTURE','PROBE','idle'];
       sample.activeLane=lanes.includes(api.activeLane)?api.activeLane:null;
       for(const field of ['observedAt','lastReadyAt','lastCompletedAt','lastSucceededAt','failures','probeMs','queueDepth','queueOldestMs','activeMs'])sample[field]=count(api[field]);
       sample.escalation=api.escalation==='operator_review'?'operator_review':null;

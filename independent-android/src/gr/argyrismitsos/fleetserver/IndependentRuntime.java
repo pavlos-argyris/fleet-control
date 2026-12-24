@@ -31,7 +31,8 @@ public final class IndependentRuntime implements FleetHttp.LocalTransport,AutoCl
             public void updated(String scope){synchronized(changes){revision++;changes.notifyAll();}}
         });context.getSharedPreferences("independent_ui",Context.MODE_PRIVATE).edit().putString("mode",query("SELECT mode FROM independent_instance WHERE id=1").getJSONObject(0).getString("mode")).apply();FleetHttp.installLocalTransport(this);
         CashSync.installAuthority(new CashSync.Authority(){public boolean ready(){return !closed;}public JSONObject apply()throws Exception{return internal("/api/server/cash/apply","POST",new JSONObject());}});
-        NativeDatabaseSnapshot.setCoordinator(new NativeDatabaseSnapshot.Coordinator(){public NativeDatabaseSnapshot.Capture capture(final NativeDatabaseSnapshot.CaptureTask task)throws Exception{return serialized(new Callable<NativeDatabaseSnapshot.Capture>(){public NativeDatabaseSnapshot.Capture call()throws Exception{return task.capture();}});}});
+        NativeDatabaseSnapshot.setCoordinator(task -> serialized(task::capture, 0,
+                IndependentWorkQueue.Lane.BACKUP_CAPTURE, 60000, null, null));
         c.getSharedPreferences(BackupManager.PREFS,Context.MODE_PRIVATE).edit().putString("worker_url",IndependentConfig.realm(config)).putString("independent_source_realm",config.optString("sourceScopeRealm",IndependentConfig.realm(config))).commit();
         }catch(Exception failure){closed=true;executor.shutdownNow();try{if(engine!=null)engine.close();}finally{try{if(readModels!=null)readModels.close();if(readDatabase!=null)readDatabase.close();if(store!=null)store.close();}finally{try{if(processLock!=null&&processLock.isValid())processLock.release();}finally{lockFile.close();}}}throw failure;}
     }
@@ -57,13 +58,21 @@ public final class IndependentRuntime implements FleetHttp.LocalTransport,AutoCl
             throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.BUSY, false);
         }
         try {
-            return task.get(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException expired) {
-            throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.TIMEOUT, !task.abandon());
-        } catch (InterruptedException stopped) {
-            task.abandon();
-            Thread.currentThread().interrupt();
-            throw stopped;
+            try {
+                return task.get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException expired) {
+                if (lane == IndependentWorkQueue.Lane.BACKUP_CAPTURE) {
+                    if (!task.cancelPending()) return task.awaitOwnedResult(false);
+                    throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.TIMEOUT, false);
+                }
+                throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.TIMEOUT, !task.abandon());
+            } catch (InterruptedException stopped) {
+                if (lane == IndependentWorkQueue.Lane.BACKUP_CAPTURE) {
+                    if (!task.cancelPending()) return task.awaitOwnedResult(true);
+                } else task.abandon();
+                Thread.currentThread().interrupt();
+                throw stopped;
+            }
         } catch (CancellationException cancelled) {
             throw new IndependentApiUnavailable(IndependentApiUnavailable.Reason.BUSY, false);
         } catch (ExecutionException failed) {

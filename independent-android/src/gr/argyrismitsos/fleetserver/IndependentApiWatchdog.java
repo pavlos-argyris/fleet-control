@@ -39,7 +39,9 @@ final class IndependentApiWatchdog {
         }
 
         if (probe != null && probe.finishedAt != 0) {
-            String result = probe.get();
+            String result;
+            try { result = probe.get(); }
+            catch (java.util.concurrent.ExecutionException failure) { result = "runtime_error"; }
             probeMs = TimeUnit.NANOSECONDS.toMillis(probe.finishedAt - probe.queuedAt);
             probe = null;
             if ("ok".equals(result) && probeMs <= PROBE_MS) {
