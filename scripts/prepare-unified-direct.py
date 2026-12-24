@@ -327,6 +327,10 @@ for name,p in sources.items():
         return new JSONObject().put("ready",ready);
     });}
     JSONObject localLogin(''')
+        value=change(value,'return engine.request(request, false, 1500);','''try (BackendMode.Guard ignored = BackendMode.guard(context, 1500)) {
+            if (DirectHost.paused(context)) throw new java.util.concurrent.TimeoutException();
+            return engine.request(request, false, 1500);
+        }''')
         value=change(value,'    private JSONObject dispatch(','''    private JSONObject directReadGate(JSONObject request,boolean internal)throws Exception{
             String path=new URI(request.getString("url")).getPath();
             boolean preflight=path.startsWith("/api/auth/")||path.startsWith("/api/independent/");
@@ -359,7 +363,7 @@ for name,p in sources.items():
         JSONArray pending=engine.pendingSignals();if(pending.length()>0){if(readModels!=null)readModels.refreshDirty();for(int i=0;i<pending.length();i++)engine.acknowledgeSignal(pending.getJSONObject(i).getString("id"));synchronized(changes){revision++;changes.notifyAll();}}
     }''')
         value=change(value,'private JSONObject readSnapshot(JSONObject request)throws Exception{checkAuthority();return readModels==null?null:readModels.get(request);}','''private JSONObject readSnapshot(JSONObject request)throws Exception{
-        try(BackendMode.Guard ignored=BackendMode.guard(context)){
+        try(BackendMode.Guard ignored=BackendMode.guard(context, 3000)){
             JSONObject gate=directReadGate(request,false);if(gate!=null)return gate;
             checkAuthority();return readModels==null?null:readModels.get(request);
         }
@@ -378,6 +382,7 @@ for name,p in sources.items():
         value=change(value,'if(command.equals("independent.adminStatus")||command.equals("independent.adminAvailable"))return new JSONObject().put("available",false);','''if(command.equals("independent.adminStatus"))return DirectServerAdmin.status(context).put("available",true);
         if(command.equals("independent.adminAvailable"))return new JSONObject().put("available",true);''')
     if name=='IndependentService.java':
+        value=change(value,'return !ready(); }','return !ready() || DirectHost.paused(this); }')
         value=change(value,'    private ConnectivityManager connectivity;','    private ConnectivityManager connectivity;\n    private ConnectivityManager.NetworkCallback fleetNetwork;')
         value=change(value,'        scheduleHostMaintenance();','''        scheduleHostMaintenance();
         fleetNetwork=DirectHost.watchFleetNetwork(this,connectivity,this::ready);''')

@@ -15,6 +15,7 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.InputStream;
@@ -34,7 +35,11 @@ public final class IndependentService extends Service {
 
     private final Object originLock = new Object();
     private final long startedAt = System.currentTimeMillis();
-    private ScheduledExecutorService listener, provisioning, jobs, invoices, hostMaintenance;
+    private ScheduledExecutorService listener, provisioning, jobs, invoices, hostMaintenance, apiMonitor;
+    private final IndependentApiWatchdog watchdog = new IndependentApiWatchdog(this::recordApiEvent);
+    private volatile IndependentRuntime servingRuntime;
+    private volatile JSONArray apiEvents = new JSONArray();
+    private static final int API_EVENT_LIMIT = 24;
     private SharedPreferences ui;
     private PowerManager power;
     private ConnectivityManager connectivity;
@@ -59,7 +64,9 @@ public final class IndependentService extends Service {
         JSONObject snapshot = service == null ? null : service.originState;
         return (snapshot == null ? new JSONObject() : new JSONObject(snapshot.toString()))
                 .put("serviceRunning", service != null && !service.stopping)
-                .put("listenerActive", listenerOnline());
+                .put("listenerActive", listenerOnline()).put("serverVersion", ServerConfig.SERVER_VERSION)
+                .put("api", service == null ? new JSONObject() : service.watchdog.details())
+                .put("apiEvents", service == null ? new JSONArray() : new JSONArray(service.apiEvents.toString()));
     }
 
     @Override public void onCreate() {
@@ -71,6 +78,9 @@ public final class IndependentService extends Service {
         certificateAt = ui.getLong("certificateRetryAt", 0);
         power = (PowerManager) getSystemService(POWER_SERVICE);
         connectivity = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        apiMonitor = executor("api-monitor");
+        apiMonitor.execute(this::loadApiEvents);
+        apiMonitor.scheduleWithFixedDelay(this::monitorApi, 0, 2, TimeUnit.SECONDS);
         listener = executor("listener");
         listener.execute(() -> {
             prepareRuntime();
@@ -96,6 +106,41 @@ public final class IndependentService extends Service {
 
     private void scheduleHostMaintenance() {
         // The integrated Server supplies its own backup and OTA lane.
+    }
+
+    private boolean apiMonitoringPaused() { return !ready(); }
+
+    private void monitorApi() {
+        if (stopping) return;
+        try {
+            IndependentHttps origin = https;
+            IndependentRuntime runtime = servingRuntime;
+            if (origin != null) origin.reapExpiredConnections();
+            watchdog.tick(runtime == null ? null : runtime.workQueue(), runtime == null ? null : runtime::probeApi,
+                    origin, apiMonitoringPaused(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
+        } catch (Exception unavailable) {
+            Log.w(TAG, "api monitor unavailable");
+        }
+    }
+
+    private void loadApiEvents() {
+        try {
+            String saved = ui.getString("directApiEvents", "[]");
+            if (saved.length() <= 65536) apiEvents = new JSONArray(saved);
+        } catch (Exception unavailable) {
+            Log.w(TAG, "api events unavailable");
+        }
+    }
+
+    private void recordApiEvent(JSONObject event) throws Exception {
+        JSONArray before = apiEvents, updated = new JSONArray();
+        for (int i = Math.max(0, before.length() - API_EVENT_LIMIT + 1); i < before.length(); i++) {
+            updated.put(before.getJSONObject(i));
+        }
+        updated.put(event);
+        apiEvents = updated;
+        Log.i(TAG, "API " + event.toString());
+        if (!ui.edit().putString("directApiEvents", updated.toString()).commit()) Log.w(TAG, "api events not saved");
     }
 
     private boolean ready() {
@@ -201,6 +246,7 @@ public final class IndependentService extends Service {
                 IndependentHttps replacement = new IndependentHttps(context, null, PORT, backend.realm(), handler(backend));
                 try {
                     replacement.start();
+                    servingRuntime = backend;
                     https = replacement;
                     servingHost = host;
                     servingChain = chain;
@@ -219,6 +265,7 @@ public final class IndependentService extends Service {
     private IndependentHttps.Handler handler(IndependentRuntime backend) {
         return new IndependentHttps.Handler() {
             public JSONObject api(JSONObject request) throws Exception { return backend.external(request); }
+            public JSONObject health() throws Exception { return watchdog.health(); }
             public InputStream asset(String path) throws Exception { return getAssets().open("independent-www/" + path); }
             public long revision() { return backend.revision(); }
             public long await(long revision) throws Exception { return backend.await(revision); }
@@ -354,7 +401,7 @@ public final class IndependentService extends Service {
 
     @Override public void onDestroy() {
         stopping = true;
-        for (ScheduledExecutorService lane : new ScheduledExecutorService[]{listener, provisioning, jobs, invoices, hostMaintenance}) {
+        for (ScheduledExecutorService lane : new ScheduledExecutorService[]{listener, provisioning, jobs, invoices, hostMaintenance, apiMonitor}) {
             if (lane != null) lane.shutdownNow();
         }
         IndependentInvoices worker = invoiceWorker;

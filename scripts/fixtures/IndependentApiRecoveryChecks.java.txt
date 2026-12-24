@@ -1,0 +1,105 @@
+ static void apiRecovery(SSLContext tls,String realm)throws Exception {
+  IndependentWorkQueue queue=new IndependentWorkQueue();
+  List<JSONObject> events=new ArrayList<>();
+  IndependentApiWatchdog monitor=new IndependentApiWatchdog(events::add);
+  java.util.concurrent.atomic.AtomicBoolean failed=new java.util.concurrent.atomic.AtomicBoolean();
+  CountDownLatch running=new CountDownLatch(1),release=new CountDownLatch(1);
+  java.util.concurrent.atomic.AtomicInteger writes=new java.util.concurrent.atomic.AtomicInteger();
+  IndependentHttps.Handler handler=new IndependentHttps.Handler(){
+   public JSONObject health()throws Exception{return monitor.health();}
+   public JSONObject api(JSONObject request)throws Exception{
+    if(failed.get())throw new IOException("fixture-secret-must-not-leak");
+    return IndependentHttps.error(200,"Synthetic result");
+   }
+   public InputStream asset(String name){return new ByteArrayInputStream("synthetic public shell".getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+   public long revision(){return 0;}
+   public long await(long revision){return revision;}
+  };
+  int savedPort=port;
+  try(IndependentHttps origin=new IndependentHttps(tls,InetAddress.getLoopbackAddress(),0,realm,handler)){
+   port=origin.port();origin.start();
+   String get=" HTTP/1.1\r\nHost: "+host+"\r\n\r\n";
+   long now=TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
+   monitor.tick(queue,()->"ok",origin,false,now);
+   queue.submit(()->null,2).get(5,TimeUnit.SECONDS);
+   monitor.tick(queue,()->"ok",origin,false,now+1);
+   check(request("GET /health"+get).contains("\"readiness\":\"ready\""),"a completed bounded API probe provides readiness");
+   check(request("GET /api/auth/bootstrap-status"+get).startsWith("HTTP/1.1 200"),"healthy TLS API");
+   IndependentWorkQueue.Task<Integer> transaction=queue.submit(()->{
+    running.countDown();
+    release.await();
+    return writes.incrementAndGet();
+   },0,IndependentWorkQueue.Lane.API_WRITE,null,null);
+   check(running.await(5,TimeUnit.SECONDS),"synthetic write started");
+   failed.set(true);
+   long first=now+31000;
+   monitor.tick(queue,()->"ok",origin,false,first);
+   check(queue.getQueue().size()==1,"only one pending probe");
+   monitor.tick(queue,()->"ok",origin,false,first+4000);
+   check(queue.getQueue().isEmpty(),"expired pending probe removed immediately");
+   check(request("GET /health"+get).contains("\"readiness\":\"degraded\""),"first failure degrades readiness while TLS stays healthy");
+   monitor.tick(queue,()->"ok",origin,false,first+6000);
+   check(queue.getQueue().isEmpty(),"no probe during cooldown");
+   monitor.tick(queue,()->"ok",origin,false,first+14000);
+   monitor.tick(queue,()->"ok",origin,false,first+18000);
+   String health=request("GET /health"+get);
+   check(health.startsWith("HTTP/1.1 200")&&health.contains("\"online\":true")&&health.contains("\"readiness\":\"unavailable\""),"listener and business health are different");
+   check(!health.contains("writerStack")&&!health.contains("activeLane"),"public health never exposes diagnostics");
+   check(request("GET /"+get).startsWith("HTTP/1.1 200"),"public Web shell stays available");
+   String denied=request("GET /api/auth/bootstrap-status"+get);
+   check(denied.startsWith("HTTP/1.1 503")&&denied.contains("direct_unavailable")&&!denied.contains("fixture-secret"),"safe 503 before headers, no raw exception");
+   String uncertain=request("POST /api/auth/user-login"+get);
+   check(uncertain.startsWith("HTTP/1.1 503")&&uncertain.contains("direct_receipt_uncertain"),"unknown write result is distinct from a busy rejection");
+   check(!transaction.abandon(),"timeout never interrupts a running writer");
+   release.countDown();
+   check(transaction.get(5,TimeUnit.SECONDS)==1&&writes.get()==1,"started transaction completes once after waiter times out");
+   failed.set(false);
+   monitor.tick(queue,()->"ok",origin,false,first+40000);
+   queue.submit(()->null,2).get(5,TimeUnit.SECONDS);
+   monitor.tick(queue,()->"ok",origin,false,first+40001);
+   check(request("GET /api/auth/bootstrap-status"+get).startsWith("HTTP/1.1 200"),"TLS API recovers on the same origin");
+   check(request("GET /health"+get).contains("\"readiness\":\"ready\""),"successful probe clears the unavailable state");
+   monitor.tick(queue,()->"ok",origin,true,first+41000);
+   check(request("GET /health"+get).contains("\"readiness\":\"unknown\""),"backup/restore/OTA pause suspends writer probes");
+   System.out.println("PASS TLS shell=200, liveness=200, blocked API=503, probe cooldown, unknown on pause, same-origin API recovery=200 and one retained write; transitions="+events.size());
+  }finally{release.countDown();queue.shutdownNow();port=savedPort;}
+ }
+
+ static void readerRecovery(SSLContext tls,String realm)throws Exception{
+  CountDownLatch started=new CountDownLatch(24),release=new CountDownLatch(1);
+  ExecutorService clients=Executors.newFixedThreadPool(24);
+  IndependentHttps.Handler handler=new IndependentHttps.Handler(){
+   public JSONObject api(JSONObject request)throws Exception{
+    started.countDown();
+    if(!release.await(10,TimeUnit.SECONDS))throw new IOException();
+    return IndependentHttps.error(200,"Synthetic result");
+   }
+   public InputStream asset(String path){return new ByteArrayInputStream(new byte[0]);}
+   public long revision(){return 0;}
+   public long await(long revision)throws Exception{Thread.sleep(150);return revision;}
+  };
+  int savedPort=port;
+  try(IndependentHttps origin=new IndependentHttps(tls,InetAddress.getLoopbackAddress(),0,realm,handler)){
+   origin.start();port=origin.port();
+   String get=" HTTP/1.1\r\nHost: "+host+"\r\n\r\n";
+   List<Future<String>> calls=new ArrayList<>();
+   for(int i=0;i<24;i++)calls.add(clients.submit(()->request("GET /api/auth/me"+get)));
+   check(started.await(15,TimeUnit.SECONDS),"24 API readers admitted");
+   check(request("GET /health"+get).startsWith("HTTP/1.1 200"),"API burst preserves health reader capacity");
+   String busy=request("GET /api/auth/me"+get);
+   check(busy.startsWith("HTTP/1.1 503")&&busy.contains("direct_busy"),"additional API request receives bounded 503");
+   release.countDown();
+   for(Future<String> call:calls)check(call.get(5,TimeUnit.SECONDS).startsWith("HTTP/1.1 200"),"admitted API responses preserved");
+   check(request("GET /api/auth/me"+get).startsWith("HTTP/1.1 200"),"API permits automatically reclaimed");
+   try(Socket tcp=new Socket("127.0.0.1",port);SSLSocket sse=(SSLSocket)tls.getSocketFactory().createSocket(tcp,host,port,true)){
+    sse.setSoTimeout(5000);sse.startHandshake();
+    sse.getOutputStream().write(("GET /api/independent/events"+get).getBytes("UTF-8"));sse.getOutputStream().flush();
+    check(IndependentHttps.line(sse.getInputStream(),8192).startsWith("HTTP/1.1 200"),"live connection opens");
+    check(origin.connectionMetrics().getInt("sseActive")==1,"one live connection");
+   }
+   long wait=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+   while(origin.connectionMetrics().getInt("sseActive")>0&&System.nanoTime()<wait)Thread.sleep(20);
+   check(origin.connectionMetrics().getInt("sseActive")==0,"SSE disconnect releases its slot");
+   System.out.println("PASS TLS preserves health during 24 occupied API readers, bounds overload with 503, restores requests and cleans SSE slots");
+  }finally{release.countDown();clients.shutdownNow();port=savedPort;}
+ }

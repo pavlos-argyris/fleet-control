@@ -35,6 +35,15 @@ try{for(const width of [390,1280]){
     if(url.pathname.startsWith('/api/')){
       const preflight=url.pathname.startsWith('/api/auth/')||url.pathname.startsWith('/api/independent/');
       if(!preflight&&request.headers()['x-fleet-backend-revision']!=='7')return route.fulfill({status:409,json:{error:'Synthetic revision fence rejected the request'}});
+      if(url.pathname==='/api/issue157-fixture'){
+        switch(url.searchParams.get('case')){
+          case 'proxy':return route.fulfill({status:503,body:'upstream fixture private details'});
+          case 'timeout':return route.fulfill({status:504,body:'gateway fixture'});
+          case 'session':return route.fulfill({status:401,json:{error:'Fixture session expired.'}});
+          case 'snapshot':return route.fulfill({headers:{'X-Fleet-Direct-Stale':'1'},json:{snapshot:{stale:true}}});
+          case 'network':return route.abort('connectionreset');
+        }
+      }
       if(url.pathname==='/api/auth/bootstrap-status')return route.fulfill({json:{configured:true}});
       if(url.pathname==='/api/auth/user-login'){logged=true;return route.fulfill({json:{token:'unified-fixture-token',user}});}
       if(url.pathname==='/api/auth/me')return route.fulfill({status:logged?200:401,json:logged?{user}:{error:'Χρειάζεται σύνδεση.'}});
@@ -256,6 +265,18 @@ try{for(const width of [390,1280]){
     }
 
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);assert.deepEqual(errors,[]);assert.deepEqual(missing,[]);
+    if(width===390){
+      const samples=await page.evaluate(async()=>{
+        const result=[];
+        for(const key of ['proxy','timeout','session','snapshot','network']){
+          const response=await window.FleetPrimary.fetch('/api/issue157-fixture?case='+key);
+          result.push([response.status,window.FleetPrimary.status.kind,response.headers.has('X-Fleet-Verified-At'),await response.text()]);
+        }
+        return result;
+      });
+      assert.deepEqual(samples.map(row=>row.slice(0,3)),[[503,'unavailable',false],[503,'timeout',false],[401,'auth',false],[200,'stale',false],[503,'offline',false]]);
+      assert.ok(samples.every(row=>!row[3].includes('fixture private details')),'proxy details do not leak into the packaged Direct UI');
+    }
   }catch(error){fs.writeFileSync(path.join(out,'error-'+width+'.json'),JSON.stringify({requests,errors,missing},null,2));await page.screenshot({path:path.join(out,'error-'+width+'.png'),fullPage:true});throw error;}finally{await context.close();}
 }}finally{await browser.close();}
 console.log('PASS Direct Portal/Fleet/Invoices at 390/1280: compact histories, targeted existing-service QR, separate invoice and service dates, two offline mileage checks survive reload and replay, and 57 invoices arrive in two reads.');

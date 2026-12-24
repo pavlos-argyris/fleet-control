@@ -56,7 +56,8 @@ final class DirectServerAdmin {
         JSONObject update = select(ota, "stage", "automatic", "checkedAt", "installStatus", "downloadPercent");
         update.put("availableVersion", ota.optJSONObject("ready") == null ? "" : ota.getJSONObject("ready").optString("version"));
         return new JSONObject().put("observedAt", System.currentTimeMillis()).put("serverVersion", ServerConfig.SERVER_VERSION)
-                .put("https", https).put("device", health).put("ordexa", ordexa).put("backup", backupView).put("update", update)
+                .put("https", https).put("api", origin.optJSONObject("api")).put("apiEvents", origin.optJSONArray("apiEvents"))
+                .put("device", health).put("ordexa", ordexa).put("backup", backupView).put("update", update)
                 .put("activeWork", ServerWorkTracker.get().length()).put("invoiceStage", ui.getString("invoice", ""));
     }
 

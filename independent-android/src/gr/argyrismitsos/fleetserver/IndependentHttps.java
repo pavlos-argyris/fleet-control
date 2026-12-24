@@ -7,6 +7,7 @@ public final class IndependentHttps implements AutoCloseable {
         JSONObject api(JSONObject request)throws Exception;
         InputStream asset(String path)throws Exception;
         long revision();long await(long revision)throws Exception;
+        default JSONObject health()throws Exception{return new JSONObject().put("readiness","unknown").put("observedAt",0).put("lastReadyAt",JSONObject.NULL);}
         default JSONObject routing()throws Exception{return null;}
         default JSONObject update()throws Exception{return null;}
         default String assetVersion()throws Exception{return "";}
@@ -15,8 +16,79 @@ public final class IndependentHttps implements AutoCloseable {
     private final SSLServerSocket listener;private final Handler handler;private final String realm,host;
     private final ThreadPoolExecutor readers=new ThreadPoolExecutor(48,48,30,TimeUnit.SECONDS,new ArrayBlockingQueue<Runnable>(48));
     private static final ThreadLocal<Boolean> persistent=new ThreadLocal<Boolean>();
-    private final Semaphore eventSlots=new Semaphore(8);
-    private final Set<Socket> sockets=Collections.synchronizedSet(new HashSet<Socket>());private volatile boolean closed;
+    private static final int API_LIMIT = 24, EVENT_LIMIT = 8;
+    private final Semaphore apiSlots = new Semaphore(API_LIMIT), eventSlots = new Semaphore(EVENT_LIMIT);
+    private final ConcurrentMap<Socket, Connection> sockets = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong rejected = new java.util.concurrent.atomic.AtomicLong(),
+            expired = new java.util.concurrent.atomic.AtomicLong(), apiErrors = new java.util.concurrent.atomic.AtomicLong();
+    private volatile boolean closed;
+
+    private static final class Connection {
+        private long deadline;
+        private boolean expired;
+
+        Connection() { enter(20); }
+
+        synchronized void enter(int seconds) {
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        }
+
+        synchronized boolean expire(long now) {
+            if (expired || now - deadline < 0) return false;
+            expired = true;
+            return true;
+        }
+
+        OutputStream boundedOutput(OutputStream output) {
+            return new FilterOutputStream(output) {
+                @Override public void write(int value) throws IOException {
+                    enter(30);
+                    out.write(value);
+                }
+                @Override public void write(byte[] buffer, int start, int count) throws IOException {
+                    enter(30);
+                    out.write(buffer, start, count);
+                }
+                @Override public void flush() throws IOException {
+                    enter(30);
+                    out.flush();
+                }
+            };
+        }
+    }
+
+    /** Socket deadlines never interrupt the API writer. */
+    void reapExpiredConnections() {
+        long now = System.nanoTime();
+        for (Map.Entry<Socket, Connection> entry : sockets.entrySet()) {
+            if (entry.getValue().expire(now)) {
+                expired.incrementAndGet();
+                closeSocket(entry.getKey());
+            }
+        }
+        // A socket closed before its reader started must free its queue slot too.
+        for (Runnable pending : readers.getQueue()) {
+            Reader reader = (Reader) pending;
+            if (reader.socket.isClosed() && readers.remove(reader)) sockets.remove(reader.socket);
+        }
+    }
+
+    JSONObject connectionMetrics() throws Exception {
+        return new JSONObject().put("sockets", sockets.size()).put("readers", readers.getActiveCount())
+                .put("readerQueue", readers.getQueue().size()).put("apiActive", API_LIMIT - apiSlots.availablePermits())
+                .put("sseActive", EVENT_LIMIT - eventSlots.availablePermits())
+                .put("rejectedSockets", rejected.get()).put("expiredSockets", expired.get()).put("apiErrors", apiErrors.get());
+    }
+
+    private final class Reader implements Runnable {
+        final SSLSocket socket;
+        final Connection connection;
+        Reader(SSLSocket socket, Connection connection) {
+            this.socket = socket;
+            this.connection = connection;
+        }
+        @Override public void run() { serve(socket, connection); }
+    }
     private volatile Thread acceptor;
     private final LinkedHashMap<String,StaticAsset> assets=new LinkedHashMap<String,StaticAsset>(16,0.75f,true);
     private long assetBytes;
@@ -93,10 +165,12 @@ public final class IndependentHttps implements AutoCloseable {
                     closeSocket(socket);
                     return;
                 }
-                sockets.add(socket);
+                Connection connection = new Connection();
+                sockets.put(socket, connection);
                 try {
-                    readers.execute(() -> serve(socket));
+                    readers.execute(new Reader(socket, connection));
                 } catch (RejectedExecutionException saturated) {
+                    rejected.incrementAndGet();
                     sockets.remove(socket);
                     closeSocket(socket);
                 }
@@ -109,16 +183,17 @@ public final class IndependentHttps implements AutoCloseable {
         catch (IOException ignored) { }
     }
     static String line(InputStream input,int maximum)throws Exception{ByteArrayOutputStream bytes=new ByteArrayOutputStream();for(;;){int b=input.read();if(b<0)throw new EOFException();if(b==10){byte[] raw=bytes.toByteArray();if(raw.length==0||raw[raw.length-1]!=13)throw new IOException("Invalid HTTP line");return new String(raw,0,raw.length-1,"ISO-8859-1");}if(b==0||bytes.size()>=maximum)throw new IOException("Oversized HTTP line");bytes.write(b);}}
-    private void serve(SSLSocket socket){
-        try(SSLSocket connection=socket){connection.setSoTimeout(10000);connection.startHandshake();InputStream input=new BufferedInputStream(connection.getInputStream());OutputStream output=new BufferedOutputStream(connection.getOutputStream());long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(60);
+    private void serve(SSLSocket socket, Connection budget){
+        try(SSLSocket connection=socket){connection.setSoTimeout(10000);connection.startHandshake();InputStream input=new BufferedInputStream(connection.getInputStream());OutputStream output=new BufferedOutputStream(budget.boundedOutput(connection.getOutputStream()));long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(60);
             for(int count=0;count<32&&!closed;count++){
                 persistent.set(false);connection.setSoTimeout(count==0?10000:3000);
-                serveOne(connection,input,output,count<31&&System.nanoTime()<until);
+                budget.enter(count == 0 ? 20 : 10);
+                serveOne(connection,budget,input,output,count<31&&System.nanoTime()<until);
                 if(!Boolean.TRUE.equals(persistent.get()))break;
             }
         }catch(Exception rejected){/* Bounded fail-closed connection. Never emit request values or credentials. */}finally{persistent.remove();sockets.remove(socket);}
     }
-    private void serveOne(SSLSocket socket,InputStream input,OutputStream output,boolean mayReuse)throws Exception{
+    private void serveOne(SSLSocket socket,Connection budget,InputStream input,OutputStream output,boolean mayReuse)throws Exception{
             String[] start=line(input,8192).split(" ",-1);if(start.length!=3||!start[2].equals("HTTP/1.1")||!Arrays.asList("GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS").contains(start[0])||!start[1].startsWith("/")||start[1].startsWith("//"))throw new IOException("Invalid request line");
             socket.setSoTimeout(10000);
             Map<String,String> headers=new HashMap<String,String>();int total=0;for(int count=0;;count++){String row=line(input,8192);total+=row.length();if(row.isEmpty())break;if(count>=64||total>32768)throw new IOException("Oversized headers");int colon=row.indexOf(':');if(colon<1)throw new IOException("Invalid header");String name=row.substring(0,colon).toLowerCase(Locale.US);if(!name.matches("[a-z0-9!#$%&'*+.^_`|~-]+")||headers.containsKey(name))throw new IOException("Duplicate/invalid header");String value=row.substring(colon+1).trim();if(value.indexOf('\r')>=0||value.indexOf('\n')>=0)throw new IOException("Invalid header value");headers.put(name,value);}
@@ -135,15 +210,26 @@ public final class IndependentHttps implements AutoCloseable {
             // Reuse only fully consumed, validated reads. Every next request is
             // parsed and authorized independently; writes and unframed streams close.
             persistent.set(mayReuse&&Arrays.asList("GET","HEAD").contains(start[0])&&!Arrays.asList(headers.getOrDefault("connection","").toLowerCase(Locale.US).split("\\s*,\\s*")).contains("close"));
-            if(path.equals("/health")&&start[0].equals("GET")){respond(output,new JSONObject().put("status",200).put("body","{\"server\":\"independent\",\"online\":true}"),false);return;}
-            if(path.equals("/api/client-update")&&start[0].equals("GET")){JSONObject update=handler.update();if(update!=null){respond(output,new JSONObject().put("status",200).put("body",update.toString()),false);return;}}
+            if(path.equals("/health")&&start[0].equals("GET")){
+                JSONObject state = handler.health().put("server", "independent").put("online", true);
+                respond(output,new JSONObject().put("status",200).put("body",state.toString()),false);return;
+            }
+            if(path.equals("/api/client-update")&&start[0].equals("GET")){
+                if(!apiSlots.tryAcquire()){respond(output,busy(false),false);return;}
+                budget.enter(70);
+                JSONObject update;
+                try { update=handler.update(); }
+                catch(Exception unavailable){respond(output,apiFailure(unavailable,false),false);return;}
+                finally { apiSlots.release(); }
+                if(update!=null){respond(output,new JSONObject().put("status",200).put("body",update.toString()),false);return;}
+            }
             if(path.startsWith("/api/")){
                 if(!IndependentPolicy.api(path)&&!path.equals("/api/sync")||path.equals("/api/sync")&&!start[0].equals("GET")){respond(output,error(403,"Η διαδρομή δεν είναι διαθέσιμη από το δίκτυο."),false);return;}
                 Map<String,String> accepted=IndependentPolicy.safeHeaders(headers);accepted.put("CF-Connecting-IP",socket.getInetAddress().getHostAddress());
                 JSONObject request=new JSONObject().put("url",realm+start[1]).put("method",start[0]).put("headers",new JSONObject(accepted)).put("independentPeer",socket.getInetAddress().getHostAddress()).put("independentExternal",IndependentPolicy.publicPeer(socket.getInetAddress()));
                 if(size>0){String value=new String(body,"UTF-8");if(headers.getOrDefault("content-type","").equals("application/vnd.fleet-form+json")){request.put("form",new JSONObject(value).getJSONObject("form"));request.getJSONObject("headers").put("content-type","multipart/form-data");}else request.put("body",value);}
-                if(path.equals("/api/independent/events")&&start[0].equals("GET")){persistent.set(false);if(!eventSlots.tryAcquire()){respond(output,error(503,"Οι ζωντανές συνδέσεις είναι πλήρεις. Θα επαναληφθεί η σύνδεση."),false);return;}try{events(output,request);}finally{eventSlots.release();}return;}
-                respond(output,handler.api(request),start[0].equals("HEAD"));return;
+                if(path.equals("/api/independent/events")&&start[0].equals("GET")){persistent.set(false);if(!eventSlots.tryAcquire()){respond(output,busy(false),false);return;}try{events(output,budget,request);}finally{eventSlots.release();}return;}
+                respond(output,api(request,budget),start[0].equals("HEAD"));return;
             }
             if(!Arrays.asList("GET","HEAD").contains(start[0])){respond(output,error(405,"Μη επιτρεπτή μέθοδος."),false);return;}
             String decoded=URLDecoder.decode(uri.getRawPath(),"UTF-8");if(decoded.contains("..")||decoded.contains("\\")||decoded.contains("\0")||!decoded.matches("/[A-Za-z0-9_./@+-]*"))throw new IOException("Invalid static path");String asset=decoded.equals("/")||decoded.equals("/index.html")?"portal.html":decoded.substring(1);if(asset.equals("fleet.html"))asset="index.html";
@@ -157,10 +243,33 @@ public final class IndependentHttps implements AutoCloseable {
                 publicHead(output,200,bytes.length,metadata);if(!start[0].equals("HEAD"))output.write(bytes);output.flush();
             }catch(FileNotFoundException missing){respond(output,error(404,"Δεν βρέθηκε."),false);}
     }
-    private void events(OutputStream out,JSONObject request)throws Exception{
-        JSONObject auth=new JSONObject(request.toString()).put("url",realm+"/api/auth/me");JSONObject response=handler.api(auth);if(response.getInt("status")!=200){respond(out,response,false);return;}
+    private JSONObject busy(boolean mutation) throws Exception {
+        apiErrors.incrementAndGet();
+        return new IndependentApiUnavailable(IndependentApiUnavailable.Reason.BUSY, false).response(mutation);
+    }
+
+    private JSONObject apiFailure(Exception unavailable, boolean mutation) throws Exception {
+        apiErrors.incrementAndGet();
+        if (unavailable instanceof IndependentApiUnavailable) {
+            return ((IndependentApiUnavailable) unavailable).response(mutation);
+        }
+        return new IndependentApiUnavailable(IndependentApiUnavailable.Reason.FAILED, true).response(mutation);
+    }
+
+    private JSONObject api(JSONObject request, Connection budget) throws Exception {
+        String method = request.getString("method");
+        boolean mutation = !method.equals("GET") && !method.equals("HEAD") && !method.equals("OPTIONS");
+        if (!apiSlots.tryAcquire()) return busy(mutation);
+        budget.enter(70);
+        try { return handler.api(request); }
+        catch (Exception unavailable) { return apiFailure(unavailable, mutation); }
+        finally { apiSlots.release(); }
+    }
+
+    private void events(OutputStream out,Connection budget,JSONObject request)throws Exception{
+        JSONObject auth=new JSONObject(request.toString()).put("url",realm+"/api/auth/me");JSONObject response=api(auth,budget);if(response.getInt("status")!=200){respond(out,response,false);return;}
         head(out,200,-1,new JSONObject().put("Content-Type","text/event-stream").put("Cache-Control","private, no-store"));out.write("event: ready\ndata: {}\n\n".getBytes("UTF-8"));out.flush();long revision=handler.revision();long until=System.currentTimeMillis()+300000;
-        while(!closed&&System.currentTimeMillis()<until){long next=handler.await(revision);if(handler.api(auth).getInt("status")!=200)return;if(next!=revision){revision=next;out.write(("event: changed\ndata: {\"scopes\":[\"fleet\",\"invoices\",\"workforce\",\"schedule\",\"payroll\",\"stores\",\"cash\",\"status\"]}\n\n").getBytes("UTF-8"));}else out.write(": heartbeat\n\n".getBytes("UTF-8"));out.flush();}
+        while(!closed&&System.currentTimeMillis()<until){budget.enter(30);long next=handler.await(revision);if(api(auth,budget).getInt("status")!=200)return;if(next!=revision){revision=next;out.write(("event: changed\ndata: {\"scopes\":[\"fleet\",\"invoices\",\"workforce\",\"schedule\",\"payroll\",\"stores\",\"cash\",\"status\"]}\n\n").getBytes("UTF-8"));}else out.write(": heartbeat\n\n".getBytes("UTF-8"));out.flush();}
     }
     static JSONObject error(int status,String message)throws Exception{return new JSONObject().put("status",status).put("headers",new JSONObject().put("Content-Type","application/json")).put("body",new JSONObject().put("error",message).toString());}
     private static void head(OutputStream output,int status,long length,JSONObject supplied)throws Exception{head(output,status,length,supplied,false);}
@@ -177,7 +286,7 @@ public final class IndependentHttps implements AutoCloseable {
         if(!supplied.has("Cache-Control")&&!supplied.has("cache-control"))headers.append("Cache-Control: private, no-store\r\n");
         if(discovery)headers.append("Access-Control-Allow-Origin: *\r\n");
         if(length>=0)headers.append("Content-Length: ").append(length).append("\r\n");
-        for(String name:new String[]{"content-type","content-disposition","set-cookie","x-fleet-replayed","x-fleet-instance","cache-control","etag","vary","content-encoding","server-timing"}){Iterator<String> names=supplied.keys();while(names.hasNext()){String key=names.next();String value=supplied.optString(key);if(key.equalsIgnoreCase(name)&&value.indexOf('\r')<0&&value.indexOf('\n')<0)headers.append(name).append(": ").append(value).append("\r\n");}}
+        for(String name:new String[]{"content-type","content-disposition","set-cookie","x-fleet-replayed","x-fleet-instance","x-fleet-direct-stale","cache-control","etag","vary","content-encoding","server-timing"}){Iterator<String> names=supplied.keys();while(names.hasNext()){String key=names.next();String value=supplied.optString(key);if(key.equalsIgnoreCase(name)&&value.indexOf('\r')<0&&value.indexOf('\n')<0)headers.append(name).append(": ").append(value).append("\r\n");}}
         if(!supplied.has("content-type")&&!supplied.has("Content-Type"))headers.append("Content-Type: application/json\r\n");headers.append("\r\n");output.write(headers.toString().getBytes("ISO-8859-1"));
     }
     private static void respond(OutputStream output,JSONObject response,boolean headOnly)throws Exception{
@@ -191,7 +300,7 @@ public final class IndependentHttps implements AutoCloseable {
             listener.close();
         } finally {
             synchronized (sockets) {
-                for (Socket socket : sockets) closeSocket(socket);
+                for (Socket socket : sockets.keySet()) closeSocket(socket);
                 sockets.clear();
             }
             readers.shutdownNow();

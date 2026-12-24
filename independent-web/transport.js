@@ -3,8 +3,28 @@
  const network=root.fetch.bind(root),origin=root.location.origin,mutating=method=>!['GET','HEAD','OPTIONS'].includes(method),prefix='fleet-independent-operation:',storage=root.FleetPrimaryStorage;
  let generation='',userId='',authUser=null,authToken='';
  const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),b=>b.toString(16).padStart(2,'0')).join('');
- function fail(message,status=503){return new Response(JSON.stringify({error:message,code:'independent_unavailable'}),{status,headers:{'Content-Type':'application/json'}});}
- function announce(kind,message){root.dispatchEvent(new CustomEvent('fleet-primary-state',{detail:{kind,message}}));}
+ const messages={
+  offline:'Δεν επιβεβαιώθηκε σύνδεση με τον Android Server. Τα δεδομένα που φαίνονται μπορεί να είναι παλιά.',
+  timeout:'Ο Android Server δεν απάντησε εγκαίρως.',
+  unavailable:'Το API του Android Server δεν είναι διαθέσιμο αυτή τη στιγμή.',
+  auth:'Η πρόσβαση χρειάζεται έγκυρη σύνδεση ή δικαιώματα.',
+  stale:'Εμφανίζονται παλαιότερα δεδομένα του Android Server.',
+  pending:'Η αποθήκευση δεν επιβεβαιώθηκε. Το προσχέδιο διατηρείται. Έλεγξε πριν επαναλάβεις.'
+ };
+ const availabilityCodes={direct_timeout:'timeout',direct_busy:'unavailable',direct_unavailable:'unavailable',direct_receipt_uncertain:'unavailable'};
+ let status={kind:'independent'};
+ function fail(message,status=503,code='independent_unavailable'){return new Response(JSON.stringify({error:message,code}),{status,headers:{'Content-Type':'application/json'}});}
+ function announce(kind,message){status={kind,message,at:Date.now()};root.dispatchEvent(new CustomEvent('fleet-primary-state',{detail:status}));}
+ async function send(url,options,auth){
+  if(!auth)return network(url,options);
+  const controller=new AbortController(),signal=options.signal,abort=()=>controller.abort();
+  signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
+  let timedOut=false;
+  const timer=setTimeout(()=>{timedOut=true;controller.abort();},15000);
+  try{return await network(url,{...options,signal:controller.signal});}
+  catch(error){if(timedOut&&!signal.aborted)throw new DOMException(messages.timeout,'TimeoutError');throw error;}
+  finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
+ }
  function base64(bytes){let value='';for(const byte of bytes)value+=String.fromCharCode(byte);return btoa(value);}
  async function uploaded(file,headers){
   const bytes=new Uint8Array(await file.arrayBuffer()),digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -39,16 +59,39 @@
      headers.set('X-Fleet-Operation',record.operation);
     }
    }
-   const response=await network(url.href,{method,headers,body,credentials:'same-origin',cache:'no-store',signal:request.signal,redirect:'error'});
+   const response=await send(url.href,{method,headers,body,credentials:'same-origin',cache:'no-store',signal:request.signal,redirect:'error'},url.pathname.startsWith('/api/auth/'));
+   if([502,503,504].includes(response.status)){
+    let body;
+    if(response.headers.get('Content-Type')?.includes('application/json'))try{body=await response.clone().json();}catch{}
+    const code=body?.code||'',known=Object.hasOwn(availabilityCodes,code);
+    const kind=known?availabilityCodes[code]:response.status===504?'timeout':'unavailable';
+    const message=mutating(method)&&!url.pathname.startsWith('/api/auth/')?messages.pending:messages[kind];
+    announce(kind,message);
+    if(pendingKey)root.dispatchEvent(new CustomEvent('fleet-primary-pending'));
+    if(!known&&response.status===503&&typeof body?.error==='string')return response;
+    return fail(message,503,known?code:kind==='timeout'?'direct_timeout':'direct_unavailable');
+   }
    const instance=response.headers.get('X-Fleet-Instance');
    if(response.ok&&instance)generation=instance;
    if(pendingKey){let code='';try{code=(await response.clone().json()).code||'';}catch{}if(response.ok||response.status>=400&&response.status<500&&![408,429].includes(response.status)&&!['operation_conflict','operation_authorization_changed'].includes(code))await storage.remove(pendingKey);}
    if(['/api/auth/user-login','/api/auth/me'].includes(url.pathname)&&response.ok){const data=await response.clone().json();authUser=data.user||null;authToken=data.token||(headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');userId=authUser?.id||'';root.dispatchEvent(new CustomEvent('fleet-independent-auth',{detail:authUser}));}
    if(response.status===401&&(!authToken||headers.get('Authorization')==='Bearer '+authToken)){authUser=null;authToken='';root.dispatchEvent(new CustomEvent('fleet-independent-auth',{detail:null}));}
-   announce('online','Android Server online');const verifiedHeaders=new Headers(response.headers);if(generation)verifiedHeaders.set('X-Fleet-Primary-Generation',generation);verifiedHeaders.set('X-Fleet-Verified-At',String(Date.now()));return new Response([204,205,304].includes(response.status)?null:response.body,{status:response.status,statusText:response.statusText,headers:verifiedHeaders});
-  }catch{announce('offline','Server εκτός σύνδεσης. Η αποθήκευση δεν επιβεβαιώθηκε.');root.dispatchEvent(new CustomEvent('fleet-primary-pending'));return fail(mutating(method)?'Η αποθήκευση δεν επιβεβαιώθηκε. Το προσχέδιο διατηρείται· έλεγξε πριν επαναλάβεις.':'Server εκτός σύνδεσης. Τα δεδομένα που φαίνονται μπορεί να είναι παλιά.');}
+   const stale=response.headers.get('X-Fleet-Direct-Stale')==='1';
+   if(response.status===401||response.status===403)announce('auth',messages.auth);
+   else if(stale)announce('stale',messages.stale);
+   else if(response.ok)announce('online','Android Server online');
+   const verifiedHeaders=new Headers(response.headers);
+   if(generation)verifiedHeaders.set('X-Fleet-Primary-Generation',generation);
+   if(response.ok&&!stale)verifiedHeaders.set('X-Fleet-Verified-At',String(Date.now()));
+   return new Response([204,205,304].includes(response.status)?null:response.body,{status:response.status,statusText:response.statusText,headers:verifiedHeaders});
+  }catch(error){
+   if(request.signal.aborted)throw error;
+   const kind=error.name==='TimeoutError'?'timeout':'offline',message=mutating(method)&&!url.pathname.startsWith('/api/auth/')?messages.pending:messages[kind];
+   announce(kind,message);root.dispatchEvent(new CustomEvent('fleet-primary-pending'));
+   return fail(message,503,kind==='timeout'?'direct_timeout':'direct_network');
+  }
  }
  root.fetch=fetchLocal;
- root.FleetPrimary={fetch:fetchLocal,get authUser(){return authUser;},get authToken(){return authToken;},registerOrigin(){},protects:()=>true,prepare:async()=>true,generation:()=>generation,status:{kind:'independent'},clearReads:async()=>{},clearSession:async()=>{userId='';authUser=null;authToken='';root.dispatchEvent(new CustomEvent('fleet-independent-auth',{detail:null}));},pending:async()=>storage?(await storage.all()).filter(r=>r.kind==='independent-operation'&&r.userId===userId&&r.origin===origin):[],resolvePending:async(operation,decision)=>{if(!['already_saved','not_found'].includes(decision))throw Error('Διάλεξε αποτέλεσμα ελέγχου.');for(const row of await storage.all())if(row.kind==='independent-operation'&&row.origin===origin&&row.operation===operation&&row.userId===userId)await storage.remove(row.id);root.dispatchEvent(new CustomEvent('fleet-primary-pending'));},frameState(){}};
+ root.FleetPrimary={fetch:fetchLocal,get authUser(){return authUser;},get authToken(){return authToken;},registerOrigin(){},protects:()=>true,prepare:async()=>true,generation:()=>generation,get status(){return status;},clearReads:async()=>{},clearSession:async()=>{userId='';authUser=null;authToken='';root.dispatchEvent(new CustomEvent('fleet-independent-auth',{detail:null}));},pending:async()=>storage?(await storage.all()).filter(r=>r.kind==='independent-operation'&&r.userId===userId&&r.origin===origin):[],resolvePending:async(operation,decision)=>{if(!['already_saved','not_found'].includes(decision))throw Error('Διάλεξε αποτέλεσμα ελέγχου.');for(const row of await storage.all())if(row.kind==='independent-operation'&&row.origin===origin&&row.operation===operation&&row.userId===userId)await storage.remove(row.id);root.dispatchEvent(new CustomEvent('fleet-primary-pending'));},frameState(){}};
  root.addEventListener('fleet-independent-instance',event=>{generation=event.detail?.instanceId||'';});
 })(window);

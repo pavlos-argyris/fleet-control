@@ -60,6 +60,27 @@ public final class UnifiedNativeChecks{
         android.app.ActivityManager manager=(android.app.ActivityManager)base.getSystemService(Context.ACTIVITY_SERVICE);
         if(manager!=null&&manager.getRunningAppProcesses()!=null)for(android.app.ActivityManager.RunningAppProcessInfo process:manager.getRunningAppProcesses())if(process.uid==android.os.Process.myUid()&&process.processName.equals(base.getPackageName()+":direct")){android.os.Process.killProcess(process.pid);Thread.sleep(150);}
     }
+    private static void verifyApiRecovery(Context target, IndependentRuntime runtime, String token)throws Exception{
+        org.sqlite.database.sqlite.SQLiteDatabase lock=org.sqlite.database.sqlite.SQLiteDatabase.openDatabase(
+                target.getDatabasePath(NativeColdRestore.DATABASE_NAME).getPath(),null,
+                org.sqlite.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
+        try {
+            check("ok".equals(runtime.workQueue().submit(runtime::probeApi,1).get()),"compiled APK bootstrap readiness uses the real database");
+            lock.beginTransactionNonExclusive();
+            try {
+                String blocked=runtime.workQueue().submit(runtime::probeApi,1).get(12,java.util.concurrent.TimeUnit.SECONDS);
+                check("sqlite_busy".equals(blocked)||"sqlite_error".equals(blocked),"competing real SQLite writer is reported: "+blocked);
+            } finally { lock.endTransaction(); }
+            check("ok".equals(runtime.workQueue().submit(runtime::probeApi,1).get()),"same runtime recovers after SQLite lock release");
+            JSONObject me=new JSONObject().put("url",runtime.realm()+"/api/auth/me").put("method","GET")
+                    .put("headers",new JSONObject().put("Authorization","Bearer "+token));
+            check(runtime.external(me).getInt("status")==200,"real authenticated read follows SQLite recovery");
+            JSONObject noRevision=new JSONObject().put("url",runtime.realm()+"/api/status").put("method","GET").put("headers",new JSONObject());
+            check(runtime.external(noRevision).getInt("status")==409,"required revision survives recovery");
+        } finally { lock.close(); }
+        android.util.Log.i("FleetSqliteTest","PASS packaged Direct runtime SQLite busy/recovery, owner authentication and revision fence");
+    }
+
     static void run(Context base,Context target,Uri manifest,JSONObject owner,String password)throws Exception{
         // Exercise the actual Android crypto provider, without real cert/private-key data.
         JSONObject syntheticCert=new JSONObject().put("key","synthetic-tls-key-only")
@@ -137,6 +158,7 @@ public final class UnifiedNativeChecks{
             // Internal backup operations work while Cloudflare is unavailable;
             // the synthetic selected-mode command does not exercise TLS readiness.
             BackendMode.select(base,"direct",BackendMode.read(base).getLong("revision"),true,"");
+            verifyApiRecovery(target, runtime, cachedToken);
             long transfersBefore;
             try(FleetDataStore store=new FleetDataStore(target)){transfersBefore=new BusinessSqlite(store.getReadableDatabase()).call("sql.query",new JSONObject().put("sql","SELECT count(*) n FROM native_file_transfers")).getJSONArray("results").getJSONObject(0).getLong("n");}
             InputStream changingSource=new ByteArrayInputStream("synthetic invoice".getBytes("UTF-8")){
