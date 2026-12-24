@@ -88,7 +88,7 @@
    if(request.signal.aborted)throw error;
    const kind=error.name==='TimeoutError'?'timeout':'offline',message=mutating(method)&&!url.pathname.startsWith('/api/auth/')?messages.pending:messages[kind];
    announce(kind,message);root.dispatchEvent(new CustomEvent('fleet-primary-pending'));
-   return fail(message,503,kind==='timeout'?'direct_timeout':'direct_network');
+   return fail(message,503,kind==='timeout'?'direct_timeout':'independent_unavailable');
   }
  }
  root.fetch=fetchLocal;
