@@ -328,9 +328,25 @@ public final class IndependentHttps implements AutoCloseable {
                 readers.shutdown();
             }
         }
+
+        // Closing the server socket wakes accept(), but some providers release
+        // the listening file descriptor only once that native call returns.
+        Thread thread = acceptor;
+        if (thread != null) {
+            try {
+                thread.join(1000);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("Interrupted while retiring HTTPS acceptor");
+            }
+            if (thread.isAlive()) throw new IOException("HTTPS acceptor did not retire before rebind");
+        }
     }
 
-    boolean drained() { return readers.isTerminated() && sockets.isEmpty(); }
+    boolean drained() {
+        Thread thread = acceptor;
+        return (thread == null || !thread.isAlive()) && readers.isTerminated() && sockets.isEmpty();
+    }
 
     @Override public void close() throws IOException {
         try {
