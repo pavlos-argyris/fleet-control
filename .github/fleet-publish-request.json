@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "mode": "publish",
-  "requestId": "fleet-269dd2cd-4a81-4c54-8390-fb26faf3a9cc",
-  "sourceCommit": "1e7ed0f246fa9ef6713c7a33b183be076e84f60b",
-  "releaseVersion": "5.67.12",
-  "requestedAt": "2026-12-24T22:40:36.697Z",
-  "reason": "Ρητή έγκριση ιδιοκτήτη μέσω #158 για κανονική δημοσίευση Fleet 5.67.12 / Android Direct Server 2.16.11 (97) με την αρχική υπογραφή. Η πραγματική δοκιμή 48 ωρών εκκρεμεί και καταγράφηκε στο #158. Η επαλήθευση σε Android emulator και το ακριβές CI πηγής έχουν περάσει. P0 #157, PR #197."
+  "requestId": "fleet-d655d91b-9d9b-4098-b900-58c289f76e90",
+  "sourceCommit": "765cafad3e8a9da2f58abdb9821672d865ec5de0",
+  "releaseVersion": "5.67.13",
+  "requestedAt": "2026-12-29T16:37:14.829Z",
+  "reason": "Έγκριση ιδιοκτήτη μέσω #158 για κανονική δημοσίευση Fleet 5.67.13 και Android Direct Server 2.16.12 (98) με κανονικό OTA και αρχική υπογραφή. Η φυσική εγκατάσταση και η δοκιμή 48 ωρών εκκρεμούν."
 }
