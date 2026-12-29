@@ -22,6 +22,84 @@ public class IndependentNetworkTest {
  static String request(String value)throws Exception{return new String(requestBytes(value),"UTF-8");}
  static String largeScript(){StringBuilder text=new StringBuilder();for(int i=0;i<2000;i++)text.append("const staticFixture = 'public repeated asset';\n");return text.toString();}
 ${fs.readFileSync('scripts/fixtures/IndependentKeepAliveChecks.java.txt','utf8')}
+ static void preRoutingSaturation(SSLContext context,String realm)throws Exception{
+  IndependentHttps.Handler handler=new IndependentHttps.Handler(){
+   public JSONObject api(JSONObject ignored){throw new AssertionError("health must not invoke API");}
+   public InputStream asset(String path){throw new AssertionError("health must not read assets");}
+   public long revision(){return 0;}public long await(long revision){return 0;}
+  };
+  InetAddress local=InetAddress.getByName("127.0.0.1");
+  try(IndependentHttps origin=new IndependentHttps(context,local,0,realm,handler)){
+   origin.start();
+   List<Socket> pending=new ArrayList<>();
+   try{
+    for(int i=0;i<48;i++)pending.add(new Socket(local,origin.port()));
+    long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+    while(origin.connectionMetrics().getInt("readers")<48&&System.nanoTime()<until)Thread.sleep(10);
+    check(origin.online()&&origin.connectionMetrics().getInt("readers")==48,"acceptor alive with all readers occupied before routing");
+    check(origin.connectionMetrics().getInt("apiActive")==0,"API slots are idle");
+    ScheduledExecutorService deadlines=Executors.newSingleThreadScheduledExecutor();
+    try{
+     InetSocketAddress endpoint=new InetSocketAddress(local,origin.port());
+     IndependentHttpsWatchdog monitor=new IndependentHttpsWatchdog();
+     for(int attempt=0;attempt<3;attempt++){
+      IndependentHttpsWatchdog.Result result=IndependentHttpsWatchdog.probe(tls.getSocketFactory(),endpoint,host,deadlines,500);
+      check(result==IndependentHttpsWatchdog.Result.TLS_FAILED,"fresh TLS is blocked while all readers are busy");
+      monitor.observe(result);
+      check(monitor.shouldRecover(result,attempt)==(attempt==2),"require three observed end-to-end failures");
+     }
+     monitor.recovering(3);
+     monitor.observe(IndependentHttpsWatchdog.Result.ACCEPTOR_DOWN);
+     check(!monitor.shouldRecover(IndependentHttpsWatchdog.Result.ACCEPTOR_DOWN,120002),"recovery is rate limited");
+     origin.retire();
+     try(IndependentHttps replacement=new IndependentHttps(context,local,endpoint.getPort(),realm,handler)){
+      replacement.start();
+      check(IndependentHttpsWatchdog.probe(tls.getSocketFactory(),endpoint,host,deadlines,3000)
+       ==IndependentHttpsWatchdog.Result.OK,"same port and trusted TLS health recover");
+      check(IndependentHttpsWatchdog.probe(tls.getSocketFactory(),endpoint,"wrong.duckdns.org",deadlines,3000)
+       ==IndependentHttpsWatchdog.Result.TLS_IDENTITY_FAILED,"probe does not bypass hostname validation");
+     }
+    }finally{deadlines.shutdownNow();}
+   }finally{for(Socket socket:pending)socket.close();}
+  }
+  System.out.println("PASS pre-routing reader saturation reproduced while the acceptor is alive and API slots are idle");
+ }
+ static void retireDuringWrite(SSLContext context,String realm)throws Exception{
+  int previousPort=port;
+  CountDownLatch started=new CountDownLatch(1), finish=new CountDownLatch(1);
+  java.util.concurrent.atomic.AtomicInteger writes=new java.util.concurrent.atomic.AtomicInteger();
+  IndependentHttps.Handler handler=new IndependentHttps.Handler(){
+   public JSONObject api(JSONObject request)throws Exception{
+    check(request.getString("method").equals("POST"),"only the original mutation reaches the handler");
+    started.countDown();
+    check(finish.await(10,TimeUnit.SECONDS),"original operation finishes within test deadline");
+    writes.incrementAndGet();
+    return IndependentHttps.error(200,"Synthetic committed receipt");
+   }
+   public InputStream asset(String path){throw new AssertionError("no asset work");}
+   public long revision(){return 0;}public long await(long revision){return 0;}
+  };
+  ExecutorService client=Executors.newSingleThreadExecutor();
+  InetAddress local=InetAddress.getByName("127.0.0.1");
+  try(IndependentHttps origin=new IndependentHttps(context,local,0,realm,handler)){
+   port=origin.port();
+   origin.start();
+   Future<String> reply=client.submit(()->request("POST /api/status HTTP/1.1\r\nHost: "+host+"\r\nOrigin: "+realm+"\r\nContent-Length: 0\r\n\r\n"));
+   try{
+    check(started.await(5,TimeUnit.SECONDS),"synthetic request enters handler");
+    origin.retire();
+    check(!origin.drained(),"old listener retains the in-flight response");
+    try(IndependentHttps replacement=new IndependentHttps(context,local,port,realm,handler)){
+     replacement.start();
+     check(request("GET /health HTTP/1.1\r\nHost: "+host+"\r\n\r\n").startsWith("HTTP/1.1 200"),"replacement serves while old response drains");
+     finish.countDown();
+     check(reply.get(5,TimeUnit.SECONDS).contains("Synthetic committed receipt"),"original client receives committed receipt");
+     check(writes.get()==1,"mutation completes once without interruption");
+    }
+   }finally{finish.countDown();}
+  }finally{port=previousPort;client.shutdownNow();}
+  System.out.println("PASS listener-only rebind preserves a blocked mutation and its original response");
+ }
  static void listenerRecovery(SSLContext context,String realm)throws Exception{
   InetAddress loopback=InetAddress.getByName("127.0.0.1");IndependentHttps.Handler handler=new IndependentHttps.Handler(){
    public JSONObject api(JSONObject ignored){throw new AssertionError("health must not invoke API");}
@@ -119,7 +197,7 @@ ${fs.readFileSync('scripts/fixtures/IndependentKeepAliveChecks.java.txt','utf8')
   rejected=false;try{IndependentCertificateTransfer.decrypt(new byte[65537],host,portableCode);}
   catch(Exception expected){rejected=true;}check(rejected,"oversized transfer rejected before PBKDF");
   final java.util.concurrent.atomic.AtomicInteger requests=new java.util.concurrent.atomic.AtomicInteger();
-  IndependentHttps server=new IndependentHttps(tls,InetAddress.getByName("127.0.0.1"),0,realm,new IndependentHttps.Handler(){public String assetVersion(){return "fixture-v1";}public boolean immutable(String path){return path.startsWith("assets/v1.0.0/");}public JSONObject routing()throws Exception{return new JSONObject().put("schema",1).put("revision",7).put("activeMode","cloudflare");}public JSONObject api(JSONObject request)throws Exception{requests.incrementAndGet();if(request.getJSONObject("headers").optString("authorization").equals("Bearer fixture-revoked"))return IndependentHttps.error(401,"Synthetic revoked session");check(!request.getJSONObject("headers").has("x-fleet-server-key"),"listener strips spoofed native key");check(!request.optBoolean("independentExternal"),"real localhost connection cannot become external");check(request.optString("independentPeer").equals("127.0.0.1"),"actual TCP peer overrides spoofed forwarding headers");return new JSONObject().put("status",200).put("headers",new JSONObject().put("Content-Type","application/json").put("Access-Control-Allow-Origin","*")).put("body","{\"local\":true}");}public InputStream asset(String name)throws Exception{if(name.equals("assets/v1.0.0/large.js"))return new ByteArrayInputStream(largeScript().getBytes("UTF-8"));if(name.equals("portal.html"))return new ByteArrayInputStream("<h1>Android-owned Web</h1>".getBytes("UTF-8"));if(name.equals("index.html"))return new ByteArrayInputStream("Fleet module".getBytes("UTF-8"));if(name.equals("download/client.apk")||name.equals("vendor/pdfjs/pdf.mjs")||name.equals("vendor/pdfjs/standard_fonts/FoxitSans.pfb"))return new ByteArrayInputStream("fixture private-free asset".getBytes("UTF-8"));throw new FileNotFoundException();}public long revision(){return 0;}public long await(long revision)throws Exception{Thread.sleep(10);return 0;}});port=server.port();listenerRecovery(tls,realm);apiRecovery(tls,realm);readerRecovery(tls,realm);
+  IndependentHttps server=new IndependentHttps(tls,InetAddress.getByName("127.0.0.1"),0,realm,new IndependentHttps.Handler(){public String assetVersion(){return "fixture-v1";}public boolean immutable(String path){return path.startsWith("assets/v1.0.0/");}public JSONObject routing()throws Exception{return new JSONObject().put("schema",1).put("revision",7).put("activeMode","cloudflare");}public JSONObject api(JSONObject request)throws Exception{requests.incrementAndGet();if(request.getJSONObject("headers").optString("authorization").equals("Bearer fixture-revoked"))return IndependentHttps.error(401,"Synthetic revoked session");check(!request.getJSONObject("headers").has("x-fleet-server-key"),"listener strips spoofed native key");check(!request.optBoolean("independentExternal"),"real localhost connection cannot become external");check(request.optString("independentPeer").equals("127.0.0.1"),"actual TCP peer overrides spoofed forwarding headers");return new JSONObject().put("status",200).put("headers",new JSONObject().put("Content-Type","application/json").put("Access-Control-Allow-Origin","*")).put("body","{\"local\":true}");}public InputStream asset(String name)throws Exception{if(name.equals("assets/v1.0.0/large.js"))return new ByteArrayInputStream(largeScript().getBytes("UTF-8"));if(name.equals("portal.html"))return new ByteArrayInputStream("<h1>Android-owned Web</h1>".getBytes("UTF-8"));if(name.equals("index.html"))return new ByteArrayInputStream("Fleet module".getBytes("UTF-8"));if(name.equals("download/client.apk")||name.equals("vendor/pdfjs/pdf.mjs")||name.equals("vendor/pdfjs/standard_fonts/FoxitSans.pfb"))return new ByteArrayInputStream("fixture private-free asset".getBytes("UTF-8"));throw new FileNotFoundException();}public long revision(){return 0;}public long await(long revision)throws Exception{Thread.sleep(10);return 0;}});port=server.port();preRoutingSaturation(tls,realm);retireDuringWrite(tls,realm);listenerRecovery(tls,realm);apiRecovery(tls,realm);readerRecovery(tls,realm);
   check(!server.online(),"bound socket with no acceptor is offline");
   server.start();check(server.online(),"started TLS acceptor is online");
   boolean duplicate=false;try{server.start();}catch(IllegalStateException alreadyStarted){duplicate=true;}
@@ -156,7 +234,7 @@ ${fs.readFileSync('scripts/fixtures/IndependentKeepAliveChecks.java.txt','utf8')
  }
 }`);
 const jar=path.resolve('vendor/json-java/json-20240303.jar');
-const sources=['Context','SharedPreferences','IndependentConfig','SealedLocalState','IndependentNetworkTest'].map(n=>file(n+'.java')).concat([path.resolve('scripts/fixtures/android-sqlite/AcmeProtocolChecks.java')]).concat(['IndependentPolicy','IndependentHttps','IndependentApiUnavailable','IndependentApiWatchdog','IndependentWorkQueue','IndependentAcme','IndependentTls','IndependentDns','IndependentCertificate','IndependentCertificateTransfer'].map(n=>path.resolve('independent-android/src/gr/argyrismitsos/fleetserver',n+'.java')));
+const sources=['Context','SharedPreferences','IndependentConfig','SealedLocalState','IndependentNetworkTest'].map(n=>file(n+'.java')).concat([path.resolve('scripts/fixtures/android-sqlite/AcmeProtocolChecks.java')]).concat(['IndependentPolicy','IndependentHttps','IndependentHttpsWatchdog','IndependentApiUnavailable','IndependentApiWatchdog','IndependentWorkQueue','IndependentAcme','IndependentTls','IndependentDns','IndependentCertificate','IndependentCertificateTransfer'].map(n=>path.resolve('independent-android/src/gr/argyrismitsos/fleetserver',n+'.java')));
 execFileSync('java',['-jar',path.resolve('.android-toolchain/usr/share/java/eclipse-jdt-core-3.32.0.jar'),'-proc:none','-source','8','-target','8','-nowarn','-encoding','UTF-8','-cp',jar,'-d',dir,...sources],{stdio:'inherit'});
 execFileSync('java',['-Djavax.net.ssl.trustStore='+file('trust.p12'),'-Djavax.net.ssl.trustStorePassword='+password,'-cp',dir+path.delimiter+jar,'gr.argyrismitsos.fleetserver.IndependentNetworkTest',dir],{stdio:'inherit',timeout:180000});
 const inspected=run('openssl',['req','-inform','DER','-in',file('generated.csr'),'-noout','-verify','-text']).toString();if(!inspected.includes('DNS:fixture.duckdns.org'))throw Error('CSR lacks exact SAN');console.log('PASS OpenSSL independently verifies generated PKCS#10 signature and DNS subjectAltName.');

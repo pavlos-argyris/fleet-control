@@ -44,7 +44,11 @@ export async function verifyDirectPublication({manifest,workerOrigin,downloads=t
       if(size!==local.length||hash.digest('hex')!==expected)throw Error('Public artifact bytes differ');verified.push({file:item.file,sizeBytes:size,sha256:expected});
     }
   }
-  return{complete:true,mode:'direct-github',sourceCommit:manifest.sourceCommit,releaseId:manifest.releaseId,directOrigin:DIRECT_ORIGIN,redirectChecks:checks,downloadsVerified:downloads,files:verified,cloudBusinessActivation:false,androidInstallationVerified:false};
+  // This is the same URL PublicReleaseFeed uses on Android. A valid tagged
+  // release alone does not establish that the normal OTA channel serves it.
+  const ota=await publicBytes(github+'/releases/latest/download/release-manifest.json',131072,fetcher);
+  if(JSON.stringify(JSON.parse(ota))!==JSON.stringify(manifest))throw Error('Active OTA manifest differs from the verified release');
+  return{complete:true,activated:downloads,mode:'direct-github',sourceCommit:manifest.sourceCommit,releaseId:manifest.releaseId,directOrigin:DIRECT_ORIGIN,redirectChecks:checks,downloadsVerified:downloads,files:verified,cloudBusinessActivation:false,androidInstallationVerified:false};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const manifest=JSON.parse(fs.readFileSync('dist/release-manifest.json','utf8'));

@@ -1,14 +1,14 @@
 {
-  "releaseVersion": "5.67.12",
-  "notes": "• Ο Direct Server ελέγχει χωριστά τη διαθεσιμότητα του API και αποδεσμεύει συνδέσεις ή αιτήματα που έληξαν.\n• Η οθόνη διακρίνει τη λήξη χρόνου, την προσωρινή αδυναμία του API και τις παλαιότερες προβολές.",
+  "releaseVersion": "5.67.13",
+  "notes": "• Ο Direct Server ελέγχει ανεξάρτητα το τοπικό HTTPS και επαναφέρει τον listener μετά από επιβεβαιωμένη αστοχία, με χρόνο αναμονής μεταξύ προσπαθειών.\n• Οι ενεργές εργασίες διατηρούν την ίδια βάση και ουρά. Εκκρεμεί επαλήθευση στο φυσικό Android και δοκιμή 48 ωρών.",
   "client": {
     "version": "5.67.6",
     "versionCode": 119,
     "packageName": "gr.argyrismitsos.fleetcontrol"
   },
   "server": {
-    "version": "2.16.11",
-    "versionCode": 97,
+    "version": "2.16.12",
+    "versionCode": 98,
     "packageName": "gr.argyrismitsos.fleetserver"
   },
   "web": {

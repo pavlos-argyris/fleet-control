@@ -42,7 +42,9 @@ final class DirectServerAdmin {
         JSONObject ordexa = select(provider, "configured", "enabled", "busy", "authState", "lastSuccess");
         JSONObject origin = IndependentService.diagnostics();
         JSONObject https = select(origin, "serviceRunning", "listenerActive", "serviceStartedAt", "listenerObservedAt",
-                "listenerError", "wifiConnected", "cpuLockHeld", "wifiLockHeld", "ignoringBatteryOptimizations", "interactive", "deviceIdle");
+                "listenerError", "wifiConnected", "cpuLockHeld", "wifiLockHeld", "ignoringBatteryOptimizations", "interactive", "deviceIdle",
+                "httpsProbe", "httpsProbeAt", "httpsLastGoodAt", "httpsConsecutiveFailures", "httpsLastProbeFailure",
+                "httpsLastProbeFailureAt", "httpsLastRecoveryAt", "listenerConnections");
         String hostname = configuration.optString("hostname");
         long expiresAt = 0;
         if (!hostname.isEmpty()) try { expiresAt = IndependentTls.expires(context); }
