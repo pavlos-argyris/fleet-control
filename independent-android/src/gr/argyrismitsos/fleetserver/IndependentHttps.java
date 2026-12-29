@@ -27,10 +27,20 @@ public final class IndependentHttps implements AutoCloseable {
         private long deadline;
         private boolean expired;
 
-        Connection() { enter(20); }
+        Connection() { enter(5); } // Queue residence, before any TCP reader owns the connection.
+
+        synchronized boolean beginHandshake() {
+            if (!withinDeadline()) return false;
+            enter(8);
+            return true;
+        }
 
         synchronized void enter(int seconds) {
             deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        }
+
+        synchronized boolean withinDeadline() {
+            return !expired && System.nanoTime() - deadline < 0;
         }
 
         synchronized boolean expire(long now) {
@@ -87,7 +97,15 @@ public final class IndependentHttps implements AutoCloseable {
             this.socket = socket;
             this.connection = connection;
         }
-        @Override public void run() { serve(socket, connection); }
+        @Override public void run() {
+            if (!closed && connection.beginHandshake()) {
+                serve(socket, connection);
+            } else {
+                if (!closed && connection.expire(System.nanoTime())) expired.incrementAndGet();
+                closeSocket(socket);
+                sockets.remove(socket);
+            }
+        }
     }
     private volatile Thread acceptor;
     private final LinkedHashMap<String,StaticAsset> assets=new LinkedHashMap<String,StaticAsset>(16,0.75f,true);
@@ -161,20 +179,19 @@ public final class IndependentHttps implements AutoCloseable {
                 return;
             }
             synchronized (sockets) {
-                if (closed) {
-                    closeSocket(socket);
-                    return;
-                }
-                Connection connection = new Connection();
-                sockets.put(socket, connection);
-                try {
-                    readers.execute(new Reader(socket, connection));
-                } catch (RejectedExecutionException saturated) {
-                    rejected.incrementAndGet();
-                    sockets.remove(socket);
-                    closeSocket(socket);
+                if (!closed) {
+                    Connection connection = new Connection();
+                    sockets.put(socket, connection);
+                    try {
+                        readers.execute(new Reader(socket, connection));
+                        continue;
+                    } catch (RejectedExecutionException saturated) {
+                        rejected.incrementAndGet();
+                        sockets.remove(socket);
+                    }
                 }
             }
+            closeSocket(socket);
         }
     }
 
@@ -184,10 +201,10 @@ public final class IndependentHttps implements AutoCloseable {
     }
     static String line(InputStream input,int maximum)throws Exception{ByteArrayOutputStream bytes=new ByteArrayOutputStream();for(;;){int b=input.read();if(b<0)throw new EOFException();if(b==10){byte[] raw=bytes.toByteArray();if(raw.length==0||raw[raw.length-1]!=13)throw new IOException("Invalid HTTP line");return new String(raw,0,raw.length-1,"ISO-8859-1");}if(b==0||bytes.size()>=maximum)throw new IOException("Oversized HTTP line");bytes.write(b);}}
     private void serve(SSLSocket socket, Connection budget){
-        try(SSLSocket connection=socket){connection.setSoTimeout(10000);connection.startHandshake();InputStream input=new BufferedInputStream(connection.getInputStream());OutputStream output=new BufferedOutputStream(budget.boundedOutput(connection.getOutputStream()));long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(60);
+        try(SSLSocket connection=socket){connection.setSoTimeout(8000);connection.startHandshake();InputStream input=new BufferedInputStream(connection.getInputStream());OutputStream output=new BufferedOutputStream(budget.boundedOutput(connection.getOutputStream()));long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(60);
             for(int count=0;count<32&&!closed;count++){
                 persistent.set(false);connection.setSoTimeout(count==0?10000:3000);
-                budget.enter(count == 0 ? 20 : 10);
+                budget.enter(count == 0 ? 15 : 3);
                 serveOne(connection,budget,input,output,count<31&&System.nanoTime()<until);
                 if(!Boolean.TRUE.equals(persistent.get()))break;
             }
@@ -195,8 +212,9 @@ public final class IndependentHttps implements AutoCloseable {
     }
     private void serveOne(SSLSocket socket,Connection budget,InputStream input,OutputStream output,boolean mayReuse)throws Exception{
             String[] start=line(input,8192).split(" ",-1);if(start.length!=3||!start[2].equals("HTTP/1.1")||!Arrays.asList("GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS").contains(start[0])||!start[1].startsWith("/")||start[1].startsWith("//"))throw new IOException("Invalid request line");
+            budget.enter(15); // Absolute header/body deadline, including incremental reads.
             socket.setSoTimeout(10000);
-            Map<String,String> headers=new HashMap<String,String>();int total=0;for(int count=0;;count++){String row=line(input,8192);total+=row.length();if(row.isEmpty())break;if(count>=64||total>32768)throw new IOException("Oversized headers");int colon=row.indexOf(':');if(colon<1)throw new IOException("Invalid header");String name=row.substring(0,colon).toLowerCase(Locale.US);if(!name.matches("[a-z0-9!#$%&'*+.^_`|~-]+")||headers.containsKey(name))throw new IOException("Duplicate/invalid header");String value=row.substring(colon+1).trim();if(value.indexOf('\r')>=0||value.indexOf('\n')>=0)throw new IOException("Invalid header value");headers.put(name,value);}
+            Map<String,String> headers=new HashMap<String,String>();int total=0;for(int count=0;;count++){String row=line(input,8192);if(!budget.withinDeadline())throw new SocketTimeoutException();total+=row.length();if(row.isEmpty())break;if(count>=64||total>32768)throw new IOException("Oversized headers");int colon=row.indexOf(':');if(colon<1)throw new IOException("Invalid header");String name=row.substring(0,colon).toLowerCase(Locale.US);if(!name.matches("[a-z0-9!#$%&'*+.^_`|~-]+")||headers.containsKey(name))throw new IOException("Duplicate/invalid header");String value=row.substring(colon+1).trim();if(value.indexOf('\r')>=0||value.indexOf('\n')>=0)throw new IOException("Invalid header value");headers.put(name,value);}
             if(!host.equalsIgnoreCase(headers.get("host"))&&!(host+":443").equalsIgnoreCase(headers.get("host")))throw new IOException("Wrong Host");
             // Only this public, credential-free discovery document permits cross-origin reads.
             // Business APIs retain the original same-origin/CSRF checks below.
@@ -207,6 +225,11 @@ public final class IndependentHttps implements AutoCloseable {
             IndependentPolicy.headers(start[0],headers,realm);if(headers.containsKey("transfer-encoding")||headers.containsKey("expect"))throw new IOException("Unsupported body encoding");
             String length=headers.get("content-length");if(length!=null&&!length.matches("[0-9]{1,8}"))throw new IOException("Invalid body length");int size=length==null?0:Integer.parseInt(length);if(size>2*1024*1024)throw new IOException("Oversized body");byte[] body=new byte[size];for(int at=0;at<size;){int n=input.read(body,at,size-at);if(n<0)throw new EOFException();at+=n;}
             URI uri=new URI(realm+start[1]);if(!realm.equals("https://"+uri.getRawAuthority())||uri.getRawFragment()!=null)throw new IOException("Invalid target");String path=uri.getPath();
+            if (!budget.withinDeadline()) throw new SocketTimeoutException();
+            if (closed) {
+                respond(output, busy(!Arrays.asList("GET","HEAD","OPTIONS").contains(start[0])), false);
+                return;
+            }
             // Reuse only fully consumed, validated reads. Every next request is
             // parsed and authorized independently; writes and unframed streams close.
             persistent.set(mayReuse&&Arrays.asList("GET","HEAD").contains(start[0])&&!Arrays.asList(headers.getOrDefault("connection","").toLowerCase(Locale.US).split("\\s*,\\s*")).contains("close"));
@@ -294,16 +317,26 @@ public final class IndependentHttps implements AutoCloseable {
         byte[] body=response.optString("body","").getBytes("UTF-8");head(output,response.getInt("status"),body.length,response.optJSONObject("headers")==null?new JSONObject():response.getJSONObject("headers"));if(!headOnly)output.write(body);output.flush();
     }
     private static String mime(String file){if(file.endsWith(".html"))return"text/html; charset=utf-8";if(file.endsWith(".js")||file.endsWith(".mjs"))return"application/javascript; charset=utf-8";if(file.endsWith(".css"))return"text/css; charset=utf-8";if(file.endsWith(".svg"))return"image/svg+xml";if(file.endsWith(".png"))return"image/png";if(file.endsWith(".json")||file.endsWith(".webmanifest"))return"application/json";if(file.endsWith(".woff2"))return"font/woff2";if(file.endsWith(".wasm"))return"application/wasm";if(file.equals("download/client.apk"))return"application/vnd.android.package-archive";return"application/octet-stream";}
-    @Override public synchronized void close() throws IOException {
+    /** Stop intake and let submitted operations finish with their original runtime and response socket. */
+    synchronized void retire() throws IOException {
+        if (closed) return;
         closed = true;
         try {
             listener.close();
         } finally {
             synchronized (sockets) {
-                for (Socket socket : sockets.keySet()) closeSocket(socket);
-                sockets.clear();
+                readers.shutdown();
             }
-            readers.shutdownNow();
+        }
+    }
+
+    boolean drained() { return readers.isTerminated() && sockets.isEmpty(); }
+
+    @Override public void close() throws IOException {
+        try {
+            retire();
+        } finally {
+            for (Socket socket : sockets.keySet()) closeSocket(socket);
         }
     }
 }

@@ -20,11 +20,13 @@ import org.json.JSONObject;
 
 import java.io.InputStream;
 import java.net.BindException;
+import java.net.InetSocketAddress;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
 
 /** The Android foreground service owns HTTPS for the lifetime of the origin. */
 public final class IndependentService extends Service {
@@ -46,7 +48,10 @@ public final class IndependentService extends Service {
     private PowerManager.WakeLock cpuLock;
     private WifiManager.WifiLock wifiLock;
     private IndependentInvoices invoiceWorker;
-    private volatile IndependentHttps https;
+    private volatile IndependentHttps https, drainingHttps;
+    private final IndependentHttpsWatchdog httpsWatchdog = new IndependentHttpsWatchdog();
+    private IndependentHttpsWatchdog.Result lastHttpsProbe;
+    private long httpsProbeAt, httpsLastGoodAt;
     private volatile JSONObject originState;
     private volatile boolean initialized, stopping;
     private String servingHost = "", servingChain = "", lastListenerLog = "";
@@ -116,6 +121,8 @@ public final class IndependentService extends Service {
             IndependentHttps origin = https;
             IndependentRuntime runtime = servingRuntime;
             if (origin != null) origin.reapExpiredConnections();
+            IndependentHttps draining = drainingHttps;
+            if (draining != null && draining != origin) draining.reapExpiredConnections();
             watchdog.tick(runtime == null ? null : runtime.workQueue(), runtime == null ? null : runtime::probeApi,
                     origin, apiMonitoringPaused(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
         } catch (Exception unavailable) {
@@ -237,12 +244,45 @@ public final class IndependentService extends Service {
 
             String chain = material.getString("chain");
             IndependentHttps origin = https;
-            if (origin != null && origin.online() && host.equals(servingHost) && chain.equals(servingChain)) return;
+            long now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
+            boolean unchanged = host.equals(servingHost) && chain.equals(servingChain);
+            boolean recovery = false;
+            if (origin != null && unchanged && !apiMonitoringPaused()) {
+                IndependentHttpsWatchdog.Result result = origin.online()
+                        ? IndependentHttpsWatchdog.probe((SSLSocketFactory) SSLSocketFactory.getDefault(),
+                                new InetSocketAddress("127.0.0.1", origin.port()), host, apiMonitor, 4000)
+                        : IndependentHttpsWatchdog.Result.ACCEPTOR_DOWN;
+                observeHttps(result, origin);
+                if (!httpsWatchdog.shouldRecover(result, now)) return;
+                recovery = true;
+            } else if (unchanged) {
+                if (apiMonitoringPaused() || origin != null || !httpsWatchdog.retryAllowed(now)) {
+                    httpsWatchdog.clearObservations();
+                    return;
+                }
+                recovery = true; // Retry a failed rebind of the same identity and runtime.
+            } else {
+                httpsWatchdog.clearObservations();
+            }
+            if (drainingHttps != null && !drainingHttps.drained()) {
+                error = "LISTENER_DRAINING";
+                return;
+            }
             SSLContext context = IndependentTls.context(material, host, true);
-            IndependentRuntime backend = IndependentRuntime.get(this);
+            IndependentRuntime backend = recovery ? servingRuntime : IndependentRuntime.get(this);
             synchronized (originLock) {
-                if (stopping) return;
-                stopListener();
+                if (stopping || (recovery && apiMonitoringPaused())) return;
+                drainingHttps = origin;
+                if (recovery) {
+                    httpsWatchdog.recovering(now);
+                    ui.edit().putLong("httpsLastRecoveryAt", System.currentTimeMillis()).apply();
+                    Log.i(TAG, "HTTPS listener recovery " + lastHttpsProbe
+                            + (origin == null ? " rebind" : " " + origin.connectionMetrics()));
+                }
+                if (origin != null) {
+                    https = null;
+                    origin.retire();
+                }
                 IndependentHttps replacement = new IndependentHttps(context, null, PORT, backend.realm(), handler(backend));
                 try {
                     replacement.start();
@@ -260,6 +300,20 @@ public final class IndependentService extends Service {
         } finally {
             recordListener(wifi, error);
         }
+    }
+
+    private void observeHttps(IndependentHttpsWatchdog.Result result, IndependentHttps origin) throws Exception {
+        httpsWatchdog.observe(result);
+        httpsProbeAt = System.currentTimeMillis();
+        if (result == IndependentHttpsWatchdog.Result.OK) httpsLastGoodAt = httpsProbeAt;
+        if (result != lastHttpsProbe) {
+            if (result != IndependentHttpsWatchdog.Result.OK) {
+                ui.edit().putString("httpsLastProbeFailure", result.name())
+                        .putLong("httpsLastProbeFailureAt", httpsProbeAt).apply();
+            }
+            Log.i(TAG, "HTTPS probe " + result + " " + origin.connectionMetrics());
+        }
+        lastHttpsProbe = result;
     }
 
     private IndependentHttps.Handler handler(IndependentRuntime backend) {
@@ -298,7 +352,14 @@ public final class IndependentService extends Service {
                 originState = new JSONObject().put("serviceStartedAt", startedAt).put("listenerObservedAt", now)
                         .put("listenerError", error).put("wifiConnected", wifi).put("cpuLockHeld", cpuHeld)
                         .put("wifiLockHeld", wifiHeld).put("interactive", interactive).put("deviceIdle", idle)
-                        .put("ignoringBatteryOptimizations", exempt);
+                        .put("ignoringBatteryOptimizations", exempt)
+                        .put("httpsProbe", lastHttpsProbe == null ? "UNKNOWN" : lastHttpsProbe.name())
+                        .put("httpsProbeAt", httpsProbeAt).put("httpsLastGoodAt", httpsLastGoodAt)
+                        .put("httpsConsecutiveFailures", httpsWatchdog.failures())
+                        .put("httpsLastProbeFailure", ui.getString("httpsLastProbeFailure", ""))
+                        .put("httpsLastProbeFailureAt", ui.getLong("httpsLastProbeFailureAt", 0))
+                        .put("httpsLastRecoveryAt", ui.getLong("httpsLastRecoveryAt", 0))
+                        .put("listenerConnections", origin == null ? new JSONObject() : origin.connectionMetrics());
                 String state = "listener=" + listening + " wifi=" + wifi + " cpuLock=" + cpuHeld
                         + " wifiLock=" + wifiHeld + " interactive=" + interactive + " idle=" + idle
                         + " batteryExempt=" + exempt + " code=" + error;
@@ -408,6 +469,11 @@ public final class IndependentService extends Service {
         if (worker != null) worker.close();
         stopListener();
         synchronized (originLock) {
+            if (drainingHttps != null) try {
+                drainingHttps.close();
+            } catch (Exception failure) {
+                Log.w(TAG, "retired listener close failed");
+            }
             if (cpuLock != null && cpuLock.isHeld()) cpuLock.release();
             if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         }
