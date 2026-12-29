@@ -65,6 +65,10 @@ ${fs.readFileSync('scripts/fixtures/IndependentKeepAliveChecks.java.txt','utf8')
   System.out.println("PASS pre-routing reader saturation reproduced while the acceptor is alive and API slots are idle");
  }
  static void retireDuringWrite(SSLContext context,String realm)throws Exception{
+  for(int attempt=0;attempt<8;attempt++)rebindDuringWrite(context,realm);
+  System.out.println("PASS eight listener-only rebinds preserve blocked mutations and their original responses");
+ }
+ static void rebindDuringWrite(SSLContext context,String realm)throws Exception{
   int previousPort=port;
   CountDownLatch started=new CountDownLatch(1), finish=new CountDownLatch(1);
   java.util.concurrent.atomic.AtomicInteger writes=new java.util.concurrent.atomic.AtomicInteger();
@@ -88,6 +92,8 @@ ${fs.readFileSync('scripts/fixtures/IndependentKeepAliveChecks.java.txt','utf8')
    try{
     check(started.await(5,TimeUnit.SECONDS),"synthetic request enters handler");
     origin.retire();
+    java.lang.reflect.Field acceptorField=IndependentHttps.class.getDeclaredField("acceptor");acceptorField.setAccessible(true);
+    check(!((Thread)acceptorField.get(origin)).isAlive(),"retirement completed the accept call before rebinding");
     check(!origin.drained(),"old listener retains the in-flight response");
     try(IndependentHttps replacement=new IndependentHttps(context,local,port,realm,handler)){
      replacement.start();
@@ -98,7 +104,6 @@ ${fs.readFileSync('scripts/fixtures/IndependentKeepAliveChecks.java.txt','utf8')
     }
    }finally{finish.countDown();}
   }finally{port=previousPort;client.shutdownNow();}
-  System.out.println("PASS listener-only rebind preserves a blocked mutation and its original response");
  }
  static void listenerRecovery(SSLContext context,String realm)throws Exception{
   InetAddress loopback=InetAddress.getByName("127.0.0.1");IndependentHttps.Handler handler=new IndependentHttps.Handler(){
