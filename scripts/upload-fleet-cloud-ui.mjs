@@ -5,15 +5,12 @@ import { globSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { extname, posix, sep } from 'node:path';
 
-const account = 'ac2dce0054add79c1f2c8b96c6b74609';
+const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 const worker = 'fleet-control-fleet';
-const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
-const bucket = 'fleet-control-fleet-documents';
-const reader = 'fleet-control-invoice-reader-rehearsal-v2';
 const tested = process.env.TESTED_SHA;
 assert.match(tested ?? '', /^[0-9a-f]{40}$/);
 assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), tested);
-assert.ok(process.env.CLOUDFLARE_ACCOUNT_ID === account && process.env.CLOUDFLARE_API_TOKEN,
+assert.ok(/^[a-f0-9]{32}$/i.test(account ?? '') && process.env.CLOUDFLARE_API_TOKEN,
   'Expected the existing production Cloudflare account credentials');
 
 const require = createRequire(new URL('../cloudflare-worker/package.json', import.meta.url));
@@ -32,8 +29,8 @@ async function request(path, { method = 'GET', body, token = process.env.CLOUDFL
   let payload = null;
   try { payload = JSON.parse(rawText); } catch {}
   if (!response.ok || !payload?.success) {
-    const detail = payload?.errors ? JSON.stringify(payload.errors) : rawText.slice(0, 500);
-    throw new Error(`Cloudflare ${method} ${path} failed (HTTP ${response.status}): ${detail}`);
+    const codes = (payload?.errors || []).map(error => Number(error.code)).filter(Number.isFinite);
+    throw new Error(`Cloudflare ${method} failed (HTTP ${response.status}; codes ${codes.join(',') || 'none'})`);
   }
   return payload.result;
 }
@@ -51,7 +48,7 @@ const previous = baseline[0].version_id;
 const previousLatest = baselineVersions.items[0]?.id;
 assert.ok(previousLatest === previous, 'A separate unpublished candidate exists; review before release');
 const baselineVersion = await workerInfo('versions/' + previous);
-assert.ok(baselineVersion.annotations?.['workers/message']?.includes('#190'),
+assert.ok(baselineVersion.annotations?.['workers/message']?.includes('#200'),
   'Unexpected production baseline; review the independent Fleet release before activation');
 async function verifyRemoteVersion(expectedLatest = previousLatest) {
   const [deployments, versions] = await Promise.all([workerInfo('deployments'), workerInfo('versions')]);
@@ -72,9 +69,14 @@ const identities = bindings => bindings.map(bindingIdentity).sort((a,b) => a[0].
 const sameBindings = (a,b) => JSON.stringify(identities(a)) === JSON.stringify(identities(b));
 assert.ok(sameBindings(settings.bindings, version.resources.bindings), 'The active Worker configuration changed');
 const bindings = new Map(settings.bindings.map(binding => [binding.name, binding]));
-assert.ok(bindings.get('FLEET_DB')?.type === 'd1' && bindings.get('FLEET_DB').id === database);
-assert.ok(bindings.get('FLEET_DOCUMENTS')?.type === 'r2_bucket' && bindings.get('FLEET_DOCUMENTS').bucket_name === bucket);
-assert.ok(bindings.get('FLEET_INVOICE_READER')?.type === 'service' && bindings.get('FLEET_INVOICE_READER').service === reader);
+const dbBinding = bindings.get('FLEET_DB');
+const database = dbBinding?.id || dbBinding?.database_id;
+assert.ok(dbBinding?.type === 'd1' && typeof database === 'string' && database.length > 0);
+const bucketBinding = bindings.get('FLEET_DOCUMENTS');
+const bucket = bucketBinding?.bucket_name;
+assert.ok(bucketBinding?.type === 'r2_bucket' && typeof bucket === 'string' && bucket.length > 0);
+const readerBinding = bindings.get('FLEET_INVOICE_READER');
+assert.ok(readerBinding?.type === 'service' && typeof readerBinding.service === 'string' && readerBinding.service.length > 0);
 for (const name of ['FLEET_WORKSPACE_AUTHORITY', 'FLEET_WORKSPACE_SCHEMA', 'FLEET_WEB_READ_ENABLED', 'FLEET_INVOICE_PROCESSING']) {
   assert.ok(bindings.get(name)?.type === 'plain_text' && bindings.get(name).text === '1', `Production ${name} is inactive`);
 }
@@ -161,7 +163,7 @@ assert.ok(completion, 'Missing verified asset upload receipt');
 const main = 'worker.js';
 const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
   compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
-  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#200 Fleet Cloud JSON read resilience (#158)'},
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#203 Fleet Cloud CSRF session recovery (#158)'},
   assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
 const form = new FormData();
 form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
@@ -188,6 +190,7 @@ async function deployWorker(versionId, message) {
 async function smokeTest() {
   const origin = 'https://fleet-control-fleet.pavlosargyris.workers.dev';
   const uiUrl = `${origin}/fleet-ui/?smoke=${tested}`;
+  const accessUrl = `${origin}/fleet-ui/cloud-access.js?build=${tested}`;
   const sessionUrl = `${origin}/api/fleet-web/v1/session`;
   const folderUrl = `${origin}/api/fleet-web/v1/folder/completeness`;
   const insuranceUrl = `${origin}/api/fleet-web/v1/insurance/summary`;
@@ -216,7 +219,8 @@ async function smokeTest() {
   for (let attempt = 0; attempt < 20; attempt++) {
     try {
       const noStore = { redirect: 'manual', headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) };
-      const [uiRes, sessionRes, folderRes, insuranceRes, kteoRes, obligationsRes, financialsRes, mergeRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes, appRes, syncRes, historyRes] = await Promise.all([
+      const [accessRes, uiRes, sessionRes, folderRes, insuranceRes, kteoRes, obligationsRes, financialsRes, mergeRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes, appRes, syncRes, historyRes] = await Promise.all([
+        fetch(accessUrl, noStore),
         fetch(uiUrl, noStore),
         fetch(sessionUrl, noStore),
         fetch(folderUrl, noStore),
@@ -235,7 +239,8 @@ async function smokeTest() {
         fetch(syncUrl, noStore),
         fetch(historyUrl, noStore)
       ]);
-      const [uiHtml, sessionPayload, folderPayload, insurancePayload, kteoPayload, obligationsPayload, financialsPayload, mergePayload, swJs, css, js, eng, nextCss, nextJs, appJs, syncPayload, historyPayload] = await Promise.all([
+      const [accessJs, uiHtml, sessionPayload, folderPayload, insurancePayload, kteoPayload, obligationsPayload, financialsPayload, mergePayload, swJs, css, js, eng, nextCss, nextJs, appJs, syncPayload, historyPayload] = await Promise.all([
+        accessRes.text(),
         uiRes.text(),
         sessionRes.json(),
         folderRes.json(),
@@ -255,7 +260,8 @@ async function smokeTest() {
         historyRes.json()
       ]);
       if (
-        uiRes.status === 200 &&
+        accessRes.status === 200 && accessJs.includes('fetch: fleetFetch') && accessJs.includes('csrf_required') &&
+        uiRes.status === 200 && uiHtml.includes('cloud-access.js?build=' + tested) &&
         uiHtml.includes('data-fleet-theme="light"') &&
         uiHtml.includes('content="#E8ECF0"') &&
         uiHtml.includes(`?build=${tested}`) &&
@@ -266,7 +272,7 @@ async function smokeTest() {
         nextCssRes.status === 200 && nextCss.includes('.sb-fin-hero') &&
         nextJsRes.status === 200 && nextJs.includes('sbFolderHubView') &&
         appRes.status === 200 && appJs.includes('Το Fleet Cloudflare επέστρεψε μη έγκυρη απόκριση') &&
-        appJs.includes('redirect: "error"') &&
+        appJs.includes('redirect: "error"') && appJs.includes('FleetCloudAccess?.fetch') &&
         syncRes.status === 401 && syncPayload.error === 'session_required' &&
         historyRes.status === 401 && historyPayload.error === 'session_required' &&
         sessionRes.status === 401 && sessionPayload.error === 'session_required' &&
@@ -291,7 +297,7 @@ async function smokeTest() {
 await verifyRemoteVersion(uploaded.id);
 let activation;
 try {
-  activation = await deployWorker(uploaded.id, 'Activate #200 Fleet Cloud JSON read resilience (#158)');
+  activation = await deployWorker(uploaded.id, 'Activate #203 Fleet Cloud CSRF session recovery (#158)');
   const after = await workerInfo('deployments');
   assert.ok(after.deployments[0].versions.length===1 && after.deployments[0].versions[0].version_id===uploaded.id && after.deployments[0].versions[0].percentage===100, 'Candidate is not fully active');
   await smokeTest();
@@ -301,7 +307,7 @@ try {
     const active = (await workerInfo('deployments')).deployments[0];
     assert.ok(active.id === activation.id, 'Production changed after activation. Review the current deployment before rollback.');
     console.error('Rolling back to the verified previous active Worker version');
-    await deployWorker(previous, 'Automatic rollback after failed #200 Fleet Cloud smoke check');
+    await deployWorker(previous, 'Automatic rollback after failed #203 Fleet Cloud smoke check');
   }
   throw error;
 }

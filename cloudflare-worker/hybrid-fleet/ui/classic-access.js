@@ -29,6 +29,55 @@
     return value;
   }
 
+  // The PWA and browser tabs can share a cookie while keeping different in-memory tokens.
+  // Never weaken server-side CSRF validation or retry an ambiguous write.
+  let refreshInFlight;
+  async function refreshSession() {
+    if (!refreshInFlight) {
+      refreshInFlight = request('/session').then(auth => {
+        if (auth.authenticated !== true || auth.scope !== 'fleet-owner' || !auth.csrf) {
+          throw new Error('Η συνεδρία του Fleet δεν επιβεβαιώθηκε.');
+        }
+        session = auth;
+        return auth;
+      }).finally(() => { refreshInFlight = undefined; });
+    }
+    return refreshInFlight;
+  }
+
+  async function fleetFetch(input, init = {}) {
+    const url = new URL(input, location.origin);
+    const method = String(init.method || 'GET').toUpperCase();
+    const headers = new Headers(init.headers || {});
+    const fleetRoute = url.origin === location.origin &&
+      (url.pathname.startsWith('/fleet-ui/api/') || url.pathname.startsWith(api + '/'));
+    if (!fleetRoute) {
+      if (headers.has('X-Fleet-CSRF')) throw new Error('Μη έγκυρος προορισμός Fleet.');
+      return fetch(input, init);
+    }
+    if (method === 'GET' || method === 'HEAD') return fetch(input, init);
+    if (!session?.csrf) return fetch(input, init);
+    const sent = session.csrf;
+    headers.set('X-Fleet-CSRF', sent);
+    const options = { ...init, headers, credentials: 'same-origin', redirect: 'error' };
+    const response = await fetch(input, options);
+    if (response.status !== 403 || init.signal?.aborted) return response;
+    const rejected = await response.clone().json().catch(() => null);
+    if (rejected?.error !== 'csrf_required') return response;
+    // The guard rejects before any mutation. Replay only reusable request bodies,
+    // with the identical payload and operation ID, and only when the token changed.
+    const body = init.body;
+    if (body != null && typeof body !== 'string' && !(body instanceof FormData) &&
+        !(body instanceof Blob) && !(body instanceof URLSearchParams)) return response;
+    let fresh;
+    try { fresh = session?.csrf !== sent ? session : await refreshSession(); }
+    catch { return response; }
+    if (!fresh?.csrf || fresh.csrf === sent || init.signal?.aborted) return response;
+    const retryHeaders = new Headers(headers);
+    retryHeaders.set('X-Fleet-CSRF', fresh.csrf);
+    return fetch(input, { ...options, headers: retryHeaders });
+  }
+
   function showLogin() {
     pin.maxLength = 4;
     pin.pattern = '[0-9]{4}';
@@ -82,6 +131,7 @@
   window.FLEET_CONFIG = Object.freeze({ apiBase: location.origin + '/fleet-ui', independent: true });
   window.FleetCloudAccess = Object.freeze({
     ready,
+    fetch: fleetFetch,
     logout: async () => {
       await request('/logout', {});
       location.reload();

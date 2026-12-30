@@ -55,7 +55,10 @@ const manualPicker = '  function openManualInvoicePicker() {';
 for (const [label,oldValue] of [['api',oldApi],['retry',oldRetry],['scanner context',scannerContext],['scanner result',scannerValue],['scanner fallback',manualPicker]]) {
  if (cloudApp.split(oldValue).length!==2) throw new Error('Expected exactly one app.js '+label+' anchor');
 }
-cloudApp=cloudApp.replace(oldApi,newApi).replace(oldRetry,newRetry)
+const fetchAnchor = '  const STORAGE_KEY = "moto-service-tracker-v1";';
+if (cloudApp.split(fetchAnchor).length !== 2) throw new Error('Expected exactly one Cloud fetch anchor');
+cloudApp=cloudApp.replace(fetchAnchor, '  const fetch = window.FleetCloudAccess?.fetch || window.fetch.bind(window);\n' + fetchAnchor)
+  .replace(oldApi,newApi).replace(oldRetry,newRetry)
   .replace(scannerContext,'qrScannerContext = context === "cloud-invoice" ? context : context === "history" ? "history" : "service";')
   .replace(scannerValue,`        if(qrScannerContext === 'cloud-invoice') {
           const captured=window.FleetCloudQrCapture;
@@ -89,6 +92,7 @@ page = page.replace(/(?:src|href)="\.\//g, match => match.replace('./', '/fleet-
 const buildId = execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
 if (!/^[0-9a-f]{40}$/.test(buildId)) throw new Error('Invalid Fleet Cloud UI build identity');
 page = page.replace(/((?:src|href)="\/fleet-ui\/assets\/[^"?]+)(?=")/g, (_, url) => url + '?build=' + buildId);
+page = page.replace('src="/fleet-ui/cloud-access.js"', 'src="/fleet-ui/cloud-access.js?build=' + buildId + '"');
 writeFileSync(path.join(target, 'index.html'), page);
 copyFileSync(path.join(root, 'cloudflare-worker/hybrid-fleet/ui/classic-access.js'), path.join(target, 'cloud-access.js'));
 console.log('Packaged the original Fleet markup and ' + refs.size + ' shared assets.');

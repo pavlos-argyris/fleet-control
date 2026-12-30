@@ -94,7 +94,8 @@
     const body = opts.body instanceof FormData
       ? opts.body
       : (opts.body !== undefined && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body);
-    const res = await fetch(url, {
+    const transport = root.FleetCloudAccess?.fetch || root.fetch.bind(root);
+    const res = await transport(url, {
       method,
       headers,
       body,
