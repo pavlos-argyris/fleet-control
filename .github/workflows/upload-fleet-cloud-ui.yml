@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       requested: ${{ steps.request.outputs.upload }}
+      legacy_requested: ${{ steps.request.outputs.legacy }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +39,9 @@ jobs:
           fi
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$TESTED_SHA"
           echo 'upload=true' >> "$GITHUB_OUTPUT"
+          if ! git diff --quiet HEAD^1 HEAD -- cloudflare-worker/src/redirect.js scripts/publish-fleet-legacy-redirect.mjs; then
+            echo 'legacy=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
         if: steps.request.outputs.upload == 'true'
         with:
@@ -50,7 +54,7 @@ jobs:
       - name: Package the Fleet UI from the tested source
         if: steps.request.outputs.upload == 'true'
         run: node scripts/prepare-fleet-cloud-ui.mjs
-      - name: Upload, activate and smoke-test Fleet Cloud JSON resilience
+      - name: Upload, activate and smoke-test Fleet Cloud CSRF recovery
         if: steps.request.outputs.upload == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -60,7 +64,7 @@ jobs:
         run: node scripts/upload-fleet-cloud-ui.mjs
   legacy-redirect:
     needs: upload
-    if: needs.upload.outputs.requested == 'true'
+    if: needs.upload.outputs.requested == 'true' && needs.upload.outputs.legacy_requested == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -82,5 +86,5 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/publish-fleet-legacy-redirect.mjs
-# Fleet-only release request: #200 Cloud JSON read resilience, exact main CI and verified rollback (#158).
+# Fleet-only release request: #203 Cloud CSRF recovery, exact main CI and verified rollback (#158).
 
