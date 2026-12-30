@@ -7,8 +7,6 @@ import { extname, posix, sep } from 'node:path';
 
 const account = 'ac2dce0054add79c1f2c8b96c6b74609';
 const worker = 'fleet-control-fleet';
-const previous = '176e6019-5923-4a54-80e9-9f1265fc0676';
-const previousLatest = 'e6b107a2-71bb-49b5-a340-a3ab84ca4759';
 const database = '0d4dae88-f169-4199-814a-0416ea5b3647';
 const bucket = 'fleet-control-fleet-documents';
 const reader = 'fleet-control-invoice-reader-rehearsal-v2';
@@ -41,10 +39,24 @@ async function request(path, { method = 'GET', body, token = process.env.CLOUDFL
 }
 
 const workerInfo = resource => request(`${script}/${resource}`);
+// Capture the rollback target at run time, without publishing deployment IDs.
+// Refuse an unexpected/in-progress release rather than replacing it.
+const [baselineDeployments, baselineVersions] = await Promise.all([
+  workerInfo('deployments'), workerInfo('versions')
+]);
+const baseline = baselineDeployments.deployments[0]?.versions;
+assert.equal(baseline?.length, 1, 'Expected exactly one active production version');
+assert.equal(baseline[0].percentage, 100, 'Expected a fully active production version');
+const previous = baseline[0].version_id;
+const previousLatest = baselineVersions.items[0]?.id;
+assert.ok(previousLatest === previous, 'A separate unpublished candidate exists; review before release');
+const baselineVersion = await workerInfo('versions/' + previous);
+assert.ok(baselineVersion.annotations?.['workers/message']?.includes('#190'),
+  'Unexpected production baseline; review the independent Fleet release before activation');
 async function verifyRemoteVersion(expectedLatest = previousLatest) {
   const [deployments, versions] = await Promise.all([workerInfo('deployments'), workerInfo('versions')]);
-  assert.deepEqual(deployments.deployments[0].versions, [{ version_id: previous, percentage: 100 }]);
-  assert.equal(versions.items[0]?.id, expectedLatest, 'Unexpected latest Worker version');
+  assert.ok(deployments.deployments[0].versions.length===1 && deployments.deployments[0].versions[0].version_id===previous && deployments.deployments[0].versions[0].percentage===100, 'Production version changed');
+  assert.ok(versions.items[0]?.id === expectedLatest, 'Unexpected latest Worker version');
   assert.equal(execFileSync('git', ['ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }).split('\t')[0], tested);
 }
 const [settings, subdomain, version] = await Promise.all([
@@ -149,7 +161,7 @@ assert.ok(completion, 'Missing verified asset upload receipt');
 const main = 'worker.js';
 const metadata = { main_module:main, bindings:versionBindings, keep_bindings:['secret_text','secret_key'],
   compatibility_date:settings.compatibility_date, compatibility_flags:settings.compatibility_flags,
-  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#190 Fleet Manual QR Precedence, Service Merge, Trash/Restore, Cost Dedup & Photo QR (#158)'},
+  annotations:{'workers/tag':'fleet-ui-' + tested,'workers/message':'#200 Fleet Cloud JSON read resilience (#158)'},
   assets:{jwt:completion,config:{html_handling,not_found_handling,run_worker_first}} };
 const form = new FormData();
 form.append('metadata', new Blob([JSON.stringify(metadata)], {type:'application/json'}));
@@ -160,7 +172,7 @@ const candidate = await workerInfo('versions/' + uploaded.id);
 assert.equal(candidate.annotations['workers/tag'], metadata.annotations['workers/tag']);
 assert.deepEqual(candidate.resources.script_runtime, runtime, 'The candidate changed Worker runtime settings');
 assert.ok(sameBindings(candidate.resources.bindings,[...bindings.values()]), 'The candidate changed Worker bindings');
-console.log(`Staged Fleet Worker Version ID: ${uploaded.id}`);
+console.log('Staged Fleet Worker version and confirmed unchanged bindings/runtime');
 
 async function deployWorker(versionId, message) {
   return request(`${script}/deployments`, {
@@ -184,6 +196,11 @@ async function smokeTest() {
   const financialsUrl = `${origin}/api/fleet-web/v1/financials/fleet`;
   const mergeUrl = `${origin}/fleet-ui/api/admin/service-merge`;
   const swUrl = `${origin}/fleet-ui/sw.js`;
+  const syncUrl = `${origin}/fleet-ui/api/sync?paged=1&view=cards`;
+  const historyUrl = `${origin}/fleet-ui/api/sync/bike?view=history&id=fixture`;
+  const appAsset = Object.keys(manifest).find(asset => asset.endsWith('/app.js'));
+  assert.ok(appAsset, 'Missing tested Cloud app asset');
+  const appUrl = new URL(`${appAsset}?build=${tested}`,uiUrl);
   const stylesheet = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.css'));
   const scriptAsset = Object.keys(manifest).find(asset => asset.endsWith('/premium-teal.js'));
   const engineAsset = Object.keys(manifest).find(asset => asset.endsWith('/maintenance-engine.js'));
@@ -198,8 +215,8 @@ async function smokeTest() {
   let last = 'no response';
   for (let attempt = 0; attempt < 20; attempt++) {
     try {
-      const noStore = { headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) };
-      const [uiRes, sessionRes, folderRes, insuranceRes, kteoRes, obligationsRes, financialsRes, mergeRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes] = await Promise.all([
+      const noStore = { redirect: 'manual', headers: { 'Cache-Control': 'no-store' }, signal: AbortSignal.timeout(15000) };
+      const [uiRes, sessionRes, folderRes, insuranceRes, kteoRes, obligationsRes, financialsRes, mergeRes, swRes, cssRes, jsRes, engRes, nextCssRes, nextJsRes, appRes, syncRes, historyRes] = await Promise.all([
         fetch(uiUrl, noStore),
         fetch(sessionUrl, noStore),
         fetch(folderUrl, noStore),
@@ -213,9 +230,12 @@ async function smokeTest() {
         fetch(jsUrl, noStore),
         fetch(engUrl, noStore),
         fetch(nextCssUrl, noStore),
-        fetch(nextJsUrl, noStore)
+        fetch(nextJsUrl, noStore),
+        fetch(appUrl, noStore),
+        fetch(syncUrl, noStore),
+        fetch(historyUrl, noStore)
       ]);
-      const [uiHtml, sessionPayload, folderPayload, insurancePayload, kteoPayload, obligationsPayload, financialsPayload, mergePayload, swJs, css, js, eng, nextCss, nextJs] = await Promise.all([
+      const [uiHtml, sessionPayload, folderPayload, insurancePayload, kteoPayload, obligationsPayload, financialsPayload, mergePayload, swJs, css, js, eng, nextCss, nextJs, appJs, syncPayload, historyPayload] = await Promise.all([
         uiRes.text(),
         sessionRes.json(),
         folderRes.json(),
@@ -229,7 +249,10 @@ async function smokeTest() {
         jsRes.text(),
         engRes.text(),
         nextCssRes.text(),
-        nextJsRes.text()
+        nextJsRes.text(),
+        appRes.text(),
+        syncRes.json(),
+        historyRes.json()
       ]);
       if (
         uiRes.status === 200 &&
@@ -242,6 +265,10 @@ async function smokeTest() {
         engRes.status === 200 && eng.includes('FleetMaintenanceEngine') && eng.includes('resolveCategoryAnchor') && eng.includes('isInitialServiceEntry') &&
         nextCssRes.status === 200 && nextCss.includes('.sb-fin-hero') &&
         nextJsRes.status === 200 && nextJs.includes('sbFolderHubView') &&
+        appRes.status === 200 && appJs.includes('Το Fleet Cloudflare επέστρεψε μη έγκυρη απόκριση') &&
+        appJs.includes('redirect: "error"') &&
+        syncRes.status === 401 && syncPayload.error === 'session_required' &&
+        historyRes.status === 401 && historyPayload.error === 'session_required' &&
         sessionRes.status === 401 && sessionPayload.error === 'session_required' &&
         folderRes.status === 401 && folderPayload.error === 'session_required' &&
         insuranceRes.status === 401 && insurancePayload.error === 'session_required' &&
@@ -252,7 +279,7 @@ async function smokeTest() {
       ) {
         return;
       }
-      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} seenBuild=${/build=([0-9a-f]{8})/.exec(uiHtml)?.[1] || 'none'} jsOk=${js.includes('sbMergeServiceDialog') && js.includes('sbHubInvUnconfCount')} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} auth ${sessionRes.status}/${folderRes.status}/${insuranceRes.status}/${kteoRes.status}/${obligationsRes.status}/${financialsRes.status}/${mergeRes.status}(${financialsPayload?.error || ''})`;
+      last = `UI ${uiRes.status} build=${uiHtml.includes(`?build=${tested}`)} seenBuild=${/build=([0-9a-f]{8})/.exec(uiHtml)?.[1] || 'none'} jsOk=${js.includes('sbMergeServiceDialog') && js.includes('sbHubInvUnconfCount')} SW ${swRes.status} CSS ${cssRes.status} JS ${jsRes.status} ENG ${engRes.status} NEXT ${nextCssRes.status}/${nextJsRes.status} retryApp ${appRes.status} sync ${syncRes.status}/${historyRes.status} auth ${sessionRes.status}/${folderRes.status}/${insuranceRes.status}/${kteoRes.status}/${obligationsRes.status}/${financialsRes.status}/${mergeRes.status}(${financialsPayload?.error || ''})`;
     } catch (error) {
       last = String(error);
     }
@@ -264,19 +291,19 @@ async function smokeTest() {
 await verifyRemoteVersion(uploaded.id);
 let activation;
 try {
-  activation = await deployWorker(uploaded.id, 'Activate #190 Fleet QR Precedence, Service Merge, Trash/Restore, Cost Dedup & Photo QR (#158)');
+  activation = await deployWorker(uploaded.id, 'Activate #200 Fleet Cloud JSON read resilience (#158)');
   const after = await workerInfo('deployments');
-  assert.deepEqual(after.deployments[0].versions, [{ version_id: uploaded.id, percentage: 100 }]);
+  assert.ok(after.deployments[0].versions.length===1 && after.deployments[0].versions[0].version_id===uploaded.id && after.deployments[0].versions[0].percentage===100, 'Candidate is not fully active');
   await smokeTest();
 } catch (error) {
   console.error('Activation/smoke failure:', error);
   if (activation) {
     const active = (await workerInfo('deployments')).deployments[0];
-    assert.equal(active.id, activation.id, 'Production changed after activation. Review the current deployment before rollback.');
-    console.error('Rolling back to previous active Worker version:', previous);
-    await deployWorker(previous, 'Automatic rollback after failed Slate Blue Soft Color check');
+    assert.ok(active.id === activation.id, 'Production changed after activation. Review the current deployment before rollback.');
+    console.error('Rolling back to the verified previous active Worker version');
+    await deployWorker(previous, 'Automatic rollback after failed #200 Fleet Cloud smoke check');
   }
   throw error;
 }
-console.log(`Active Fleet Worker Version ID: ${uploaded.id}`);
-console.log(`Rollback Fleet Worker Version ID: ${previous}`);
+console.log('Active Fleet Worker version verified; rollback version retained.');
+
