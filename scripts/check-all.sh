@@ -70,6 +70,7 @@ node scripts/test-client-ota-ui.mjs
 node scripts/test-client-landscape.mjs
 node scripts/test-ota-setup.mjs
 node scripts/test-redirect-worker.mjs
+node scripts/test-fleet-cloud-read-retry.mjs
 node scripts/test-direct-publication.mjs
 node --test scripts/test-publish-request.mjs
 node scripts/test-ota-releases.mjs
@@ -186,3 +187,4 @@ node scripts/test-schedule-management.mjs
 
 node scripts/test-schedule-cpu.mjs
 node scripts/test-schedule-cpu-d1.mjs
+

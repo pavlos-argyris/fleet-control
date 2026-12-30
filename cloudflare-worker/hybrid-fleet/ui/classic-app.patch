@@ -1,12 +1,12 @@
 diff --git a/app.js b/app.js
-index 5d679db..63156db 100644
+index d06d21e..2a66aa0 100644
 --- a/app.js
 +++ b/app.js
 @@ -1,6 +1,11 @@
 -(function () {
 +(function startFleet(cloudSession) {
    "use strict";
-
+ 
 +  if (!cloudSession && window.FleetCloudAccess) {
 +    window.FleetCloudAccess.ready.then(startFleet);
 +    return;
@@ -29,7 +29,7 @@ index 5d679db..63156db 100644
 @@ -75,7 +80,9 @@
    if (!pendingFleetChange) dirtyBikeIds.clear();
    if (pendingFleetChange && !dirtyBikeIds.size) bikes.forEach(bike => dirtyBikeIds.add(String(bike.id)));
-
+ 
 -  let currentUser = loadCachedUser();
 +  let currentUser = cloudSession
 +    ? { id: "fleet-pin", username: "Fleet", role: "owner", permissions: cloudSession.canEdit ? ["fleet.view", "fleet.manage"] : ["fleet.view"] }
@@ -40,7 +40,7 @@ index 5d679db..63156db 100644
 @@ -84,7 +91,8 @@
    let historyEntrySaveQueue = Promise.resolve();
    const backgroundHistorySaves = new Map();
-
+ 
 -  try {
 +  if (cloudSession) webToken = cloudSession.csrf;
 +  else try {
@@ -49,7 +49,7 @@ index 5d679db..63156db 100644
        webToken = String(window.AndroidFleet.getAuthToken() || "");
 @@ -293,6 +301,11 @@
    };
-
+ 
    function returnToPortal(replace) {
 +    if (cloudSession) {
 +      if (replace) location.reload();
@@ -92,7 +92,7 @@ index 5d679db..63156db 100644
        serviceAppointments:window.FleetOperationsModel?.appointments(bike.serviceAppointments)||[],
 @@ -650,6 +670,15 @@
    }
-
+ 
    function renderAccessState() {
 +    if (cloudSession) {
 +      elements.webAccessLabel.textContent = "Αποσύνδεση";
@@ -107,7 +107,7 @@ index 5d679db..63156db 100644
        elements.webAccessButton.classList.add("is-hidden");
        elements.downloadApkButton.classList.add("is-hidden");
 @@ -681,6 +710,10 @@
-
+ 
    function requestHeaders(includeWriteCredentials, adminPin) {
      const headers = { "Content-Type": "application/json" };
 +    if (cloudSession) {
@@ -119,7 +119,7 @@ index 5d679db..63156db 100644
      return headers;
 @@ -1216,6 +1249,7 @@
    }
-
+ 
    async function refreshCurrentUser() {
 +    if (cloudSession) return;
      if (!webToken || navigator.onLine === false) return;
@@ -127,7 +127,7 @@ index 5d679db..63156db 100644
      try {
 @@ -1235,6 +1269,10 @@
    }
-
+ 
    function clearFleetSession() {
 +    if (cloudSession) {
 +      location.reload();
@@ -136,7 +136,43 @@ index 5d679db..63156db 100644
      window.FleetLive?.stop();window.FleetSharedReads?.clear();
      webToken = "";
      cloudSnapshotVersion = null;
-@@ -1313,8 +1351,9 @@
+@@ -1272,17 +1310,31 @@
+   }
+ 
+   async function fetchReadWithRetry(url, options) {
+-    const attempts = (options.method || "GET") === "GET" ? 3 : 1;
++    const isRead = (options.method || "GET").toUpperCase() === "GET";
++    const cloudRead = Boolean(cloudSession && isRead);
++    const attempts = isRead ? 3 : 1;
++    const init = cloudRead ? { ...options, redirect: "error", cache: "no-store" } : options;
+     for (let attempt=0; attempt<attempts; attempt++) {
+       let response;
+-      try { response = window.FleetSharedReads?await window.FleetSharedReads.fetch(url,options,currentUser):await fetch(url, options); }
++      try { response = window.FleetSharedReads?await window.FleetSharedReads.fetch(url,init,currentUser):await fetch(url, init); }
+       catch (error) {
+-        if (attempt+1 === attempts) throw error;
++        if (attempt+1 === attempts) {
++          if (cloudRead) throw new Error("Δεν ήταν δυνατή η επικοινωνία με το Fleet Cloudflare. Δοκίμασε ξανά.");
++          throw error;
++        }
+         await new Promise(resolve => setTimeout(resolve, 500*(attempt+1)));
+         continue;
+       }
+-      if (![429,502,503,504].includes(response.status) || attempt+1 === attempts) return response;
++      const invalid = cloudRead && !/^(?:application\/(?:[\w.+-]+\+)?json)(?:\s*;|$)/i.test(response.headers.get("Content-Type") || "");
++      const transient = [429,502,503,504].includes(response.status) ||
++        (cloudRead && ([408,500].includes(response.status) || (response.status >= 520 && response.status <= 527)));
++      if (!invalid && (!transient || attempt+1 === attempts)) return response;
+       if (response.body && response.body.cancel) await response.body.cancel().catch(function () {});
++      if (attempt+1 === attempts) {
++        const ray = response.headers.get("cf-ray");
++        throw new Error("Το Fleet Cloudflare επέστρεψε μη έγκυρη απόκριση (HTTP " + response.status +
++          (ray ? ", Ray " + ray : "") + "). Δοκίμασε ξανά. Τα δεδομένα διατηρούνται.");
++      }
+       await new Promise(resolve => setTimeout(resolve, 500*(attempt+1)));
+     }
+   }
+@@ -1313,8 +1365,9 @@
        if (canUpload) {
          const uploads = bikes.filter(bike => dirtyBikeIds.has(String(bike.id))).map(bike => ({ id: String(bike.id), json: JSON.stringify(bike) }));
          for (const upload of uploads) {
@@ -147,7 +183,7 @@ index 5d679db..63156db 100644
            const result = await reply.json().catch(function () { return {}; });
            if (token !== webToken) return;
            if (reply.status === 401) break;
-@@ -1340,7 +1379,7 @@
+@@ -1340,7 +1393,7 @@
        const since = fleetLoaded && cloudSnapshotVersion !== null && cloudSnapshotVersion >= minimumFleetRevision
          ? '&sinceVersion=' + encodeURIComponent(cloudSnapshotVersion) : '';
        const response = prepared ? null : await fetchReadWithRetry(apiBase + "/api/sync?paged=1" + view + since, {
@@ -156,7 +192,7 @@ index 5d679db..63156db 100644
        });
        let payload;
        try { payload = prepared || await response.json(); }
-@@ -1368,7 +1407,7 @@
+@@ -1368,7 +1421,7 @@
        }
        if (!Array.isArray(payload.bikes)) throw new Error("Δεν επιστράφηκε έγκυρος στόλος. Τα δεδομένα διατηρούνται.");
        payload = await window.FleetServiceModel.completeFleetSnapshot(payload, async function (path) {
@@ -165,10 +201,10 @@ index 5d679db..63156db 100644
          const data = await page.json();
          if (!page.ok) throw Object.assign(new Error(data.error || "Δεν ολοκληρώθηκε η ανάγνωση μηχανών."), { status: page.status });
          return data;
-@@ -1444,6 +1483,20 @@
+@@ -1444,6 +1497,20 @@
      scheduleMileageSync();
    }
-
+ 
 +  function compactCloudHistory({ id, type, date, km, notes, tasks, workshop, cost, oilChanged, majorService, cloudRevision }) {
 +    return { id, type, date, km, notes, tasks, workshop, cost, oilChanged, majorService, cloudRevision };
 +  }
@@ -186,31 +222,31 @@ index 5d679db..63156db 100644
    function scheduleSync() {
      clearTimeout(syncTimer);
      if (navigator.onLine === false) {
-@@ -1455,7 +1508,7 @@
+@@ -1455,7 +1522,7 @@
    }
-
+ 
    function hasEditAccess() {
 -    return Boolean(webToken);
 +    return Boolean(webToken && (!cloudSession || canManageHistory()));
    }
-
+ 
    function openUnlockDialog(action) {
-@@ -1468,12 +1521,14 @@
-
+@@ -1468,12 +1535,14 @@
+ 
    function requireEditAccess(action) {
      if (hasEditAccess()) return action();
 +    if (cloudSession) return showToast("Οι αλλαγές στο Fleet δεν είναι ενεργές.");
      try { sessionStorage.setItem("fleet-control-return-to-fleet", "1"); } catch (error) {}
      returnToPortal(false);
    }
-
+ 
    function requireAccountAccess(action) {
      if (hasEditAccess()) return action();
 +    if (cloudSession) return showToast("Οι αλλαγές στο Fleet δεν είναι ενεργές.");
      try { sessionStorage.setItem("fleet-control-return-to-fleet", "1"); } catch (error) {}
      returnToPortal(false);
    }
-@@ -3039,7 +3094,8 @@
+@@ -3039,7 +3108,8 @@
      body.append("file", file, file.name || "invoice");
      if(file.fleetUploadId)body.append("uploadId",file.fleetUploadId);
      const headers = {};
@@ -220,7 +256,7 @@ index 5d679db..63156db 100644
      const response = await fetch(apiBase + "/api/service-documents", {
        method: "POST", headers: headers, body: body, cache: "no-store"
      });
-@@ -3047,13 +3103,15 @@
+@@ -3047,13 +3117,15 @@
      if (!response.ok) throw new Error(data.error || "Η επισύναψη του τιμολογίου απέτυχε.");
      const attachment = data.attachment || null;
      if (!attachment) return null;
@@ -238,7 +274,7 @@ index 5d679db..63156db 100644
      if (qrValue) {
        attachment.qrValue = qrValue;
        attachment.qrUrl = normalizeQrUrl(qrValue);
-@@ -3095,7 +3153,7 @@
+@@ -3095,7 +3167,7 @@
          saveBikes(false);
        }
      }
@@ -247,7 +283,7 @@ index 5d679db..63156db 100644
        const imported = await importQrDocument(bikeId, entryId, normalizedQr);
        if (imported && imported.attachment) {
          attachment = imported.attachment;
-@@ -4608,7 +4666,12 @@
+@@ -4608,7 +4680,12 @@
      if(!window.FleetOperations||!window.FleetOperationsModel)return true;
      const scope=serviceStorageScope(),formWasOpen=elements.historyEntryDialog.open;let data;
      try{
@@ -261,7 +297,7 @@ index 5d679db..63156db 100644
      else data=await window.FleetFollowupAdapter.api('/api/admin/service-impact',{method:'POST',body:{bikeId:bike.id,entryId:entry.id,action,changes:payload}});
      if(scope!==serviceStorageScope()||formWasOpen&&!elements.historyEntryDialog.open)return false;
      if(!await window.FleetOperations.confirmImpact(data.impact,action==='delete'?'Πριν μεταφέρεις στον κάδο':'Πριν αποθηκεύσεις τις αλλαγές'))return false;
-@@ -4686,7 +4749,8 @@
+@@ -4686,7 +4763,8 @@
      }
    }
    async function queueServiceDocuments(bikeId,entryId,files,qr) {
@@ -271,10 +307,10 @@ index 5d679db..63156db 100644
      await window.FleetServiceStorage.put(serviceStorageScope(),'outbox',entryId,{bikeId,entryId,items,authorityGeneration:window.FleetPrimary?.generation(new URL(apiBase||location.href).origin)||''});
    }
    async function queueExistingServiceQr(bike, entry, value) {
-@@ -5188,7 +5252,7 @@
+@@ -5188,7 +5266,7 @@
      elements.installButton.classList.add("is-hidden");
    }
-
+ 
 -  if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
 +  if (!cloudSession && "serviceWorker" in navigator && window.location.protocol !== "file:") {
      window.addEventListener("load", function () {

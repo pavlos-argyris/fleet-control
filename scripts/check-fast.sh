@@ -29,7 +29,9 @@ echo "::group::Lightweight release and transport contracts"
 node scripts/check-release-capacity.mjs
 node --test scripts/test-publish-request.mjs
 node scripts/test-redirect-worker.mjs
+node scripts/test-fleet-cloud-read-retry.mjs
 node scripts/test-release-transport.mjs
 echo "::endgroup::"
 
 echo "PASS fast source gate. Full browser/native/Android/Worker checks remain mandatory before merge and publication."
+
