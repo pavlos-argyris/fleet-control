@@ -18,6 +18,8 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
+    outputs:
+      requested: ${{ steps.request.outputs.upload }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,7 +50,7 @@ jobs:
       - name: Package the Fleet UI from the tested source
         if: steps.request.outputs.upload == 'true'
         run: node scripts/prepare-fleet-cloud-ui.mjs
-      - name: Upload, activate and smoke-test Fleet Slate Blue Soft Color
+      - name: Upload, activate and smoke-test Fleet Cloud JSON resilience
         if: steps.request.outputs.upload == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -56,4 +58,29 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           WRANGLER_SEND_METRICS: 'false'
         run: node scripts/upload-fleet-cloud-ui.mjs
-# Combined release request: #190 deploy after rollback (active 176e6019, latest e6b107a2) (#158).
+  legacy-redirect:
+    needs: upload
+    if: needs.upload.outputs.requested == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: cloudflare-worker/package-lock.json
+      - run: npm ci
+        working-directory: cloudflare-worker
+      - name: Activate and verify legacy Fleet redirect without APK release
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: node scripts/publish-fleet-legacy-redirect.mjs
+# Fleet-only release request: #200 Cloud JSON read resilience, exact main CI and verified rollback (#158).
+
